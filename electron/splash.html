@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>StudioFlow</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0b0b0d;
+        color: #f3f4f6;
+        font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+      }
+      .shell {
+        width: 100%;
+        max-width: 440px;
+        padding: 32px;
+        text-align: center;
+      }
+      .logo {
+        width: 56px;
+        height: 56px;
+        border-radius: 16px;
+        margin: 0 auto 18px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: linear-gradient(135deg, #0a1024 0%, #1a2751 45%, #28427b 100%);
+        border: 1px solid rgba(113, 133, 168, 0.35);
+        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+      }
+      .logo img {
+        width: 34px;
+        height: 34px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      .status {
+        margin: 10px 0 0;
+        font-size: 13px;
+        color: #9ca3af;
+        line-height: 1.5;
+      }
+      .spinner {
+        width: 20px;
+        height: 20px;
+        margin: 22px auto 0;
+        border: 2px solid rgba(255, 255, 255, 0.14);
+        border-top-color: #7185a8;
+        border-radius: 999px;
+        animation: spin 0.85s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      .error-box {
+        display: none;
+        margin-top: 20px;
+        padding: 14px 16px;
+        border-radius: 14px;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        background: rgba(255, 255, 255, 0.04);
+        text-align: left;
+      }
+      .error-box.visible {
+        display: block;
+      }
+      .error-text {
+        margin: 0;
+        font-size: 12px;
+        color: #d1d5db;
+        white-space: pre-wrap;
+        word-break: break-word;
+        max-height: 130px;
+        overflow-y: auto;
+        user-select: text;
+        -webkit-user-select: text;
+      }
+      .actions {
+        margin-top: 14px;
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+      }
+      button {
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        background: rgba(255, 255, 255, 0.06);
+        color: #f9fafb;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 7px 14px;
+        cursor: pointer;
+      }
+      button:hover {
+        background: rgba(255, 255, 255, 0.12);
+      }
+      button.primary {
+        background: #ffffff;
+        color: #09090b;
+        border-color: #ffffff;
+      }
+      button.primary:hover {
+        opacity: 0.92;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <div class="logo">
+        <img src="./assets/icon.png" alt="StudioFlow" />
+      </div>
+      <h1>StudioFlow</h1>
+      <p id="status" class="status">Starting audio engine...</p>
+      <div id="spinner" class="spinner"></div>
+
+      <div id="errorBox" class="error-box">
+        <p id="errorText" class="error-text"></p>
+        <div class="actions">
+          <button id="setupBtn" type="button" style="display: none">
+            Install Local Audio Engine
+          </button>
+          <button id="retryBtn" type="button" class="primary">Retry</button>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const statusEl = document.getElementById("status");
+      const spinnerEl = document.getElementById("spinner");
+      const errorBox = document.getElementById("errorBox");
+      const errorText = document.getElementById("errorText");
+      const retryBtn = document.getElementById("retryBtn");
+      const setupBtn = document.getElementById("setupBtn");
+
+      if (window.studioflowDesktop && window.studioflowDesktop.onSplashStatus) {
+        window.studioflowDesktop.onSplashStatus((payload) => {
+          if (payload.message) statusEl.textContent = payload.message;
+          if (payload.error) {
+            spinnerEl.style.display = "none";
+            errorBox.classList.add("visible");
+            errorText.textContent = payload.error;
+            setupBtn.style.display =
+              payload.code === "RUNTIME_MISSING" ? "inline-block" : "none";
+          } else {
+            spinnerEl.style.display = "block";
+            errorBox.classList.remove("visible");
+          }
+        });
+      }
+
+      retryBtn.addEventListener("click", () => {
+        spinnerEl.style.display = "block";
+        errorBox.classList.remove("visible");
+        statusEl.textContent = "Starting audio engine...";
+        window.studioflowDesktop?.retryStartup();
+      });
+
+      setupBtn.addEventListener("click", () => {
+        spinnerEl.style.display = "block";
+        errorBox.classList.remove("visible");
+        statusEl.textContent =
+          "Installing standalone local Python audio engine (this may take a few minutes)...";
+        window.studioflowDesktop?.runRuntimeSetup();
+      });
+    </script>
+  </body>
+</html>

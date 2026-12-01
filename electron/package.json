@@ -1,0 +1,21 @@
+{
+  "name": "studioflow-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "StudioFlow — Offline Musician Audio Player & AI Analysis Suite",
+  "author": "Bryan Dirly",
+  "license": "MIT",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --config electron-builder.yml --win nsis --publish never",
+    "publish:win": "electron-builder --config electron-builder.yml --win nsis --publish always"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12"
+  }
+}

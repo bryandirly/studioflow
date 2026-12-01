@@ -340,3 +340,56 @@ export interface LyricsSearchResponse {
   offline: boolean;
   message: string | null;
 }
+
+export type DesktopUpdateState =
+  | "idle"
+  | "checking"
+  | "available"
+  | "not-available"
+  | "downloading"
+  | "downloaded"
+  | "error"
+  | "dev";
+
+export interface DesktopUpdateStatus {
+  state: DesktopUpdateState;
+  currentVersion: string;
+  availableVersion?: string | null;
+  percent?: number | null;
+  message?: string | null;
+}
+
+export interface DesktopInfo {
+  isDesktop: boolean;
+  isPackaged: boolean;
+  version: string;
+  apiBaseUrl: string;
+  dataDir: string;
+  platform: string;
+  runtimeMode: string;
+}
+
+export interface SelectLibraryFolderResult {
+  canceled: boolean;
+  dataDir?: string;
+  apiBaseUrl?: string;
+  error?: string;
+}
+
+export interface StudioFlowDesktopBridge {
+  apiBaseUrl: string;
+  getAppVersion: () => Promise<string>;
+  getDesktopInfo: () => Promise<DesktopInfo>;
+  checkForUpdates: () => Promise<DesktopUpdateStatus>;
+  downloadUpdate: () => Promise<DesktopUpdateStatus>;
+  installUpdate: () => Promise<void>;
+  onUpdateStatus: (listener: (status: DesktopUpdateStatus) => void) => () => void;
+  selectLibraryFolder: () => Promise<SelectLibraryFolderResult>;
+  openExternal: (url: string) => Promise<void>;
+}
+
+declare global {
+  interface Window {
+    studioflowDesktop?: StudioFlowDesktopBridge;
+  }
+}

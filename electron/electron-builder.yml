@@ -1,0 +1,77 @@
+appId: com.studioflow.desktop
+productName: StudioFlow
+copyright: Copyright © 2026 StudioFlow
+asar: true
+compression: maximum
+electronLanguages:
+  - en-US
+afterPack: ./scripts/afterPack.js
+
+directories:
+  output: dist
+  buildResources: assets
+
+files:
+  - main.js
+  - preload.js
+  - backendManager.js
+  - updater.js
+  - splash.html
+  - assets/icon.ico
+  - assets/icon.png
+  - package.json
+  - node_modules/**/*
+  - "!**/*.map"
+  - "!**/*.d.ts"
+  - "!**/test/**"
+  - "!**/tests/**"
+  - "!**/__tests__/**"
+  - "!**/*.md"
+  - "!dist/**"
+
+extraResources:
+  - from: ../frontend/out
+    to: frontend
+    filter:
+      - "**/*"
+      - "!**/*.map"
+      - "!**/*.txt"
+  - from: ../backend/app
+    to: backend/app
+    filter:
+      - "**/*.py"
+      - "!**/__pycache__/**"
+      - "!**/*.pyc"
+  - from: ../backend/requirements.txt
+    to: backend/requirements.txt
+  - from: ./scripts/setup-runtime.ps1
+    to: backend/setup-runtime.ps1
+
+win:
+  icon: assets/icon.ico
+  signAndEditExecutable: false
+  target:
+    - target: nsis
+      arch:
+        - x64
+
+nsis:
+  guid: 6f48d2b4-7e3e-4f9b-9a14-31b98e2c5a10
+  script: ./scripts/installer.nsi
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  differentialPackage: true
+  deleteAppDataOnUninstall: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: StudioFlow
+  installerIcon: assets/icon.ico
+  uninstallerIcon: assets/icon.ico
+  artifactName: StudioFlow-Setup-${version}.${ext}
+
+publish:
+  - provider: github
+    owner: bryandirly
+    repo: studioflow
+    releaseType: release

@@ -23,6 +23,7 @@ import { api, getCoverUrl, resolveApiUrl } from "@/lib/api";
 import { formatTime, isSupportedAudioFile } from "@/lib/format";
 import type {
   ArtistSummary,
+  DesktopUpdateStatus,
   GenreSummary,
   Job,
   Playlist,
@@ -246,6 +247,10 @@ export default function StudioFlowApp() {
   const [pendingTrackForNewPlaylist, setPendingTrackForNewPlaylist] = useState<
     string | null
   >(null);
+  const [desktopUpdate, setDesktopUpdate] =
+    useState<DesktopUpdateStatus | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] =
+    useState<boolean>(false);
 
   // Column & responsive drawer state
   const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false);
@@ -686,6 +691,16 @@ export default function StudioFlowApp() {
     void refreshTotalCount();
     void fetchJobs();
   }, [fetchArtists, fetchGenres, fetchPlaylists, refreshTotalCount, fetchJobs]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.studioflowDesktop) return;
+    return window.studioflowDesktop.onUpdateStatus((status) => {
+      setDesktopUpdate(status);
+      if (status.state === "available" || status.state === "downloaded") {
+        setUpdateBannerDismissed(false);
+      }
+    });
+  }, []);
 
   useEffect(() => {
     const downloadsVisible = rightPanelOpen && rightPanelTab === "downloads";
@@ -1228,6 +1243,51 @@ export default function StudioFlowApp() {
         onUploadFiles={handleUploadFiles}
       />
 
+      {/* Calm Dismissible Desktop Update Bar (Electron packaged builds only) */}
+      {desktopUpdate &&
+        !updateBannerDismissed &&
+        (desktopUpdate.state === "available" ||
+          desktopUpdate.state === "downloading" ||
+          desktopUpdate.state === "downloaded") && (
+          <div className="mx-2 mb-1.5 flex items-center justify-between gap-3 rounded-xl border border-[var(--border-panel)] bg-[var(--bg-elevated)] px-4 py-2 text-xs text-[var(--text-primary)]">
+            <span className="truncate tabular-nums">
+              {desktopUpdate.state === "downloaded"
+                ? `StudioFlow v${desktopUpdate.availableVersion ?? "update"} is ready to install.`
+                : desktopUpdate.state === "downloading"
+                  ? `Downloading StudioFlow v${desktopUpdate.availableVersion ?? "update"} (${Math.round(desktopUpdate.percent ?? 0)}%)...`
+                  : `StudioFlow v${desktopUpdate.availableVersion ?? "new"} is available (differential patch).`}
+            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              {desktopUpdate.state === "available" && (
+                <button
+                  type="button"
+                  onClick={() => void window.studioflowDesktop?.downloadUpdate()}
+                  className="rounded-full bg-[var(--pill-primary-bg)] px-3 py-1 text-xs font-semibold text-[var(--pill-primary-fg)] transition-opacity hover:opacity-90"
+                >
+                  Download Update
+                </button>
+              )}
+              {desktopUpdate.state === "downloaded" && (
+                <button
+                  type="button"
+                  onClick={() => void window.studioflowDesktop?.installUpdate()}
+                  className="rounded-full bg-[var(--pill-primary-bg)] px-3 py-1 text-xs font-semibold text-[var(--pill-primary-fg)] transition-opacity hover:opacity-90"
+                >
+                  Restart to Update
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="Dismiss update notification"
+                onClick={() => setUpdateBannerDismissed(true)}
+                className="rounded-full p-1 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
       {/* 3-Pane Resizable Floating Studio Shell */}
       <div className="flex min-h-0 flex-1 gap-2 overflow-hidden px-2 pb-1.5 xl:gap-0">
         {/* Left Floating Panel — Your Library */}
@@ -1362,7 +1422,18 @@ export default function StudioFlowApp() {
             />
           ) : activeView.type === "settings" ? (
             <div className="mb-scroll min-h-0 flex-1 overflow-y-auto">
-              <SettingsView />
+              <SettingsView
+                onLibraryFolderChanged={() => {
+                  setActiveView({ type: "library" });
+                  void Promise.all([
+                    fetchPlaylists(),
+                    fetchArtists(),
+                    fetchGenres(),
+                    refreshTotalCount(),
+                    fetchJobs(),
+                  ]);
+                }}
+              />
             </div>
           ) : activeView.type === "artists" ? (
             <div className="mb-scroll min-h-0 flex-1 overflow-y-auto">

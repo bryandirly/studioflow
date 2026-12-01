@@ -1,6 +1,7 @@
 # StudioFlow local runtime storage (audio, stems, sheets, cache, models, sqlite db)
 /storage/
 storage/
+desktop-config.json
 *.db
 *.sqlite
 *.sqlite*
@@ -24,10 +25,22 @@ __pycache__/
 *$py.class
 .pytest_cache/
 
-# Node / Next.js
+# Node / Next.js / Electron build outputs & installers
+node_modules/
 frontend/node_modules/
 frontend/.next/
 frontend/out/
+out/
+electron/node_modules/
+electron/dist/
+dist/
+release/
+build-temp/
+*.exe
+*.blockmap
+latest.yml
+latest-mac.yml
+latest-linux.yml
 frontend/next-env.d.ts
 *.tsbuildinfo
 npm-debug.log*

@@ -3,18 +3,30 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   CheckCircle2,
+  Download,
+  FolderOpen,
   Loader2,
   Monitor,
   Moon,
   RefreshCw,
+  RotateCcw,
   Sun,
 } from "lucide-react";
-import { api } from "@/lib/api";
-import type { CacheStats, HealthResponse } from "@/types/studioflow";
+import { api, setRuntimeApiBaseUrl } from "@/lib/api";
+import type {
+  CacheStats,
+  DesktopInfo,
+  DesktopUpdateStatus,
+  HealthResponse,
+} from "@/types/studioflow";
 import { usePlayer } from "@/context/PlayerContext";
 import { ThemeMode, useTheme } from "@/context/ThemeContext";
 import { useToast } from "@/context/ToastContext";
 import { ToolbarButton } from "@/components/ui/controls";
+
+interface SettingsViewProps {
+  onLibraryFolderChanged?: () => void;
+}
 
 const THEME_OPTIONS: Array<{
   id: ThemeMode;
@@ -50,12 +62,17 @@ const SHORTCUTS: Array<[string, string]> = [
   ["Exit full-screen player", "Esc"],
 ];
 
-export function SettingsView() {
+export function SettingsView({ onLibraryFolderChanged }: SettingsViewProps) {
   const { mode, resolvedTheme, setThemeMode } = useTheme();
   const { setStemMixerEnabled, refreshCurrentStems } = usePlayer();
   const { showToast } = useToast();
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
+  const [desktopInfo, setDesktopInfo] = useState<DesktopInfo | null>(null);
+  const [updateStatus, setUpdateStatus] = useState<DesktopUpdateStatus | null>(
+    null
+  );
+  const [changingFolder, setChangingFolder] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
   const [lastClearedText, setLastClearedText] = useState<string | null>(null);
   const [clearingMixerStems, setClearingMixerStems] = useState(false);
@@ -71,13 +88,25 @@ export function SettingsView() {
     setLoading(true);
     setError(null);
     try {
-      const [healthData, cacheData] = await Promise.all([
+      const desktopBridge =
+        typeof window !== "undefined" ? window.studioflowDesktop : undefined;
+      const [healthData, cacheData, infoData] = await Promise.all([
         api.getHealth(),
         api.getStorageCache().catch(() => null),
+        desktopBridge ? desktopBridge.getDesktopInfo().catch(() => null) : null,
       ]);
       setHealth(healthData);
       if (cacheData) {
         setCacheStats(cacheData);
+      }
+      if (infoData) {
+        setDesktopInfo(infoData);
+        setUpdateStatus((prev) =>
+          prev ?? {
+            state: infoData.isPackaged ? "idle" : "dev",
+            currentVersion: infoData.version,
+          }
+        );
       }
     } catch (err) {
       setError(
@@ -91,6 +120,86 @@ export function SettingsView() {
   useEffect(() => {
     void loadHealth();
   }, [loadHealth]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.studioflowDesktop) return;
+    return window.studioflowDesktop.onUpdateStatus((status) => {
+      setUpdateStatus(status);
+    });
+  }, []);
+
+  const handleChangeLibraryFolder = async () => {
+    const bridge =
+      typeof window !== "undefined" ? window.studioflowDesktop : undefined;
+    if (!bridge) return;
+    setChangingFolder(true);
+    try {
+      const res = await bridge.selectLibraryFolder();
+      if (res.canceled) return;
+      if (res.error) {
+        showToast(res.error, "error");
+        return;
+      }
+      if (res.apiBaseUrl) {
+        setRuntimeApiBaseUrl(res.apiBaseUrl);
+      }
+      showToast(
+        `Library folder linked to ${res.dataDir ?? "selected folder"}.`,
+        "success"
+      );
+      await loadHealth();
+      onLibraryFolderChanged?.();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to switch library folder.",
+        "error"
+      );
+    } finally {
+      setChangingFolder(false);
+    }
+  };
+
+  const handleCheckForUpdates = async () => {
+    const bridge =
+      typeof window !== "undefined" ? window.studioflowDesktop : undefined;
+    if (!bridge) return;
+    try {
+      const status = await bridge.checkForUpdates();
+      setUpdateStatus(status);
+      if (status.state === "not-available") {
+        showToast("StudioFlow is up to date.", "info");
+      } else if (status.state === "error" && status.message) {
+        showToast(status.message, "info");
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Unable to check for updates.",
+        "error"
+      );
+    }
+  };
+
+  const handleDownloadUpdate = async () => {
+    const bridge =
+      typeof window !== "undefined" ? window.studioflowDesktop : undefined;
+    if (!bridge) return;
+    try {
+      const status = await bridge.downloadUpdate();
+      setUpdateStatus(status);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to download update.",
+        "error"
+      );
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    const bridge =
+      typeof window !== "undefined" ? window.studioflowDesktop : undefined;
+    if (!bridge) return;
+    await bridge.installUpdate();
+  };
 
   const handleClearCache = async () => {
     setClearingCache(true);
@@ -167,6 +276,40 @@ export function SettingsView() {
     ? `${cacheStats.mixer_stems_mb.toFixed(1)} MB · ${cacheStats.mixer_stems_tracks} ${cacheStats.mixer_stems_tracks === 1 ? "track" : "tracks"}`
     : "0.0 MB · 0 tracks";
 
+  const displayedLibraryPath =
+    desktopInfo?.dataDir || health?.storage_path || "";
+
+  const appVersionLabel = desktopInfo?.version
+    ? `StudioFlow v${desktopInfo.version}`
+    : "StudioFlow v1.0.0";
+
+  const updateSubtext = (() => {
+    if (!desktopInfo?.isDesktop) {
+      return "Differential patching is available in the installed desktop app.";
+    }
+    if (!updateStatus || updateStatus.state === "idle") {
+      return "Patches download only changed blocks without touching your library.";
+    }
+    switch (updateStatus.state) {
+      case "checking":
+        return "Checking GitHub Releases for updates...";
+      case "available":
+        return `Version ${updateStatus.availableVersion ?? "new"} is ready to download.`;
+      case "downloading":
+        return `Downloading patch (${Math.round(updateStatus.percent ?? 0)}%)...`;
+      case "downloaded":
+        return `Version ${updateStatus.availableVersion ?? "update"} is ready to install.`;
+      case "not-available":
+        return "You are running the latest version.";
+      case "dev":
+        return "Running in development mode; updates check in packaged builds.";
+      case "error":
+        return updateStatus.message || "Unable to reach update server (offline).";
+      default:
+        return "Patches download only changed blocks without touching your library.";
+    }
+  })();
+
   return (
     <div className="mx-auto max-w-2xl space-y-8 p-6 sm:p-8">
       {/* Header */}
@@ -176,7 +319,7 @@ export function SettingsView() {
             Settings
           </h1>
           <p className="mt-1 text-sm text-[var(--text-secondary)]">
-            Appearance, audio engine, and local storage preferences.
+            Appearance, audio engine, updates, and local storage preferences.
           </p>
         </div>
         <ToolbarButton
@@ -268,13 +411,89 @@ export function SettingsView() {
               </span>
             </div>
 
-            <div className="flex flex-col gap-1 px-5 py-4">
-              <p className="text-sm font-medium text-[var(--text-primary)]">
-                Library Folder
-              </p>
-              <p className="select-text truncate text-xs text-[var(--text-secondary)]">
-                {health.storage_path}
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-[var(--text-primary)]">
+                  Library Folder
+                </p>
+                <p
+                  title={displayedLibraryPath}
+                  className="select-text mt-0.5 truncate text-xs text-[var(--text-secondary)]"
+                >
+                  {displayedLibraryPath}
+                </p>
+              </div>
+              {desktopInfo?.isDesktop && (
+                <ToolbarButton
+                  isLight={isLight}
+                  onClick={() => void handleChangeLibraryFolder()}
+                  disabled={changingFolder}
+                >
+                  {changingFolder ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <FolderOpen className="h-3.5 w-3.5" />
+                  )}
+                  <span>Change / Link Folder</span>
+                </ToolbarButton>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-[var(--text-primary)]">
+                  Updates
+                </p>
+                <p className="mt-0.5 text-xs tabular-nums text-[var(--text-secondary)]">
+                  <span className="font-medium text-[var(--text-primary)]">
+                    {appVersionLabel}
+                  </span>{" "}
+                  · {updateSubtext}
+                </p>
+              </div>
+
+              {desktopInfo?.isDesktop && (
+                <div className="flex shrink-0 items-center gap-2">
+                  {updateStatus?.state === "available" ? (
+                    <ToolbarButton
+                      isLight={isLight}
+                      onClick={() => void handleDownloadUpdate()}
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      <span>Download Update</span>
+                    </ToolbarButton>
+                  ) : updateStatus?.state === "downloaded" ? (
+                    <ToolbarButton
+                      isLight={isLight}
+                      onClick={() => void handleInstallUpdate()}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      <span>Restart to Update</span>
+                    </ToolbarButton>
+                  ) : (
+                    <ToolbarButton
+                      isLight={isLight}
+                      onClick={() => void handleCheckForUpdates()}
+                      disabled={
+                        updateStatus?.state === "checking" ||
+                        updateStatus?.state === "downloading"
+                      }
+                    >
+                      {updateStatus?.state === "checking" ||
+                      updateStatus?.state === "downloading" ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {updateStatus?.state === "downloading"
+                          ? `${Math.round(updateStatus.percent ?? 0)}%`
+                          : "Check for Updates"}
+                      </span>
+                    </ToolbarButton>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </section>

@@ -28,12 +28,36 @@ import type {
   UploadResponse,
 } from "@/types/studioflow";
 
+let runtimeApiBaseUrl: string | null = null;
+
+export function setRuntimeApiBaseUrl(url: string | null): void {
+  runtimeApiBaseUrl = url ? url.replace(/\/+$/, "") : null;
+}
+
 export function getApiBaseUrl(): string {
+  if (runtimeApiBaseUrl) {
+    return runtimeApiBaseUrl;
+  }
+  if (typeof window !== "undefined") {
+    const desktopUrl = window.studioflowDesktop?.apiBaseUrl;
+    if (desktopUrl && typeof desktopUrl === "string") {
+      return desktopUrl.replace(/\/+$/, "");
+    }
+    try {
+      const paramUrl = new URLSearchParams(window.location.search).get("api");
+      if (paramUrl && /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(paramUrl)) {
+        return paramUrl.replace(/\/+$/, "");
+      }
+    } catch {
+      // Ignore invalid URL search params
+    }
+  }
   if (process.env.NEXT_PUBLIC_API_URL) {
     return process.env.NEXT_PUBLIC_API_URL.replace(/\/+$/, "");
   }
   if (typeof window !== "undefined") {
-    return `http://${window.location.hostname}:8000`;
+    const host = window.location.hostname || "127.0.0.1";
+    return `http://${host}:8000`;
   }
   return "http://127.0.0.1:8000";
 }

@@ -13,12 +13,15 @@ Follow these rules strictly in every session without exception.
   - Phase 2: YouTube (`yt-dlp`) & Spotify (`spotdl`) URL Downloader + Job Queue.
   - Phase 3: Real-time Transpose/Speed, `beat_this` Tempo/Time Signature, BTC 170-Class Chord Detection, `faster-whisper` Multilingual Lyrics.
   - Phase 4: Demucs `htdemucs_6s` Selective Stem Separation, Stem Mixer, `basic-pitch` MIDI Export.
+  - Phase 5: Complete Playlists, Smart Artist Splitting, Liked Songs, Adaptive Offline AI Auto-Genre (Few-Shot Embedding Learning), Dual-Mode Chord Persistence & Pre-Electron Optimization.
+  - Phase 6: Pre-Electron Bundle Optimization, Standalone Electron Desktop Packaging, Portable `STUDIOFLOW_DATA_DIR` Migration & Differential Auto-Updating (GitHub Releases `.blockmap`).
 
 ## 3. Repository & Directory Structure
 Maintain a clean separation of concerns:
-- `/frontend` — Next.js (App Router, TypeScript, Tailwind CSS)
-- `/backend` — Python FastAPI application using an isolated virtual environment (`/backend/.venv`)
-- `/storage` — Local runtime data (`/storage/audio`, `/storage/stems`, `/storage/midi`, `/storage/models`, `/storage/studioflow.db`). Add `/storage` and `.venv` to `.gitignore`.
+- `/frontend` — Next.js (App Router, TypeScript, Tailwind CSS, static export `frontend/out` for Electron)
+- `/backend` — Python FastAPI application (standalone external runtime in Electron; `/backend/.venv` in dev mode)
+- `/electron` — Electron desktop shell (`main.js`, `preload.js`, `backendManager.js`, `updater.js`, `electron-builder.yml`)
+- `/storage` — Local dev runtime data only (gitignored); in Electron desktop mode, persistent user data lives outside the repo/app in `STUDIOFLOW_DATA_DIR` (default `%APPDATA%\StudioFlow\storage`). Add `/storage`, `.venv`, `out/`, `dist/`, and `release/` to `.gitignore`.
 
 ## 4. English-Only Application Standard
 - All user-facing UI text, buttons, labels, tooltips, placeholders, toast messages, and API error messages MUST be written in clear, natural **English**.
@@ -36,9 +39,11 @@ Maintain a clean separation of concerns:
 ## 7. Stability & Beginner-Friendly Collaboration
 - **No Silent Failures:** Log full tracebacks to the backend console while returning readable JSON error messages to the frontend UI.
 - **Dependency Hygiene:** Pin installed Python packages into `/backend/requirements.txt` after adding them. Do not install unapproved or redundant packages.
-- **Frontend Verification Rule (No Automatic Production Builds):** Never run `npm run build` automatically after frontend edits. Verify frontend changes using `npx tsc --noEmit` only, and only run `npm run build` when the user explicitly asks for a production build.
+- **Frontend Verification & Electron Production Build Rule:**
+  - During normal dev edits, verify frontend changes quickly using `npx tsc --noEmit` only — never run `npm run build` while a live `next dev` server is running.
+  - When packaging the Electron desktop app (`npm run electron:build` / `npm run electron:publish`), stop any running `next dev` server first, verify `npx tsc --noEmit`, run `cd frontend && npm run build` (static export to `frontend/out/`), and then build the Electron installer.
 - **Verification Before Reporting Done:** Before concluding any task:
-  1. Verify frontend TypeScript with `npx tsc --noEmit` (zero errors) and/or confirm `next dev` runs cleanly — never run `npm run build` unless explicitly requested by the user.
+  1. Verify frontend TypeScript with `npx tsc --noEmit` (zero errors); run static production export (`npm run build`) only when building Electron or explicitly requested by the user (after stopping `next dev`).
   2. Verify the FastAPI server starts cleanly with zero import errors.
   3. Test the newly added endpoints/UI flow (using the browser agent when applicable).
-  4. Provide exact, copy-pasteable terminal commands to run both `/backend` and `/frontend` locally (assuming Windows PowerShell / standard shell compatibility).
+  4. Provide exact, copy-pasteable terminal commands to run both `/backend` and `/frontend` (or Electron desktop packaging) locally.

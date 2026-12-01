@@ -1,8 +1,9 @@
 from contextlib import contextmanager
+import json
 import sqlite3
 from typing import Iterator
 
-from app.config import DB_PATH, ensure_storage_dirs
+from app.config import DB_PATH, ensure_storage_dirs, normalize_portable_storage_path
 
 
 def get_connection() -> sqlite3.Connection:
@@ -341,3 +342,65 @@ def init_db() -> None:
                 ON track_sheets (track_id, instrument);
             """
         )
+
+        # Ensure all persisted file paths remain portable (relative to STUDIOFLOW_DATA_DIR)
+        _migrate_portable_storage_paths(conn)
+
+
+def _migrate_portable_storage_paths(conn: sqlite3.Connection) -> None:
+    """
+    Idempotently convert any legacy absolute paths stored in SQLite into clean POSIX
+    paths relative to `STORAGE_DIR` so moving the library folder never breaks media links.
+    """
+    # 1. tracks.file_path & tracks.cover_path
+    for row in conn.execute("SELECT id, file_path, cover_path FROM tracks").fetchall():
+        new_fp = normalize_portable_storage_path(row["file_path"])
+        new_cp = normalize_portable_storage_path(row["cover_path"]) if row["cover_path"] else None
+        if (new_fp and new_fp != row["file_path"]) or (row["cover_path"] and new_cp != row["cover_path"]):
+            conn.execute(
+                "UPDATE tracks SET file_path = ?, cover_path = ? WHERE id = ?",
+                (new_fp or row["file_path"], new_cp, row["id"]),
+            )
+
+    # 2. playlists.cover_path
+    for row in conn.execute("SELECT id, cover_path FROM playlists WHERE cover_path IS NOT NULL").fetchall():
+        new_cp = normalize_portable_storage_path(row["cover_path"])
+        if new_cp and new_cp != row["cover_path"]:
+            conn.execute("UPDATE playlists SET cover_path = ? WHERE id = ?", (new_cp, row["id"]))
+
+    # 3. track_sheets.musicxml_path & midi_path
+    for row in conn.execute("SELECT id, musicxml_path, midi_path FROM track_sheets").fetchall():
+        new_xml = normalize_portable_storage_path(row["musicxml_path"])
+        new_mid = normalize_portable_storage_path(row["midi_path"])
+        if (new_xml and new_xml != row["musicxml_path"]) or (new_mid and new_mid != row["midi_path"]):
+            conn.execute(
+                "UPDATE track_sheets SET musicxml_path = ?, midi_path = ? WHERE id = ?",
+                (new_xml or row["musicxml_path"], new_mid or row["midi_path"], row["id"]),
+            )
+
+    # 4. track_stems.stems_json (map of stem -> {path, bytes, ...} or raw path string)
+    for row in conn.execute("SELECT track_id, stems_json FROM track_stems WHERE stems_json IS NOT NULL").fetchall():
+        raw_json = row["stems_json"] or "{}"
+        try:
+            data = json.loads(raw_json)
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        changed = False
+        for stem_name, val in list(data.items()):
+            if isinstance(val, dict) and isinstance(val.get("path"), str):
+                norm = normalize_portable_storage_path(val["path"])
+                if norm and norm != val["path"]:
+                    val["path"] = norm
+                    changed = True
+            elif isinstance(val, str):
+                norm = normalize_portable_storage_path(val)
+                if norm and norm != val:
+                    data[stem_name] = norm
+                    changed = True
+        if changed:
+            conn.execute(
+                "UPDATE track_stems SET stems_json = ? WHERE track_id = ?",
+                (json.dumps(data), row["track_id"]),
+            )

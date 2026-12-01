@@ -110,6 +110,17 @@ The application runs locally on the user's computer (accessible via desktop brow
 - **Pre-Electron Performance & Storage Optimization:**
   - Zero heavy top-level DSP/ML imports on backend boot, SQLite WAL + query indexes, cached ~1000-point waveform peaks (`storage/cache/peaks/{track_id}.json`), cover art optimization (max `600×600` JPEG `q=85` + `ETag`/`304`), `next/dynamic` code-splitting, `optimizePackageImports`, and `PlaybackTimeContext` isolation with memoized track rows.
 
+### Phase 6: Standalone Electron Desktop App, Portable Persistent Library & Differential Auto-Updating
+- **Lean Static Desktop Packaging (`/electron`):**
+  - Static Next.js export (`output: "export"`, `productionBrowserSourceMaps: false`) served over loopback HTTP by Electron's main process (zero bundled Next.js Node runtime).
+  - `electron-builder` NSIS x64 installer with `asar: true`, `compression: "maximum"`, non-English Chromium locale `.pak` pruning, and strict exclusion of all local songs, databases, AI models, and `.venv` folders.
+- **External Portable User Library (`STUDIOFLOW_DATA_DIR`):**
+  - All user tracks, SQLite DB, lyrics, dual-mode chords, stems, sheets, waveform peaks, and lazy-downloaded ML models live strictly outside the installer and dev repo in `%APPDATA%\StudioFlow\storage` (or any folder linked via **Settings → System → Library Folder**), with automatic relative POSIX path normalization in SQLite.
+- **Decoupled Silent Backend Runtime:**
+  - Bundled FastAPI source (`resources/backend/`) launched silently (`windowsHide: true`) via a standalone external Python runtime (`%LOCALAPPDATA%\StudioFlow\runtime\venv` on Windows or `~/.local/share/studioflow/venv` on WSL2) on a dynamically chosen free loopback port, with clean process-tree teardown on quit.
+- **Differential In-Place Auto-Updating:**
+  - Fixed `appId` (`com.studioflow.desktop`) and NSIS GUID with `differentialPackage: true` (`.exe` + `.blockmap` + `latest.yml`) powered by `electron-updater` against GitHub Releases, silent offline-safe startup checks, and a calm **Settings → Updates** panel + dismissible update bar.
+
 ---
 
 ## 4. Database Schema (SQLite)

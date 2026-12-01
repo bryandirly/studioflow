@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import re
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 PROJECT_ROOT = BACKEND_DIR.parent
@@ -7,7 +8,21 @@ PROJECT_ROOT = BACKEND_DIR.parent
 STUDIOFLOW_HOST = os.environ.get("STUDIOFLOW_HOST", "127.0.0.1")
 STUDIOFLOW_PORT = int(os.environ.get("STUDIOFLOW_PORT", "8000"))
 
-STORAGE_DIR = PROJECT_ROOT / "storage"
+
+def _resolve_initial_storage_dir() -> Path:
+    """
+    Resolve the persistent user data directory.
+    - In Electron desktop mode, `STUDIOFLOW_DATA_DIR` points to `%APPDATA%\\StudioFlow\\storage`
+      (or a user-linked folder outside the application installation & dev repo).
+    - In standalone dev mode (env unset), falls back to `<repo>/storage`.
+    """
+    raw = (os.environ.get("STUDIOFLOW_DATA_DIR") or "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return (PROJECT_ROOT / "storage").resolve()
+
+
+STORAGE_DIR = _resolve_initial_storage_dir()
 AUDIO_DIR = STORAGE_DIR / "audio"
 COVERS_DIR = AUDIO_DIR / "covers"
 STEMS_DIR = STORAGE_DIR / "stems"
@@ -46,6 +61,9 @@ COVER_MIME_TO_EXT = {
     "image/gif": ".gif",
 }
 
+_STORAGE_SUBDIRS = ("audio/", "sheets/", "stems/", "midi/", "cache/", "models/")
+_ABS_STORAGE_MARKER_RE = re.compile(r"(?:^|[\\/])storage[\\/](.+)$", re.IGNORECASE)
+
 
 def ensure_storage_dirs() -> None:
     """Create all local StudioFlow runtime storage directories if missing."""
@@ -74,7 +92,7 @@ def ensure_storage_dirs() -> None:
 
 
 def configure_model_cache_env() -> None:
-    """Point PyTorch / HuggingFace / XDG model caches inside /storage/models for 100% offline reuse."""
+    """Point PyTorch / HuggingFace / XDG model caches inside STUDIOFLOW_DATA_DIR/models for 100% offline reuse."""
     ensure_storage_dirs()
     os.environ["TORCH_HOME"] = str(MODELS_TORCH_DIR)
     os.environ["HF_HOME"] = str(MODELS_HF_DIR)
@@ -82,10 +100,47 @@ def configure_model_cache_env() -> None:
     os.environ["XDG_CACHE_HOME"] = str(MODELS_DIR)
 
 
+def normalize_portable_storage_path(raw_path: str | None) -> str | None:
+    """
+    Convert any absolute or Windows-backslash path inside a StudioFlow storage directory
+    into a clean POSIX path relative to `STORAGE_DIR` (e.g. `audio/<id>.mp3`).
+    Already-relative paths are normalized to forward slashes and returned unchanged.
+    """
+    if not raw_path:
+        return None
+    cleaned = raw_path.strip().replace("\\", "/")
+    if not cleaned:
+        return None
+
+    # Already a clean relative path under known storage roots
+    stripped_rel = cleaned.lstrip("./")
+    if not cleaned.startswith("/") and not re.match(r"^[A-Za-z]:/", cleaned):
+        return stripped_rel
+
+    # Try direct relative_to active STORAGE_DIR first
+    try:
+        rel = Path(raw_path).resolve().relative_to(STORAGE_DIR.resolve()).as_posix()
+        return rel
+    except Exception:
+        pass
+
+    # Extract relative tail after `/storage/` from legacy moved workspaces (Windows or WSL)
+    match = _ABS_STORAGE_MARKER_RE.search(cleaned)
+    if match:
+        tail = match.group(1).lstrip("/")
+        if any(tail.lower().startswith(prefix) for prefix in _STORAGE_SUBDIRS):
+            return tail
+
+    return stripped_rel
+
+
 def resolve_storage_path(relative_path: str) -> Path:
     """Resolve a path stored relative to STORAGE_DIR safely inside STORAGE_DIR."""
-    candidate = (STORAGE_DIR / relative_path).resolve()
+    portable = normalize_portable_storage_path(relative_path) or relative_path
     storage_root = STORAGE_DIR.resolve()
-    if not str(candidate).startswith(str(storage_root)):
-        raise ValueError("Invalid storage path outside storage root.")
+    candidate = (storage_root / portable).resolve()
+    try:
+        candidate.relative_to(storage_root)
+    except ValueError as exc:
+        raise ValueError("Invalid storage path outside storage root.") from exc
     return candidate

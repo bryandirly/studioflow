@@ -1,0 +1,14 @@
+{
+  "name": "studioflow",
+  "version": "1.0.0",
+  "private": true,
+  "description": "StudioFlow — Offline-first Musician Audio Player & AI Analysis Suite",
+  "scripts": {
+    "typecheck": "npm --prefix frontend run typecheck",
+    "frontend:dev": "npm --prefix frontend run dev",
+    "frontend:build": "npm --prefix frontend run build",
+    "electron:dev": "npm --prefix electron run start",
+    "electron:build": "npm --prefix frontend run build && npm --prefix electron run build:win",
+    "electron:publish": "npm --prefix frontend run build && npm --prefix electron run publish:win"
+  }
+}

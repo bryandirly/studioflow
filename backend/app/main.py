@@ -71,19 +71,20 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="StudioFlow API",
-    description="Offline-first musician audio player, URL downloader, chords/lyrics, 6-stem mixer, sheet music, and library management API (Phase 5).",
-    version="0.5.0",
+    description="Offline-first musician audio player, URL downloader, chords/lyrics, 6-stem mixer, sheet music, and adaptive AI library suite.",
+    version="1.0.0",
     lifespan=lifespan,
 )
 
-# Allow localhost and local LAN Wi-Fi browsers on port 3000
+# Allow Electron desktop loopback server (any port), localhost dev servers, and local LAN Wi-Fi
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:3000",
         "http://127.0.0.1:3000",
+        "app://studioflow",
     ],
-    allow_origin_regex=r"^http://(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+):3000$",
+    allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1)(:\d+)?|http://(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+):3000|app://.*)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
