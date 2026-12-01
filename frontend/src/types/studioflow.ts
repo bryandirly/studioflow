@@ -12,6 +12,12 @@ export interface Track {
   bpm: number | null;
   time_signature: string | null;
   detected_language: string | null;
+  is_liked: boolean;
+  liked_at: string | null;
+  genre: string | null;
+  genre_confidence: number | null;
+  genre_source: "ai" | "manual" | "metadata" | string | null;
+  active_chord_mode: ChordMode | string;
   created_at: string;
 }
 
@@ -23,8 +29,46 @@ export interface UploadResponse {
 export interface Playlist {
   id: string;
   name: string;
+  description: string;
   track_count: number;
+  total_duration_sec: number;
+  cover_urls: string[];
   created_at: string;
+  updated_at: string | null;
+}
+
+export interface PlaylistDetail extends Playlist {
+  tracks: Track[];
+}
+
+export interface GenreSummary {
+  name: string;
+  track_count: number;
+  total_duration_sec: number;
+  cover_url: string | null;
+  is_curated: boolean;
+}
+
+export interface GenreClassifyResponse {
+  track_id: string;
+  genre: string;
+  confidence: number;
+  source: string;
+  engine: string;
+}
+
+export interface TrackLikeResponse {
+  id: string;
+  is_liked: boolean;
+  liked_at: string | null;
+}
+
+export interface TrackPeaksResponse {
+  track_id: string;
+  peaks: number[];
+  duration_sec: number;
+  sample_count: number;
+  cached: boolean;
 }
 
 export type JobStatus =
@@ -136,6 +180,22 @@ export interface KeySegment {
   confidence: number;
 }
 
+export interface SingleModeAnalysis {
+  mode: ChordMode | string;
+  bpm: number | null;
+  time_signature: string | null;
+  estimated_key: string | null;
+  key_segments: KeySegment[];
+  beats: number[];
+  downbeats: number[];
+  chords: ChordSegment[];
+  chord_engine: string | null;
+  beat_engine: string | null;
+  analysis_status: "idle" | "queued" | "running" | "completed" | "failed" | string;
+  analysis_error: string | null;
+  analyzed_at: string | null;
+}
+
 export interface TrackAnalysis {
   track_id: string;
   bpm: number | null;
@@ -151,6 +211,12 @@ export interface TrackAnalysis {
   analysis_status: "idle" | "queued" | "running" | "completed" | "failed" | string;
   analysis_error: string | null;
   analyzed_at: string | null;
+  active_mode?: ChordMode | string;
+  available_modes?: ChordMode[];
+  analyses?: {
+    normal: SingleModeAnalysis | null;
+    detailed: SingleModeAnalysis | null;
+  };
 }
 
 export interface TransposeResponse {

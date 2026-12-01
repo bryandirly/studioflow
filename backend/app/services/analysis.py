@@ -17,13 +17,19 @@ import logging
 from pathlib import Path
 import sqlite3
 import threading
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 from app.config import configure_model_cache_env, resolve_storage_path
 from app.database import db_session
-from app.schemas import ChordSegmentResponse, KeySegmentResponse, TrackAnalysisResponse
+from app.schemas import (
+    ChordSegmentResponse,
+    KeySegmentResponse,
+    SingleModeAnalysisResponse,
+    TrackAnalysisResponse,
+)
 from app.services.cache_manager import remove_stem_temp_dir
 from app.services.job_queue import update_job
 
@@ -55,13 +61,29 @@ _CHORD_TEMPLATES_SPEC: list[tuple[str, list[int]]] = [
     ("m7b5", [0, 3, 6, 10]),
 ]
 
-# Blended Krumhansl-Schmuckler & Temperley major/minor key profiles for key & modulation detection
-_MAJOR_PROFILE = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
-_MINOR_PROFILE = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
-_TEMPERLEY_MAJOR = np.array([5.0, 2.0, 3.5, 2.0, 4.5, 4.0, 2.0, 4.5, 2.0, 3.5, 1.5, 4.0])
-_TEMPERLEY_MINOR = np.array([5.0, 2.0, 3.5, 4.5, 2.0, 4.0, 2.0, 4.5, 3.5, 2.0, 1.5, 4.0])
-_BLEND_MAJOR = 0.5 * (_MAJOR_PROFILE / np.linalg.norm(_MAJOR_PROFILE)) + 0.5 * (_TEMPERLEY_MAJOR / np.linalg.norm(_TEMPERLEY_MAJOR))
-_BLEND_MINOR = 0.5 * (_MINOR_PROFILE / np.linalg.norm(_MINOR_PROFILE)) + 0.5 * (_TEMPERLEY_MINOR / np.linalg.norm(_TEMPERLEY_MINOR))
+# Blended Krumhansl-Schmuckler & Temperley major/minor key profiles (computed lazily to keep boot < 1.5s)
+_MAJOR_PROFILE_VALUES = (6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88)
+_MINOR_PROFILE_VALUES = (6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17)
+_TEMPERLEY_MAJOR_VALUES = (5.0, 2.0, 3.5, 2.0, 4.5, 4.0, 2.0, 4.5, 2.0, 3.5, 1.5, 4.0)
+_TEMPERLEY_MINOR_VALUES = (5.0, 2.0, 3.5, 4.5, 2.0, 4.0, 2.0, 4.5, 3.5, 2.0, 1.5, 4.0)
+_CACHED_KEY_PROFILES: Optional[tuple[Any, Any]] = None
+
+
+def _get_key_profiles() -> tuple[np.ndarray, np.ndarray]:
+    global _CACHED_KEY_PROFILES
+    if _CACHED_KEY_PROFILES is None:
+        import numpy as np
+
+        maj = np.array(_MAJOR_PROFILE_VALUES, dtype=np.float64)
+        min_p = np.array(_MINOR_PROFILE_VALUES, dtype=np.float64)
+        t_maj = np.array(_TEMPERLEY_MAJOR_VALUES, dtype=np.float64)
+        t_min = np.array(_TEMPERLEY_MINOR_VALUES, dtype=np.float64)
+        blend_maj = 0.5 * (maj / np.linalg.norm(maj)) + 0.5 * (t_maj / np.linalg.norm(t_maj))
+        blend_min = 0.5 * (min_p / np.linalg.norm(min_p)) + 0.5 * (t_min / np.linalg.norm(t_min))
+        _CACHED_KEY_PROFILES = (blend_maj, blend_min)
+    return _CACHED_KEY_PROFILES
+
+
 _FLAT_KEY_INDICES = {1, 3, 5, 8, 10}  # Db, Eb, F, Ab, Bb prefer flats in key names
 
 _NOTE_TO_PC = {
@@ -124,6 +146,7 @@ def detect_beats_and_downbeats(
     Automatically falls back to `librosa` beat tracking if `beat_this` fails.
     Returns (beats, downbeats, bpm, time_signature, beat_engine).
     """
+    import numpy as np
     beats_arr: Optional[np.ndarray] = None
     downbeats_arr: Optional[np.ndarray] = None
     beat_engine = "beat_this"
@@ -179,6 +202,8 @@ def _infer_time_signature(beats: list[float], downbeats: list[float], bpm: float
     if len(downbeats) < 2 or len(beats) < 4:
         return "4/4"
 
+    import numpy as np
+
     beats_np = np.asarray(beats, dtype=np.float64)
     counts: list[int] = []
     for i in range(len(downbeats) - 1):
@@ -220,6 +245,7 @@ def _fallback_chroma_frame_probs(
     Used ONLY if pretrained BTC weights cannot be loaded.
     """
     import librosa
+    import numpy as np
 
     wav, sr = librosa.load(str(audio_path), sr=22050, mono=True)
     duration_sec = len(wav) / float(sr) if len(wav) > 0 else 0.0
@@ -306,6 +332,7 @@ def _assign_bars_and_beats(
     """
     Build contiguous (bar, beat, start_time, end_time) slots aligned to detected downbeats.
     """
+    import numpy as np
     try:
         beats_per_bar = max(2, int(time_signature.split("/")[0]))
     except Exception:
@@ -370,6 +397,8 @@ def _quantize_chords_to_beats(
     Align frame-level chord predictions onto the detected beat & downbeat grid using
     probability pooling per beat and light glitch suppression.
     """
+    import numpy as np
+
     slots = _assign_bars_and_beats(beats, downbeats, time_signature, duration_sec)
     if not slots or len(frame_times) == 0:
         return []
@@ -418,6 +447,8 @@ def _quantize_chords_to_beats(
 
 def estimate_key_from_chords(chords: list[ChordSegmentResponse]) -> str:
     """Estimate overall musical key (e.g. 'Eb Major', 'A Minor') from weighted chord progression."""
+    import numpy as np
+
     pc_weights = np.zeros(12, dtype=np.float64)
     total_dur = 0.0
 
@@ -495,6 +526,8 @@ def _format_key_name(tonic_pc: int, mode: str) -> str:
 
 def _chord_to_pc_and_role(symbol: str) -> tuple[Optional[int], str, np.ndarray]:
     """Return `(root_pc, quality_bucket, 12-dim pitch-class weight vector)` for a chord symbol."""
+    import numpy as np
+
     vec = np.zeros(12, dtype=np.float64)
     clean = symbol.strip()
     if not clean or clean in ("N", "X", "-"):
@@ -566,6 +599,7 @@ def _compute_beat_chroma_fast(
         return None
     try:
         import librosa
+        import numpy as np
 
         sr = 22050
         hop = 1024
@@ -607,6 +641,8 @@ def _key_state_name(state_idx: int) -> str:
 
 def _diatonic_functional_bonus(root_pc: int, bucket: str) -> np.ndarray:
     """Return 24-state functional harmonic gravity vector for a chord `(root_pc, bucket)`."""
+    import numpy as np
+
     bonus = np.zeros(24, dtype=np.float64)
     # Major keys (states 0..11)
     for tonic in range(12):
@@ -662,6 +698,8 @@ def detect_key_and_modulations(
     - Genuine key changes lasting 4+ bars transition cleanly at the bar boundary.
     - Returns `(primary_key, key_segments)`.
     """
+    import numpy as np
+
     if not chords:
         return "Unknown Key", []
 
@@ -726,10 +764,11 @@ def detect_key_and_modulations(
         return "Unknown Key", []
 
     # Precompute 24 z-normalized key profile vectors (12 Major + 12 Minor)
+    blend_major, blend_minor = _get_key_profiles()
     profiles = np.zeros((24, 12), dtype=np.float64)
     for tonic in range(12):
-        maj_p = np.roll(_BLEND_MAJOR, tonic)
-        min_p = np.roll(_BLEND_MINOR, tonic)
+        maj_p = np.roll(blend_major, tonic)
+        min_p = np.roll(blend_minor, tonic)
         maj_p = maj_p - np.mean(maj_p)
         min_p = min_p - np.mean(min_p)
         profiles[tonic] = maj_p / (np.linalg.norm(maj_p) + 1e-9)
@@ -870,14 +909,14 @@ def detect_key_and_modulations(
     return primary_key, key_segments
 
 
-def row_to_analysis_response(row: sqlite3.Row) -> TrackAnalysisResponse:
+def _parse_analysis_row_to_mode(row: sqlite3.Row, mode: str) -> SingleModeAnalysisResponse:
     row_keys = set(row.keys())
     try:
-        beats = [float(v) for v in json.loads(row["beats_json"] or "[]")]
+        beats = [float(x) for x in json.loads(row["beats_json"] or "[]")]
     except Exception:
         beats = []
     try:
-        downbeats = [float(v) for v in json.loads(row["downbeats_json"] or "[]")]
+        downbeats = [float(x) for x in json.loads(row["downbeats_json"] or "[]")]
     except Exception:
         downbeats = []
     try:
@@ -891,7 +930,6 @@ def row_to_analysis_response(row: sqlite3.Row) -> TrackAnalysisResponse:
     except Exception:
         key_segments = []
 
-    # Backward-compatible synthesis for pre-migration rows that already have chords + estimated_key
     if not key_segments and chords and row["estimated_key"] and row["estimated_key"] != "Unknown Key":
         key_segments = [
             KeySegmentResponse(
@@ -904,14 +942,8 @@ def row_to_analysis_response(row: sqlite3.Row) -> TrackAnalysisResponse:
             )
         ]
 
-    chord_mode = (
-        str(row["chord_mode"] or "normal")
-        if "chord_mode" in row_keys
-        else "normal"
-    )
-
-    return TrackAnalysisResponse(
-        track_id=row["track_id"],
+    return SingleModeAnalysisResponse(
+        mode=mode,
         bpm=float(row["bpm"]) if row["bpm"] is not None else None,
         time_signature=row["time_signature"],
         estimated_key=row["estimated_key"],
@@ -919,7 +951,6 @@ def row_to_analysis_response(row: sqlite3.Row) -> TrackAnalysisResponse:
         beats=beats,
         downbeats=downbeats,
         chords=chords,
-        chord_mode=chord_mode,
         chord_engine=row["chord_engine"],
         beat_engine=row["beat_engine"],
         analysis_status=row["analysis_status"] or "idle",
@@ -928,32 +959,143 @@ def row_to_analysis_response(row: sqlite3.Row) -> TrackAnalysisResponse:
     )
 
 
-def get_track_analysis_db(track_id: str) -> TrackAnalysisResponse:
+def get_track_analysis_db(
+    track_id: str,
+    requested_mode: Optional[str] = None,
+) -> TrackAnalysisResponse:
+    """
+    Return dual-mode chord analysis (`analyses: { normal, detailed }`) alongside
+    backward-compatible top-level fields populated from the selected/active mode.
+    """
     with db_session() as conn:
-        row = conn.execute(
-            "SELECT * FROM track_analysis WHERE track_id = ?",
+        track_row = conn.execute(
+            "SELECT active_chord_mode FROM tracks WHERE id = ?",
             (track_id,),
         ).fetchone()
-    if row is None:
-        return TrackAnalysisResponse(track_id=track_id, analysis_status="idle")
-    return row_to_analysis_response(row)
+        mode_rows = conn.execute(
+            "SELECT * FROM track_chord_analyses WHERE track_id = ?",
+            (track_id,),
+        ).fetchall()
+
+        analyses: dict[str, Optional[SingleModeAnalysisResponse]] = {
+            "normal": None,
+            "detailed": None,
+        }
+        for mrow in mode_rows:
+            m = "detailed" if str(mrow["mode"]).lower() == "detailed" else "normal"
+            analyses[m] = _parse_analysis_row_to_mode(mrow, m)
+
+        # Fallback read from legacy single-mode table if no dual-mode row exists yet
+        if analyses["normal"] is None and analyses["detailed"] is None:
+            legacy = conn.execute(
+                "SELECT * FROM track_analysis WHERE track_id = ?",
+                (track_id,),
+            ).fetchone()
+            if legacy is not None and (legacy["analysis_status"] or "idle") != "idle":
+                m = "detailed" if str(legacy["chord_mode"] or "").lower() == "detailed" else "normal"
+                analyses[m] = _parse_analysis_row_to_mode(legacy, m)
+
+    stored_mode = "normal"
+    if track_row is not None and track_row["active_chord_mode"] in ("normal", "detailed"):
+        stored_mode = str(track_row["active_chord_mode"])
+
+    available_modes = [
+        m
+        for m in ("normal", "detailed")
+        if analyses[m] is not None
+        and analyses[m].analysis_status == "completed"
+        and len(analyses[m].chords) > 0
+    ]
+
+    if requested_mode in ("normal", "detailed"):
+        active_mode = requested_mode
+    elif stored_mode in available_modes:
+        active_mode = stored_mode
+    elif available_modes:
+        active_mode = available_modes[-1]
+    elif analyses[stored_mode] is not None:
+        active_mode = stored_mode
+    elif analyses["detailed"] is not None:
+        active_mode = "detailed"
+    else:
+        active_mode = "normal"
+
+    selected = analyses.get(active_mode)
+    if selected is None:
+        return TrackAnalysisResponse(
+            track_id=track_id,
+            chord_mode=active_mode,
+            analysis_status="idle",
+            active_mode=active_mode,
+            available_modes=available_modes,
+            analyses=analyses,
+        )
+
+    return TrackAnalysisResponse(
+        track_id=track_id,
+        bpm=selected.bpm,
+        time_signature=selected.time_signature,
+        estimated_key=selected.estimated_key,
+        key_segments=selected.key_segments,
+        beats=selected.beats,
+        downbeats=selected.downbeats,
+        chords=selected.chords,
+        chord_mode=active_mode,
+        chord_engine=selected.chord_engine,
+        beat_engine=selected.beat_engine,
+        analysis_status=selected.analysis_status,
+        analysis_error=selected.analysis_error,
+        analyzed_at=selected.analyzed_at,
+        active_mode=active_mode,
+        available_modes=available_modes,
+        analyses=analyses,
+    )
+
+
+def set_active_chord_mode_db(track_id: str, mode: str) -> None:
+    normalized = "detailed" if mode == "detailed" else "normal"
+    with db_session() as conn:
+        conn.execute(
+            "UPDATE tracks SET active_chord_mode = ? WHERE id = ?",
+            (normalized, track_id),
+        )
 
 
 def _set_analysis_status_db(
     track_id: str,
+    mode: str,
     status: str,
     error: Optional[str] = None,
 ) -> None:
+    normalized = "detailed" if mode == "detailed" else "normal"
     with db_session() as conn:
+        # Preserve existing completed chords while a re-analysis is running
+        existing = conn.execute(
+            "SELECT analysis_status, chords_json FROM track_chord_analyses WHERE track_id = ? AND mode = ?",
+            (track_id, normalized),
+        ).fetchone()
+        if (
+            status == "running"
+            and existing is not None
+            and existing["analysis_status"] == "completed"
+            and existing["chords_json"]
+            and existing["chords_json"] != "[]"
+        ):
+            conn.execute(
+                "UPDATE track_chord_analyses SET analysis_error = NULL WHERE track_id = ? AND mode = ?",
+                (track_id, normalized),
+            )
+            return
+
         conn.execute(
             """
-            INSERT INTO track_analysis (track_id, analysis_status, analysis_error)
-            VALUES (?, ?, ?)
-            ON CONFLICT(track_id) DO UPDATE SET
+            INSERT INTO track_chord_analyses (track_id, mode, analysis_status, analysis_error)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(track_id, mode) DO UPDATE SET
                 analysis_status = excluded.analysis_status,
                 analysis_error = excluded.analysis_error
             """,
-            (track_id, status, error),
+            (track_id, normalized, status, error),
         )
 
 
@@ -969,9 +1111,11 @@ def run_chord_analysis_job(
       (on full mix) + BTC 170-class on clean harmonic mix + CQT extended chord &
       bass-stem inversion refinement + Viterbi key modulation.
     """
+    import numpy as np
+
     configure_model_cache_env()
     normalized_mode = "detailed" if mode == "detailed" else "normal"
-    _set_analysis_status_db(track_id, "running", None)
+    _set_analysis_status_db(track_id, normalized_mode, "running", None)
     stem_temp_dir: Optional[Path] = None
 
     try:
@@ -1127,7 +1271,52 @@ def run_chord_analysis_job(
 
         chords_payload = [c.model_dump() for c in chords]
         key_segments_payload = [k.model_dump() for k in key_segments]
+        key_segments_json = json.dumps(key_segments_payload)
+        beats_json = json.dumps(beats)
+        downbeats_json = json.dumps(downbeats)
+        chords_json = json.dumps(chords_payload)
+
         with db_session() as conn:
+            # Primary Dual-Mode persistence (strictly scoped to `(track_id, normalized_mode)`)
+            conn.execute(
+                """
+                INSERT INTO track_chord_analyses (
+                    track_id, mode, bpm, time_signature, estimated_key, key_segments_json,
+                    beats_json, downbeats_json, chords_json,
+                    chord_engine, beat_engine,
+                    analysis_status, analysis_error, analyzed_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'completed', NULL, ?)
+                ON CONFLICT(track_id, mode) DO UPDATE SET
+                    bpm = excluded.bpm,
+                    time_signature = excluded.time_signature,
+                    estimated_key = excluded.estimated_key,
+                    key_segments_json = excluded.key_segments_json,
+                    beats_json = excluded.beats_json,
+                    downbeats_json = excluded.downbeats_json,
+                    chords_json = excluded.chords_json,
+                    chord_engine = excluded.chord_engine,
+                    beat_engine = excluded.beat_engine,
+                    analysis_status = 'completed',
+                    analysis_error = NULL,
+                    analyzed_at = excluded.analyzed_at
+                """,
+                (
+                    track_id,
+                    normalized_mode,
+                    bpm,
+                    time_signature,
+                    estimated_key,
+                    key_segments_json,
+                    beats_json,
+                    downbeats_json,
+                    chords_json,
+                    chord_engine,
+                    beat_engine,
+                    analyzed_at,
+                ),
+            )
+            # Keep legacy `track_analysis` table mirrored for backward compatibility
             conn.execute(
                 """
                 INSERT INTO track_analysis (
@@ -1157,10 +1346,10 @@ def run_chord_analysis_job(
                     bpm,
                     time_signature,
                     estimated_key,
-                    json.dumps(key_segments_payload),
-                    json.dumps(beats),
-                    json.dumps(downbeats),
-                    json.dumps(chords_payload),
+                    key_segments_json,
+                    beats_json,
+                    downbeats_json,
+                    chords_json,
                     normalized_mode,
                     chord_engine,
                     beat_engine,
@@ -1168,8 +1357,8 @@ def run_chord_analysis_job(
                 ),
             )
             conn.execute(
-                "UPDATE tracks SET bpm = ?, time_signature = ? WHERE id = ?",
-                (bpm, time_signature, track_id),
+                "UPDATE tracks SET bpm = ?, time_signature = ?, active_chord_mode = ? WHERE id = ?",
+                (bpm, time_signature, normalized_mode, track_id),
             )
 
         key_summary = (
@@ -1190,7 +1379,7 @@ def run_chord_analysis_job(
             track_id=track_id,
         )
     except Exception as exc:
-        _set_analysis_status_db(track_id, "failed", str(exc)[:300])
+        _set_analysis_status_db(track_id, normalized_mode, "failed", str(exc)[:300])
         raise
     finally:
         # Immediately remove temporary Demucs/HPSS stem .wav folder whether job succeeded, failed, or was canceled

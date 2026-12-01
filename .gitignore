@@ -1,12 +1,20 @@
-# StudioFlow local runtime storage (audio, stems, midi, models, sqlite db)
+# StudioFlow local runtime storage (audio, stems, sheets, cache, models, sqlite db)
 /storage/
 storage/
 *.db
 *.sqlite
+*.sqlite*
 *.sqlite3
 *.sqlite-wal
 *.sqlite-shm
 *.log
+
+# Local audio media files (never commit user music or exported stems)
+*.wav
+*.flac
+*.mp3
+*.m4a
+*.ogg
 
 # Python virtual environments & caches
 .venv/
@@ -28,6 +36,7 @@ pnpm-debug.log*
 
 # Environment & OS files
 .env
+.env*
 .env.local
 .env.*.local
 .DS_Store

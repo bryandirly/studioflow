@@ -29,10 +29,11 @@ import os
 from pathlib import Path
 import shutil
 import threading
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 import uuid
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 from app.config import (
     MODELS_BASIC_PITCH_DIR,
@@ -213,6 +214,7 @@ def _get_basic_pitch_onnx_session():
 
 def _load_mono_22k(audio_path: Path) -> np.ndarray:
     """Decode audio reliably to mono 22050 Hz float32."""
+    import numpy as np
     from app.routers.health import find_binary
     import subprocess
 
@@ -256,6 +258,7 @@ def _decode_basic_pitch_matrices(
     Decode basic-pitch `[T, 88]` onset & frame probabilities into musical NoteEvent objects
     filtered to the target instrument's pitch range, minimum duration, and voice count.
     """
+    import numpy as np
     n_frames, n_bins = note_probs.shape
     if n_frames == 0:
         return []
@@ -437,6 +440,8 @@ def _extract_notes_basic_pitch_onnx(
     audio_path: Path,
     spec: InstrumentSpec,
 ) -> Optional[list[NoteEvent]]:
+    import numpy as np
+
     sess = _get_basic_pitch_onnx_session()
     if sess is None:
         return None
@@ -489,6 +494,7 @@ def _extract_notes_librosa_fallback(
 ) -> list[NoteEvent]:
     """Offline librosa DSP fallback (`pyin` for monophonic vocals/bass, CQT peaks for polyphonic)."""
     import librosa
+    import numpy as np
 
     wav = _load_mono_22k(audio_path)
     if wav.size < 2048:
@@ -615,6 +621,8 @@ def _get_musical_context(track_id: str, audio_path: Path) -> tuple[float, str, s
     Read persisted BPM, time signature, and opening key signature from `track_analysis`.
     If not yet analyzed, estimate cleanly offline via lightweight `librosa`.
     """
+    import numpy as np
+
     bpm: Optional[float] = None
     time_sig: Optional[str] = None
     key_str: Optional[str] = None
@@ -623,11 +631,22 @@ def _get_musical_context(track_id: str, audio_path: Path) -> tuple[float, str, s
         row = conn.execute(
             """
             SELECT bpm, time_signature, estimated_key, key_segments_json
-            FROM track_analysis
+            FROM track_chord_analyses
             WHERE track_id = ? AND analysis_status = 'completed'
+            ORDER BY CASE WHEN mode = 'detailed' THEN 0 ELSE 1 END
+            LIMIT 1
             """,
             (track_id,),
         ).fetchone()
+        if row is None:
+            row = conn.execute(
+                """
+                SELECT bpm, time_signature, estimated_key, key_segments_json
+                FROM track_analysis
+                WHERE track_id = ? AND analysis_status = 'completed'
+                """,
+                (track_id,),
+            ).fetchone()
         if row is not None:
             if row["bpm"] and float(row["bpm"]) > 20:
                 bpm = float(row["bpm"])
@@ -730,6 +749,7 @@ def _populate_single_staff(
     Build a cleanly quantized, rhythmically valid music21 Part with zero overlapping
     voice collisions so OpenSheetMusicDisplay and MuseScore render crisp notation.
     """
+    import numpy as np
     from music21 import chord as m21_chord
     from music21 import meter, note as m21_note, stream, tempo
 

@@ -5,23 +5,32 @@ import sqlite3
 from typing import Optional
 import uuid
 
-from fastapi import APIRouter, BackgroundTasks, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Body, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.config import ALLOWED_AUDIO_EXTENSIONS, AUDIO_DIR, STORAGE_DIR, resolve_storage_path
 from app.database import db_session
-from app.routers.artists import normalize_artist_key
 from app.schemas import (
+    TrackLikeRequest,
+    TrackLikeResponse,
+    TrackPeaksResponse,
     TrackResponse,
     TrackUpdateRequest,
     TransposeRequest,
     TransposeResponse,
     UploadResponse,
 )
-from app.services.cache_manager import delete_track_mixer_stems, touch_transposed_file
+from app.services.artist_parser import artist_matches
+from app.services.cache_manager import (
+    delete_track_mixer_stems,
+    delete_track_peaks,
+    touch_transposed_file,
+)
+from app.services.genre_service import auto_classify_genre_background
 from app.services.lyrics import auto_fetch_lyrics_for_track
 from app.services.metadata import extract_audio_metadata
+from app.services.peaks import get_or_generate_peaks
 from app.services.streaming import build_audio_stream_response
 from app.services.transpose import clear_track_caches, render_transposed_audio
 
@@ -29,9 +38,18 @@ router = APIRouter(prefix="/tracks", tags=["Tracks"])
 logger = logging.getLogger("studioflow.tracks")
 
 
+def _row_get(row: sqlite3.Row, key: str, default: object = None) -> object:
+    try:
+        return row[key]
+    except (KeyError, IndexError):
+        return default
+
+
 def row_to_track_response(row: sqlite3.Row) -> TrackResponse:
     track_id = row["id"]
     cover_path = row["cover_path"]
+    raw_mode = _row_get(row, "active_chord_mode", "normal")
+    active_mode = "detailed" if str(raw_mode or "").lower() == "detailed" else "normal"
     return TrackResponse(
         id=track_id,
         title=row["title"],
@@ -46,44 +64,67 @@ def row_to_track_response(row: sqlite3.Row) -> TrackResponse:
         bpm=row["bpm"],
         time_signature=row["time_signature"],
         detected_language=row["detected_language"],
+        is_liked=bool(_row_get(row, "is_liked", 0)),
+        liked_at=_row_get(row, "liked_at", None),  # type: ignore[arg-type]
+        genre=_row_get(row, "genre", None),  # type: ignore[arg-type]
+        genre_confidence=_row_get(row, "genre_confidence", None),  # type: ignore[arg-type]
+        genre_source=_row_get(row, "genre_source", None),  # type: ignore[arg-type]
+        active_chord_mode=active_mode,
         created_at=row["created_at"],
     )
 
 
 @router.get("", response_model=list[TrackResponse])
 def list_tracks(
-    q: Optional[str] = Query(default=None, description="Search query for title, artist, or album"),
+    q: Optional[str] = Query(default=None, description="Search query for title, artist, album, or genre"),
     playlist_id: Optional[str] = Query(default=None, description="Optional playlist ID filter"),
-    artist: Optional[str] = Query(default=None, description="Optional normalized artist filter"),
+    artist: Optional[str] = Query(default=None, description="Optional exact individual artist filter"),
+    liked: Optional[bool] = Query(default=None, description="When true, return only liked tracks"),
+    genre: Optional[str] = Query(default=None, description="Optional case-insensitive genre filter"),
 ) -> list[TrackResponse]:
     with db_session() as conn:
         params: list[object] = []
+        where_clauses: list[str] = []
+
         if playlist_id:
             query = """
                 SELECT t.*
                 FROM tracks t
                 INNER JOIN playlist_tracks pt ON pt.track_id = t.id
-                WHERE pt.playlist_id = ?
             """
+            where_clauses.append("pt.playlist_id = ?")
             params.append(playlist_id)
-            if q and q.strip():
-                like = f"%{q.strip()}%"
-                query += " AND (t.title LIKE ? OR t.artist LIKE ? OR t.album LIKE ?)"
-                params.extend([like, like, like])
-            query += " ORDER BY pt.position ASC, t.created_at DESC"
+            prefix = "t."
+            order_sql = " ORDER BY pt.position ASC, t.created_at DESC"
         else:
-            query = "SELECT * FROM tracks"
-            if q and q.strip():
-                like = f"%{q.strip()}%"
-                query += " WHERE title LIKE ? OR artist LIKE ? OR album LIKE ?"
-                params.extend([like, like, like])
-            query += " ORDER BY created_at DESC"
+            query = "SELECT t.* FROM tracks t"
+            prefix = "t."
+            order_sql = " ORDER BY t.liked_at DESC, t.created_at DESC" if liked else " ORDER BY t.created_at DESC"
+
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            where_clauses.append(
+                f"({prefix}title LIKE ? OR {prefix}artist LIKE ? OR {prefix}album LIKE ? OR COALESCE({prefix}genre, '') LIKE ?)"
+            )
+            params.extend([like, like, like, like])
+
+        if liked is True:
+            where_clauses.append(f"{prefix}is_liked = 1")
+        elif liked is False:
+            where_clauses.append(f"{prefix}is_liked = 0")
+
+        if genre and genre.strip():
+            where_clauses.append(f"LOWER(TRIM(COALESCE({prefix}genre, ''))) = LOWER(TRIM(?))")
+            params.append(genre.strip())
+
+        if where_clauses:
+            query += " WHERE " + " AND ".join(where_clauses)
+        query += order_sql
 
         rows = conn.execute(query, params).fetchall()
 
     if artist and artist.strip():
-        target_key = normalize_artist_key(artist)
-        rows = [row for row in rows if normalize_artist_key(row["artist"]) == target_key]
+        rows = [row for row in rows if artist_matches(row["artist"], artist)]
 
     return [row_to_track_response(row) for row in rows]
 
@@ -95,6 +136,39 @@ def get_track(track_id: str) -> TrackResponse:
     if row is None:
         raise HTTPException(status_code=404, detail="Track not found.")
     return row_to_track_response(row)
+
+
+@router.api_route("/{track_id}/like", methods=["POST", "PATCH"], response_model=TrackLikeResponse)
+def toggle_track_like(
+    track_id: str,
+    payload: Optional[TrackLikeRequest] = Body(default=None),
+) -> TrackLikeResponse:
+    """Toggle or explicitly set a track's Liked Songs status."""
+    with db_session() as conn:
+        existing = conn.execute(
+            "SELECT id, is_liked, liked_at FROM tracks WHERE id = ?",
+            (track_id,),
+        ).fetchone()
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Track not found.")
+
+        current = bool(existing["is_liked"])
+        if payload is not None and payload.is_liked is not None:
+            next_liked = bool(payload.is_liked)
+        else:
+            next_liked = not current
+
+        next_liked_at = (
+            datetime.now(timezone.utc).isoformat()
+            if next_liked
+            else None
+        )
+        conn.execute(
+            "UPDATE tracks SET is_liked = ?, liked_at = ? WHERE id = ?",
+            (1 if next_liked else 0, next_liked_at, track_id),
+        )
+
+    return TrackLikeResponse(id=track_id, is_liked=next_liked, liked_at=next_liked_at)
 
 
 @router.post("/upload", response_model=UploadResponse, status_code=201)
@@ -185,6 +259,8 @@ async def upload_tracks(
                         meta.album,
                         meta.duration_sec,
                     )
+                # Non-blocking offline AI genre/mood classification
+                background_tasks.add_task(auto_classify_genre_background, track_id)
         except Exception as exc:
             logger.exception("Failed to process uploaded file '%s'", original_name)
             dest_path.unlink(missing_ok=True)
@@ -220,9 +296,28 @@ def update_track(track_id: str, payload: TrackUpdateRequest) -> TrackResponse:
             else existing["album"]
         )
 
+        new_genre = _row_get(existing, "genre", None)
+        new_genre_conf = _row_get(existing, "genre_confidence", None)
+        new_genre_source = _row_get(existing, "genre_source", None)
+
+        if payload.genre is not None:
+            cleaned_genre = payload.genre.strip()
+            if cleaned_genre:
+                new_genre = cleaned_genre
+                new_genre_conf = 1.0
+                new_genre_source = "manual"
+            else:
+                new_genre = None
+                new_genre_conf = None
+                new_genre_source = None
+
         conn.execute(
-            "UPDATE tracks SET title = ?, artist = ?, album = ? WHERE id = ?",
-            (new_title, new_artist, new_album, track_id),
+            """
+            UPDATE tracks
+            SET title = ?, artist = ?, album = ?, genre = ?, genre_confidence = ?, genre_source = ?
+            WHERE id = ?
+            """,
+            (new_title, new_artist, new_album, new_genre, new_genre_conf, new_genre_source, track_id),
         )
         updated = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
 
@@ -249,6 +344,7 @@ def delete_track(track_id: str) -> Response:
                 logger.warning("Could not delete stored file '%s': %s", rel_path, exc)
 
     clear_track_caches(track_id)
+    delete_track_peaks(track_id)
     try:
         delete_track_mixer_stems(track_id)
     except Exception as exc:
@@ -263,6 +359,38 @@ def delete_track(track_id: str) -> Response:
     except Exception as exc:
         logger.warning("Could not delete sheets for deleted track '%s': %s", track_id, exc)
     return Response(status_code=204)
+
+
+@router.get("/{track_id}/peaks", response_model=TrackPeaksResponse)
+async def get_track_peaks(track_id: str) -> JSONResponse:
+    """Return cached ~1000-point waveform peaks for instant WaveSurfer.js rendering."""
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT file_path, duration_sec FROM tracks WHERE id = ?",
+            (track_id,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Track not found.")
+
+    audio_path = resolve_storage_path(row["file_path"])
+    if not audio_path.exists():
+        raise HTTPException(status_code=404, detail="Audio file not found on disk.")
+
+    try:
+        data = await run_in_threadpool(
+            get_or_generate_peaks,
+            track_id,
+            audio_path,
+            float(row["duration_sec"] or 0.0),
+        )
+    except Exception as exc:
+        logger.exception("Waveform peak extraction failed for track=%s", track_id)
+        raise HTTPException(status_code=500, detail=f"Could not extract waveform peaks: {exc}") from exc
+
+    return JSONResponse(
+        content=data,
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
 
 
 @router.api_route("/{track_id}/stream", methods=["GET", "HEAD"])
@@ -352,7 +480,7 @@ async def stream_transposed_track(
 
 
 @router.get("/{track_id}/cover")
-def get_track_cover(track_id: str) -> FileResponse:
+def get_track_cover(track_id: str, request: Request) -> Response:
     with db_session() as conn:
         row = conn.execute("SELECT cover_path FROM tracks WHERE id = ?", (track_id,)).fetchone()
     if row is None or not row["cover_path"]:
@@ -362,7 +490,15 @@ def get_track_cover(track_id: str) -> FileResponse:
     if not cover_path.exists():
         raise HTTPException(status_code=404, detail="Cover art file not found on disk.")
 
-    return FileResponse(
-        path=str(cover_path),
-        headers={"Cache-Control": "public, max-age=86400"},
-    )
+    stat = cover_path.stat()
+    etag = f'"{stat.st_mtime_ns:x}-{stat.st_size:x}"'
+    headers = {
+        "ETag": etag,
+        "Cache-Control": "public, max-age=604800, stale-while-revalidate=86400",
+    }
+
+    if_none_match = request.headers.get("if-none-match")
+    if if_none_match and etag in {tag.strip() for tag in if_none_match.split(",")}:
+        return Response(status_code=304, headers=headers)
+
+    return FileResponse(path=str(cover_path), headers=headers)

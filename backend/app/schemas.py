@@ -16,6 +16,12 @@ class TrackResponse(BaseModel):
     bpm: Optional[float] = None
     time_signature: Optional[str] = None
     detected_language: Optional[str] = None
+    is_liked: bool = False
+    liked_at: Optional[str] = None
+    genre: Optional[str] = None
+    genre_confidence: Optional[float] = None
+    genre_source: Optional[str] = None
+    active_chord_mode: str = "normal"
     created_at: str
 
 
@@ -23,6 +29,25 @@ class TrackUpdateRequest(BaseModel):
     title: Optional[str] = Field(default=None, min_length=1, max_length=255)
     artist: Optional[str] = Field(default=None, max_length=255)
     album: Optional[str] = Field(default=None, max_length=255)
+    genre: Optional[str] = Field(default=None, max_length=100)
+
+
+class TrackLikeRequest(BaseModel):
+    is_liked: Optional[bool] = None
+
+
+class TrackLikeResponse(BaseModel):
+    id: str
+    is_liked: bool
+    liked_at: Optional[str] = None
+
+
+class TrackPeaksResponse(BaseModel):
+    track_id: str
+    peaks: list[float]
+    duration_sec: float
+    sample_count: int
+    cached: bool = True
 
 
 class UploadResponse(BaseModel):
@@ -32,21 +57,32 @@ class UploadResponse(BaseModel):
 
 class PlaylistCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
 
 
 class PlaylistUpdateRequest(BaseModel):
-    name: str = Field(..., min_length=1, max_length=120)
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    description: Optional[str] = Field(default=None, max_length=500)
 
 
 class PlaylistResponse(BaseModel):
     id: str
     name: str
+    description: str = ""
     track_count: int
+    total_duration_sec: float = 0.0
+    cover_urls: list[str] = Field(default_factory=list)
     created_at: str
+    updated_at: Optional[str] = None
+
+
+class PlaylistDetailResponse(PlaylistResponse):
+    tracks: list[TrackResponse] = Field(default_factory=list)
 
 
 class PlaylistAddTrackRequest(BaseModel):
-    track_id: str
+    track_id: Optional[str] = None
+    track_ids: Optional[list[str]] = None
 
 
 class PlaylistReorderRequest(BaseModel):
@@ -154,6 +190,26 @@ class ArtistSummary(BaseModel):
     cover_url: Optional[str] = None
 
 
+class GenreSummary(BaseModel):
+    name: str
+    track_count: int
+    total_duration_sec: float
+    cover_url: Optional[str] = None
+    is_curated: bool = True
+
+
+class GenreClassifyResponse(BaseModel):
+    track_id: str
+    genre: str
+    confidence: float
+    source: str
+    engine: str
+
+
+class LibraryClassifyGenresRequest(BaseModel):
+    force: bool = False
+
+
 class ChordSegmentResponse(BaseModel):
     bar: int
     beat: int
@@ -171,6 +227,22 @@ class KeySegmentResponse(BaseModel):
     confidence: float
 
 
+class SingleModeAnalysisResponse(BaseModel):
+    mode: str
+    bpm: Optional[float] = None
+    time_signature: Optional[str] = None
+    estimated_key: Optional[str] = None
+    key_segments: list[KeySegmentResponse] = Field(default_factory=list)
+    beats: list[float] = Field(default_factory=list)
+    downbeats: list[float] = Field(default_factory=list)
+    chords: list[ChordSegmentResponse] = Field(default_factory=list)
+    chord_engine: Optional[str] = None
+    beat_engine: Optional[str] = None
+    analysis_status: str = "idle"
+    analysis_error: Optional[str] = None
+    analyzed_at: Optional[str] = None
+
+
 class TrackAnalysisResponse(BaseModel):
     track_id: str
     bpm: Optional[float] = None
@@ -186,6 +258,11 @@ class TrackAnalysisResponse(BaseModel):
     analysis_status: str = "idle"
     analysis_error: Optional[str] = None
     analyzed_at: Optional[str] = None
+    active_mode: str = "normal"
+    available_modes: list[str] = Field(default_factory=list)
+    analyses: dict[str, Optional[SingleModeAnalysisResponse]] = Field(
+        default_factory=lambda: {"normal": None, "detailed": None}
+    )
 
 
 class TransposeRequest(BaseModel):

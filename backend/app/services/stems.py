@@ -40,13 +40,11 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 import zipfile
 
-import numpy as np
-from scipy.ndimage import uniform_filter1d
-from scipy.signal import istft, stft
-import soundfile as sf
+if TYPE_CHECKING:
+    import numpy as np
 
 from app.config import (
     BACKEND_DIR,
@@ -124,6 +122,7 @@ def _apply_demucs_model_waveform(
     overlap: float = 0.25,
 ) -> tuple[dict[str, np.ndarray], int]:
     """Run any Demucs model lazily on a `[2, N]` float32 waveform and free memory immediately."""
+    import numpy as np
     import torch
     from demucs.apply import apply_model
 
@@ -219,6 +218,8 @@ def _run_stage1_vocal_isolation(
     Fallback: Demucs `htdemucs_ft` (`shifts=2, overlap=0.25`).
     Returns `(vocals_stereo, instrumental_stereo, sample_rate, stage1_label)`.
     """
+    import numpy as np
+
     ensure_storage_dirs()
     configure_model_cache_env()
     target_sr = 44100
@@ -340,6 +341,10 @@ def _derive_clamped_other_residual(
     with STFT soft non-negativity magnitude clamping so `|other| <= |harmonic_residual|`
     in every bin (zero phasing boost, zero distortion, preserves strings/synths/brass).
     """
+    import numpy as np
+    from scipy.ndimage import uniform_filter1d
+    from scipy.signal import istft, stft
+
     n = min(harmonic_residual.shape[1], piano.shape[1], guitar.shape[1])
     if n < 4096:
         return np.clip(harmonic_residual[:, :n] - piano[:, :n] - guitar[:, :n], -1.0, 1.0).astype(
@@ -395,6 +400,8 @@ def _run_stage3_harmonic_split(
     Fallback: Demucs `htdemucs_6s` (`shifts=4, overlap=0.35` on CUDA / `shifts=2` on CPU)
               strictly on `harmonic_residual`, discarding its dummy vocals/drums/bass.
     """
+    import numpy as np
+
     ensure_storage_dirs()
     configure_model_cache_env()
 
@@ -523,6 +530,10 @@ def _apply_soft_bleed_cleanup(
     - Softly attenuates only quiet cross-bleed tails (soft floor `0.10`, smoothed in time
       and frequency) so soloed Piano sounds cleaner while retaining natural sustain.
     """
+    import numpy as np
+    from scipy.ndimage import uniform_filter1d
+    from scipy.signal import istft, stft
+
     siblings = [name for name in ("piano", "guitar", "other") if name in stem_arrays]
     if len(siblings) < 2:
         return stem_arrays
@@ -596,6 +607,8 @@ def _align_stem_lengths(
     target_samples: int,
 ) -> dict[str, np.ndarray]:
     """Ensure every stem has identical `[2, target_samples]` shape for sample-locked playback."""
+    import numpy as np
+
     aligned: dict[str, np.ndarray] = {}
     for name, arr in stem_arrays.items():
         if arr.ndim == 1:
@@ -902,6 +915,9 @@ def run_stem_separation_job(
     verify them, and atomically swap into `storage/cache/mixer_stems/{track_id}/`.
     Unconditionally deletes all temporary `.wav` and staging directories in `finally:`.
     """
+    import numpy as np
+    import soundfile as sf
+
     configure_model_cache_env()
     ensure_storage_dirs()
     norm_quality = "fast" if quality == "fast" else "clean"

@@ -7,6 +7,7 @@ export interface SegmentedOption<T extends string> {
   value: T;
   label: string;
   icon?: React.ReactNode;
+  dot?: boolean;
   tooltip?: string;
   ariaLabel?: string;
   hideLabelOnMobile?: boolean;
@@ -74,6 +75,20 @@ export function SegmentedControl<T extends string>({
             <span className={opt.hideLabelOnMobile ? "hidden sm:inline" : ""}>
               {opt.label}
             </span>
+            {opt.dot && (
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  active
+                    ? isLight
+                      ? "bg-emerald-600"
+                      : "bg-emerald-400"
+                    : isLight
+                      ? "bg-emerald-600/75"
+                      : "bg-emerald-400/80"
+                }`}
+              />
+            )}
           </button>
         );
 

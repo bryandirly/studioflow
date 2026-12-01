@@ -95,6 +95,7 @@ export function CombinedChordsLyricsView({
     toggleEnharmonicPref,
     stepChordOffset,
     resetChordOffset,
+    switchChordMode,
     seekTo,
     saveOnlineLyrics,
     updateLyricsOffset,
@@ -149,18 +150,34 @@ export function CombinedChordsLyricsView({
   const hasLyrics = Boolean(currentLyrics && currentLyrics.lines.length > 0);
   const offsetMs = currentLyrics?.lyrics_offset_ms ?? 0;
 
-  const persistedMode: ChordMode =
-    currentAnalysis?.chord_mode === "detailed" ? "detailed" : "normal";
+  const hasNormalSaved = Boolean(
+    currentAnalysis?.available_modes?.includes("normal") ||
+      (currentAnalysis?.analyses?.normal?.analysis_status === "completed" &&
+        (currentAnalysis?.analyses?.normal?.chords.length ?? 0) > 0)
+  );
+  const hasDetailedSaved = Boolean(
+    currentAnalysis?.available_modes?.includes("detailed") ||
+      (currentAnalysis?.analyses?.detailed?.analysis_status === "completed" &&
+        (currentAnalysis?.analyses?.detailed?.chords.length ?? 0) > 0)
+  );
+  const isSelectedModeSaved =
+    selectedMode === "detailed" ? hasDetailedSaved : hasNormalSaved;
+  const oppositeMode: ChordMode =
+    selectedMode === "detailed" ? "normal" : "detailed";
+  const hasOppositeSaved =
+    oppositeMode === "detailed" ? hasDetailedSaved : hasNormalSaved;
 
   useEffect(() => {
-    if (
-      currentAnalysis?.analysis_status === "completed" &&
-      (currentAnalysis.chord_mode === "normal" ||
-        currentAnalysis.chord_mode === "detailed")
-    ) {
-      setSelectedMode(currentAnalysis.chord_mode);
+    const mode = currentAnalysis?.active_mode ?? currentAnalysis?.chord_mode;
+    if (mode === "normal" || mode === "detailed") {
+      setSelectedMode(mode);
     }
-  }, [currentTrack?.id, currentAnalysis?.chord_mode, currentAnalysis?.analysis_status]);
+  }, [currentTrack?.id, currentAnalysis?.active_mode, currentAnalysis?.chord_mode]);
+
+  const handleSelectMode = (nextMode: ChordMode) => {
+    setSelectedMode(nextMode);
+    switchChordMode(nextMode);
+  };
 
   const keySegments = useMemo(
     () => currentAnalysis?.key_segments ?? [],
@@ -321,12 +338,11 @@ export function CombinedChordsLyricsView({
 
   const handleAnalyzeChords = async () => {
     if (!currentTrack || triggeringChords || activeChordJob) return;
-    const shouldForce = hasChords && persistedMode === selectedMode;
     setTriggeringChords(true);
     try {
       const res = await api.startChordAnalysis(currentTrack.id, {
         mode: selectedMode,
-        force: shouldForce,
+        force: isSelectedModeSaved,
       });
       showToast(res.message, "info");
       onJobQueued?.();
@@ -439,22 +455,28 @@ export function CombinedChordsLyricsView({
 
         {/* Action Cluster */}
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* Normal vs Detailed Selector */}
+          {/* Normal vs Detailed Dual-Mode Switcher (instant 0ms when saved) */}
           <SegmentedControl<ChordMode>
             ariaLabel="Chord detection mode"
             value={selectedMode}
-            onChange={setSelectedMode}
+            onChange={handleSelectMode}
             isLight={isLight}
             options={[
               {
                 value: "normal",
                 label: "Normal",
-                tooltip: "Normal: Fast BTC 170-class detection",
+                dot: hasNormalSaved,
+                tooltip: hasNormalSaved
+                  ? "Normal (Saved) — Click to switch instantly"
+                  : "Normal (Not analyzed yet) — Fast BTC 170-class detection",
               },
               {
                 value: "detailed",
                 label: "Detailed",
-                tooltip: "Detailed: Hybrid stem + bass & extended chord pipeline",
+                dot: hasDetailedSaved,
+                tooltip: hasDetailedSaved
+                  ? "Detailed (Saved) — Click to switch instantly"
+                  : "Detailed (Not analyzed yet) — Hybrid stem + bass & extended chords",
               },
             ]}
           />
@@ -464,17 +486,22 @@ export function CombinedChordsLyricsView({
             <Tooltip content="Analyze or re-analyze chords with selected mode">
               <ToolbarButton
                 isLight={isLight}
+                variant={isSelectedModeSaved ? "default" : "primary"}
                 disabled={triggeringChords || isAnalyzingChords}
                 onClick={() => void handleAnalyzeChords()}
               >
                 {isAnalyzingChords || triggeringChords ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : hasChords && selectedMode === persistedMode ? (
+                ) : isSelectedModeSaved ? (
                   <RefreshCw className="h-3.5 w-3.5" />
                 ) : (
                   <Sparkles className="h-3.5 w-3.5" />
                 )}
-                <span>{hasChords ? "Re-analyze" : "Analyze"}</span>
+                <span>
+                  {isSelectedModeSaved
+                    ? "Re-analyze"
+                    : `Analyze ${selectedMode === "detailed" ? "Detailed" : "Normal"}`}
+                </span>
               </ToolbarButton>
             </Tooltip>
           )}
@@ -719,6 +746,40 @@ export function CombinedChordsLyricsView({
               </span>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Inline Dual-Mode CTA when switched to an unanalyzed mode while opposite mode exists */}
+      {!hasChords && !isAnalyzingChords && hasOppositeSaved && currentTrack && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-panel)] bg-[var(--bg-glass-strong)] px-5 py-2.5 text-xs">
+          <span className="text-[var(--text-secondary)]">
+            No{" "}
+            <strong className="text-[var(--text-primary)]">
+              {selectedMode === "detailed" ? "Detailed" : "Normal"}
+            </strong>{" "}
+            chords saved yet — your{" "}
+            <strong className="text-[var(--text-primary)]">
+              {oppositeMode === "detailed" ? "Detailed" : "Normal"}
+            </strong>{" "}
+            analysis stays preserved.
+          </span>
+          <div className="flex items-center gap-1.5">
+            <ToolbarButton
+              isLight={isLight}
+              variant="primary"
+              disabled={triggeringChords}
+              onClick={() => void handleAnalyzeChords()}
+            >
+              <Sparkles className="h-3 w-3" />
+              Analyze {selectedMode === "detailed" ? "Detailed" : "Normal"}
+            </ToolbarButton>
+            <ToolbarButton
+              isLight={isLight}
+              onClick={() => handleSelectMode(oppositeMode)}
+            >
+              View Saved {oppositeMode === "detailed" ? "Detailed" : "Normal"}
+            </ToolbarButton>
+          </div>
         </div>
       )}
 

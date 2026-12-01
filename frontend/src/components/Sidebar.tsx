@@ -1,35 +1,40 @@
 "use client";
 
-import React, { useState } from "react";
+import React from "react";
 import {
-  Check,
+  Heart,
   Library,
-  ListMusic,
-  Music2,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
   Plus,
+  Tag,
   Trash2,
   Users,
   X,
 } from "lucide-react";
-import type { ArtistSummary, Playlist } from "@/types/studioflow";
+import type { ArtistSummary, GenreSummary, Playlist } from "@/types/studioflow";
 import { resolveApiUrl } from "@/lib/api";
 import { getArtistInitials } from "@/components/ArtistsView";
+import { PlaylistMosaicCover } from "@/components/PlaylistMosaicCover";
 import { Tooltip } from "@/components/Tooltip";
 
 export type ActiveView =
   | { type: "library" }
+  | { type: "liked" }
   | { type: "artists" }
   | { type: "artist"; artistKey: string; artistName: string }
+  | { type: "playlists" }
   | { type: "playlist"; playlistId: string }
+  | { type: "genres" }
+  | { type: "genre"; genreName: string }
   | { type: "settings" };
 
 export type LibraryFilter =
   | "all"
   | "artists"
   | "playlists"
+  | "genres"
   | "upload"
   | "youtube"
   | "spotify";
@@ -41,101 +46,59 @@ interface SidebarProps {
   onSelectFilter: (filter: LibraryFilter) => void;
   playlists: Playlist[];
   artists: ArtistSummary[];
+  genres: GenreSummary[];
   totalTracks: number;
+  likedCount: number;
   collapsed: boolean;
   desktopWidth: number;
   isResizing: boolean;
   mobileOpen: boolean;
   onToggleCollapse: () => void;
   onCloseMobile: () => void;
-  onCreatePlaylist: (name: string) => Promise<void>;
-  onRenamePlaylist: (playlistId: string, name: string) => Promise<void>;
+  onOpenCreatePlaylist: () => void;
+  onEditPlaylist: (playlist: Playlist) => void;
   onDeletePlaylist: (playlistId: string) => Promise<void>;
-}
-
-const PLAYLIST_GRADIENTS = [
-  "from-[#28427B] to-[#121212]",
-  "from-[#344879] to-[#1A2751]",
-  "from-slate-600 to-slate-900",
-  "from-[#1A2751] to-[#242424]",
-  "from-zinc-700 to-neutral-900",
-];
-
-function getPlaylistGradient(id: string): string {
-  let hash = 0;
-  for (let i = 0; i < id.length; i++) {
-    hash = (hash * 31 + id.charCodeAt(i)) | 0;
-  }
-  return PLAYLIST_GRADIENTS[Math.abs(hash) % PLAYLIST_GRADIENTS.length];
 }
 
 const FILTER_PILLS: Array<{ id: LibraryFilter; label: string }> = [
   { id: "all", label: "All" },
   { id: "artists", label: "Artists" },
   { id: "playlists", label: "Playlists" },
+  { id: "genres", label: "Genres" },
   { id: "upload", label: "Local" },
   { id: "youtube", label: "YouTube" },
   { id: "spotify", label: "Spotify" },
 ];
 
-export function Sidebar({
+export const Sidebar = React.memo(function Sidebar({
   activeView,
   libraryFilter,
   onSelectView,
   onSelectFilter,
   playlists,
   artists,
+  genres,
   totalTracks,
+  likedCount,
   collapsed,
   desktopWidth,
   isResizing,
   mobileOpen,
   onToggleCollapse,
   onCloseMobile,
-  onCreatePlaylist,
-  onRenamePlaylist,
+  onOpenCreatePlaylist,
+  onEditPlaylist,
   onDeletePlaylist,
 }: SidebarProps) {
-  const [creating, setCreating] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editName, setEditName] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = newName.trim();
-    if (!trimmed || busy) return;
-    setBusy(true);
-    try {
-      await onCreatePlaylist(trimmed);
-      setNewName("");
-      setCreating(false);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleRename = async (e: React.FormEvent, playlistId: string) => {
-    e.preventDefault();
-    const trimmed = editName.trim();
-    if (!trimmed || busy) return;
-    setBusy(true);
-    try {
-      await onRenamePlaylist(playlistId, trimmed);
-      setEditingId(null);
-      setEditName("");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const renderPanelContent = (isCompact: boolean, isMobileDrawer: boolean) => {
-    const showAllTracksItem =
-      libraryFilter !== "playlists" && libraryFilter !== "artists";
+    const showPinnedItems =
+      libraryFilter !== "playlists" &&
+      libraryFilter !== "artists" &&
+      libraryFilter !== "genres";
     const showArtists = libraryFilter === "all" || libraryFilter === "artists";
     const showPlaylists =
       libraryFilter === "all" || libraryFilter === "playlists";
+    const showGenres = libraryFilter === "genres";
 
     return (
       <div className="marble-panel flex h-full flex-col overflow-hidden rounded-2xl border border-[var(--border-panel)] bg-[var(--bg-panel)] shadow-[var(--panel-shadow)]">
@@ -186,10 +149,7 @@ export function Sidebar({
             <Tooltip content="Create playlist" side="bottom">
               <button
                 type="button"
-                onClick={() => {
-                  onToggleCollapse();
-                  setCreating(true);
-                }}
+                onClick={onOpenCreatePlaylist}
                 aria-label="Create playlist"
                 className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
@@ -200,10 +160,7 @@ export function Sidebar({
             <Tooltip content="Create playlist" side="bottom">
               <button
                 type="button"
-                onClick={() => {
-                  setCreating((prev) => !prev);
-                  setNewName("");
-                }}
+                onClick={onOpenCreatePlaylist}
                 className="inline-flex items-center gap-1 rounded-full border border-[var(--border-panel)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -231,10 +188,21 @@ export function Sidebar({
                       ) {
                         onSelectView({ type: "artists" });
                       }
-                    } else if (
-                      pill.id !== "playlists" &&
-                      activeView.type !== "library"
-                    ) {
+                    } else if (pill.id === "playlists") {
+                      if (
+                        activeView.type !== "playlists" &&
+                        activeView.type !== "playlist"
+                      ) {
+                        onSelectView({ type: "playlists" });
+                      }
+                    } else if (pill.id === "genres") {
+                      if (
+                        activeView.type !== "genres" &&
+                        activeView.type !== "genre"
+                      ) {
+                        onSelectView({ type: "genres" });
+                      }
+                    } else if (activeView.type !== "library") {
                       onSelectView({ type: "library" });
                     }
                   }}
@@ -251,110 +219,347 @@ export function Sidebar({
           </div>
         )}
 
-        {/* Inline Playlist Creator */}
-        {!isCompact && creating && (
-          <form
-            onSubmit={handleCreate}
-            className="mx-3 mb-2 flex items-center gap-1.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2"
-          >
-            <input
-              type="text"
-              autoFocus
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="Playlist name..."
-              className="min-w-0 flex-1 bg-transparent px-2 text-xs text-[var(--text-primary)] placeholder-[var(--text-subdued)] outline-none"
-            />
-            <Tooltip content="Save playlist">
-              <button
-                type="submit"
-                disabled={busy || !newName.trim()}
-                className="rounded-full bg-[var(--pill-primary-bg)] p-1 text-[var(--pill-primary-fg)] hover:opacity-90 disabled:opacity-40"
-              >
-                <Check className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
-            <Tooltip content="Cancel">
-              <button
-                type="button"
-                onClick={() => setCreating(false)}
-                className="rounded-full p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </Tooltip>
-          </form>
-        )}
-
         {/* Scrollable Library Items */}
         <div className="mb-scroll min-h-0 flex-1 space-y-1 overflow-y-auto px-2 pb-3">
-          {/* Pinned All Tracks Item */}
-          {showAllTracksItem && (
-            <Tooltip
-              content={isCompact ? `All Tracks (${totalTracks})` : ""}
-              className="block w-full"
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  onSelectView({ type: "library" });
-                  if (isMobileDrawer) onCloseMobile();
-                }}
-                className={`group flex w-full items-center rounded-xl p-2 text-left transition-colors ${
-                  isCompact ? "justify-center" : "gap-3"
-                } ${
-                  activeView.type === "library"
-                    ? "bg-[var(--bg-hover)]"
-                    : "hover:bg-[var(--bg-elevated)]"
-                }`}
+          {/* Pinned All Tracks + Liked Songs */}
+          {showPinnedItems && (
+            <>
+              <Tooltip
+                content={isCompact ? `All Tracks (${totalTracks})` : ""}
+                className="block w-full"
               >
-                <div className="marble-blue-accent flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#7185A8]/40 text-[#F2F4F8] shadow">
-                  <Library className="h-5 w-5 stroke-[2.2]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectView({ type: "library" });
+                    if (isMobileDrawer) onCloseMobile();
+                  }}
+                  className={`group flex w-full items-center rounded-xl p-2 text-left transition-colors ${
+                    isCompact ? "justify-center" : "gap-3"
+                  } ${
+                    activeView.type === "library"
+                      ? "bg-[var(--bg-hover)]"
+                      : "hover:bg-[var(--bg-elevated)]"
+                  }`}
+                >
+                  <div className="marble-blue-accent flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#7185A8]/40 text-[#F2F4F8] shadow">
+                    <Library className="h-5 w-5 stroke-[2.2]" />
+                  </div>
+                  {!isCompact && (
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className={`truncate text-sm font-semibold ${
+                          activeView.type === "library"
+                            ? "text-[var(--accent-text)]"
+                            : "text-[var(--text-primary)]"
+                        }`}
+                      >
+                        All Tracks
+                      </p>
+                      <p className="truncate text-xs tabular-nums text-[var(--text-secondary)]">
+                        Library • {totalTracks}{" "}
+                        {totalTracks === 1 ? "song" : "songs"}
+                      </p>
+                    </div>
+                  )}
+                </button>
+              </Tooltip>
+
+              <Tooltip
+                content={isCompact ? `Liked Songs (${likedCount})` : ""}
+                className="block w-full"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectView({ type: "liked" });
+                    if (isMobileDrawer) onCloseMobile();
+                  }}
+                  className={`group flex w-full items-center rounded-xl p-2 text-left transition-colors ${
+                    isCompact ? "justify-center" : "gap-3"
+                  } ${
+                    activeView.type === "liked"
+                      ? "bg-[var(--bg-hover)]"
+                      : "hover:bg-[var(--bg-elevated)]"
+                  }`}
+                >
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-rose-400/30 bg-gradient-to-br from-rose-500/85 to-[#28427B] text-white shadow">
+                    <Heart className="h-5 w-5 fill-current" />
+                  </div>
+                  {!isCompact && (
+                    <div className="min-w-0 flex-1">
+                      <p
+                        className={`truncate text-sm font-semibold ${
+                          activeView.type === "liked"
+                            ? "text-[var(--accent-text)]"
+                            : "text-[var(--text-primary)]"
+                        }`}
+                      >
+                        Liked Songs
+                      </p>
+                      <p className="truncate text-xs tabular-nums text-[var(--text-secondary)]">
+                        Favorites • {likedCount}{" "}
+                        {likedCount === 1 ? "song" : "songs"}
+                      </p>
+                    </div>
+                  )}
+                </button>
+              </Tooltip>
+            </>
+          )}
+
+          {/* Compact Mode Quick Shortcuts (Artists & Genres) */}
+          {isCompact && (
+            <>
+              <Tooltip
+                content={`Artists (${artists.length})`}
+                className="block w-full"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectView({ type: "artists" })}
+                  className={`flex w-full items-center justify-center rounded-xl p-2 transition-colors ${
+                    activeView.type === "artists" ||
+                    activeView.type === "artist"
+                      ? "bg-[var(--bg-hover)] text-[var(--accent-text)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <div className="flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                    <Users className="h-5 w-5" />
+                  </div>
+                </button>
+              </Tooltip>
+
+              <Tooltip
+                content={`Genres (${genres.length})`}
+                className="block w-full"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectView({ type: "genres" })}
+                  className={`flex w-full items-center justify-center rounded-xl p-2 transition-colors ${
+                    activeView.type === "genres" || activeView.type === "genre"
+                      ? "bg-[var(--bg-hover)] text-[var(--accent-text)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+                    <Tag className="h-4 w-4" />
+                  </div>
+                </button>
+              </Tooltip>
+            </>
+          )}
+
+          {/* Genres List (when Genres filter pill active) */}
+          {showGenres && !isCompact && (
+            <div className="space-y-0.5 pt-1">
+              <div className="flex items-center justify-between px-2.5 pb-1 pt-1">
+                <span className="text-xs font-medium text-[var(--text-subdued)]">
+                  Genres &amp; Moods
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectView({ type: "genres" });
+                    if (isMobileDrawer) onCloseMobile();
+                  }}
+                  className="text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--accent-text)]"
+                >
+                  View all
+                </button>
+              </div>
+              {genres.length === 0 ? (
+                <div className="mt-2 rounded-2xl border border-[var(--border-panel)] bg-[var(--bg-elevated)] p-4 text-center">
+                  <Tag className="mx-auto mb-2 h-6 w-6 text-[var(--text-subdued)]" />
+                  <p className="text-xs font-bold text-[var(--text-primary)]">
+                    No genres yet
+                  </p>
+                  <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
+                    Open Genres to auto-classify your library offline.
+                  </p>
                 </div>
-                {!isCompact && (
-                  <div className="min-w-0 flex-1">
-                    <p
-                      className={`truncate text-sm font-semibold ${
-                        activeView.type === "library"
-                          ? "text-[var(--accent-text)]"
-                          : "text-[var(--text-primary)]"
+              ) : (
+                genres.map((genre) => {
+                  const isActive =
+                    activeView.type === "genre" &&
+                    activeView.genreName.toLowerCase() ===
+                      genre.name.toLowerCase();
+                  return (
+                    <button
+                      key={genre.name}
+                      type="button"
+                      onClick={() => {
+                        onSelectView({
+                          type: "genre",
+                          genreName: genre.name,
+                        });
+                        if (isMobileDrawer) onCloseMobile();
+                      }}
+                      className={`group flex w-full items-center gap-3 rounded-xl p-2 text-left transition-colors ${
+                        isActive
+                          ? "bg-[var(--bg-hover)]"
+                          : "hover:bg-[var(--bg-elevated)]"
                       }`}
                     >
-                      All Tracks
-                    </p>
-                    <p className="truncate text-xs tabular-nums text-[var(--text-secondary)]">
-                      Library • {totalTracks}{" "}
-                      {totalTracks === 1 ? "song" : "songs"}
-                    </p>
-                  </div>
-                )}
-              </button>
-            </Tooltip>
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+                        <Tag className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={`truncate text-sm font-semibold ${
+                            isActive
+                              ? "text-[var(--accent-text)]"
+                              : "text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {genre.name}
+                        </p>
+                        <p className="truncate text-xs tabular-nums text-[var(--text-secondary)]">
+                          {genre.track_count}{" "}
+                          {genre.track_count === 1 ? "song" : "songs"}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
           )}
 
-          {/* Compact Mode Artists Directory Quick Shortcut */}
-          {isCompact && (
-            <Tooltip
-              content={`Artists (${artists.length})`}
-              className="block w-full"
-            >
-              <button
-                type="button"
-                onClick={() => onSelectView({ type: "artists" })}
-                className={`flex w-full items-center justify-center rounded-xl p-2 transition-colors ${
-                  activeView.type === "artists" || activeView.type === "artist"
-                    ? "bg-[var(--bg-hover)] text-[var(--accent-text)]"
-                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                <div className="flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-                  <Users className="h-5 w-5" />
+          {/* Playlists */}
+          {showPlaylists && (
+            <div className="space-y-0.5 pt-1">
+              {!isCompact && (
+                <div className="flex items-center justify-between px-2.5 pb-1 pt-1.5">
+                  <span className="text-xs font-medium text-[var(--text-subdued)]">
+                    Playlists
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectView({ type: "playlists" });
+                      if (isMobileDrawer) onCloseMobile();
+                    }}
+                    className="text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--accent-text)]"
+                  >
+                    View all
+                  </button>
                 </div>
-              </button>
-            </Tooltip>
+              )}
+
+              {playlists.length === 0 && !isCompact ? (
+                <div className="mt-1 rounded-2xl border border-[var(--border-panel)] bg-[var(--bg-elevated)] p-4">
+                  <p className="text-sm font-bold text-[var(--text-primary)]">
+                    Create your first playlist
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                    Organize practice sets, songs, and rehearsal tracks offline.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={onOpenCreatePlaylist}
+                    className="mt-3 rounded-full bg-[var(--pill-primary-bg)] px-4 py-1.5 text-xs font-bold text-[var(--pill-primary-fg)] transition-opacity hover:opacity-90"
+                  >
+                    Create playlist
+                  </button>
+                </div>
+              ) : (
+                playlists.map((pl) => {
+                  const isActive =
+                    activeView.type === "playlist" &&
+                    activeView.playlistId === pl.id;
+
+                  return (
+                    <div
+                      key={pl.id}
+                      className={`group flex items-center rounded-xl p-2 transition-colors ${
+                        isCompact ? "justify-center" : "justify-between gap-2"
+                      } ${
+                        isActive
+                          ? "bg-[var(--bg-hover)]"
+                          : "hover:bg-[var(--bg-elevated)]"
+                      }`}
+                    >
+                      <Tooltip
+                        content={
+                          isCompact ? `${pl.name} (${pl.track_count})` : ""
+                        }
+                        className="flex min-w-0 flex-1"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectView({
+                              type: "playlist",
+                              playlistId: pl.id,
+                            });
+                            if (isMobileDrawer) onCloseMobile();
+                          }}
+                          className={`flex min-w-0 flex-1 items-center text-left ${
+                            isCompact ? "justify-center" : "gap-3"
+                          }`}
+                        >
+                          <PlaylistMosaicCover
+                            coverUrls={pl.cover_urls ?? []}
+                            playlistId={pl.id}
+                            name={pl.name}
+                            trackCount={pl.track_count}
+                            className="h-11 w-11 rounded-xl shadow"
+                          />
+                          {!isCompact && (
+                            <div className="min-w-0 flex-1">
+                              <p
+                                className={`truncate text-sm font-semibold ${
+                                  isActive
+                                    ? "text-[var(--accent-text)]"
+                                    : "text-[var(--text-primary)]"
+                                }`}
+                              >
+                                {pl.name}
+                              </p>
+                              <p className="truncate text-xs tabular-nums text-[var(--text-secondary)]">
+                                Playlist • {pl.track_count}{" "}
+                                {pl.track_count === 1 ? "song" : "songs"}
+                              </p>
+                            </div>
+                          )}
+                        </button>
+                      </Tooltip>
+
+                      {!isCompact && (
+                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                          <Tooltip content="Edit playlist">
+                            <button
+                              type="button"
+                              onClick={() => onEditPlaylist(pl)}
+                              aria-label={`Edit ${pl.name}`}
+                              className="rounded-full p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          </Tooltip>
+                          <Tooltip content="Delete playlist">
+                            <button
+                              type="button"
+                              onClick={() => void onDeletePlaylist(pl.id)}
+                              aria-label={`Delete ${pl.name}`}
+                              className="rounded-full p-1.5 text-[var(--text-secondary)] hover:bg-red-500/15 hover:text-red-500"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </Tooltip>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
           )}
 
-          {/* Artists List (Circular 44x44 Avatars) */}
+          {/* Artists List (Individual Split Artists with Circular 44x44 Avatars) */}
           {showArtists && artists.length > 0 && !isCompact && (
             <div className="space-y-0.5 pt-1">
               {libraryFilter === "all" && (
@@ -403,6 +608,7 @@ export function Sidebar({
                         <img
                           src={cover}
                           alt={artist.name}
+                          loading="lazy"
                           className="h-full w-full object-cover"
                         />
                       ) : (
@@ -443,165 +649,6 @@ export function Sidebar({
               </p>
             </div>
           )}
-
-          {/* Playlists */}
-          {showPlaylists && (
-            <div className="space-y-0.5 pt-1">
-              {libraryFilter === "all" && !isCompact && (
-                <div className="px-2.5 pb-1 pt-1.5">
-                  <span className="text-xs font-medium text-[var(--text-subdued)]">
-                    Playlists
-                  </span>
-                </div>
-              )}
-
-              {playlists.length === 0 && !isCompact ? (
-                <div className="mt-1 rounded-2xl border border-[var(--border-panel)] bg-[var(--bg-elevated)] p-4">
-                  <p className="text-sm font-bold text-[var(--text-primary)]">
-                    Create your first playlist
-                  </p>
-                  <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
-                    Organize practice sets, songs, and rehearsal tracks offline.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => setCreating(true)}
-                    className="mt-3 rounded-full bg-[var(--pill-primary-bg)] px-4 py-1.5 text-xs font-bold text-[var(--pill-primary-fg)] transition-transform hover:scale-105 hover:opacity-90"
-                  >
-                    Create playlist
-                  </button>
-                </div>
-              ) : (
-                playlists.map((pl) => {
-                  const isActive =
-                    activeView.type === "playlist" &&
-                    activeView.playlistId === pl.id;
-                  const grad = getPlaylistGradient(pl.id);
-
-                  if (!isCompact && editingId === pl.id) {
-                    return (
-                      <form
-                        key={pl.id}
-                        onSubmit={(e) => handleRename(e, pl.id)}
-                        className="flex items-center gap-1.5 rounded-xl bg-[var(--bg-elevated)] p-2"
-                      >
-                        <input
-                          type="text"
-                          autoFocus
-                          value={editName}
-                          onChange={(e) => setEditName(e.target.value)}
-                          className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-text)]"
-                        />
-                        <button
-                          type="submit"
-                          disabled={busy || !editName.trim()}
-                          className="rounded-full bg-[var(--pill-primary-bg)] p-1 text-[var(--pill-primary-fg)]"
-                        >
-                          <Check className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingId(null)}
-                          className="rounded-full p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      </form>
-                    );
-                  }
-
-                  return (
-                    <div
-                      key={pl.id}
-                      className={`group flex items-center rounded-xl p-2 transition-colors ${
-                        isCompact ? "justify-center" : "justify-between gap-2"
-                      } ${
-                        isActive
-                          ? "bg-[var(--bg-hover)]"
-                          : "hover:bg-[var(--bg-elevated)]"
-                      }`}
-                    >
-                      <Tooltip
-                        content={
-                          isCompact ? `${pl.name} (${pl.track_count})` : ""
-                        }
-                        className="flex min-w-0 flex-1"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelectView({
-                              type: "playlist",
-                              playlistId: pl.id,
-                            });
-                            if (isMobileDrawer) onCloseMobile();
-                          }}
-                          className={`flex min-w-0 flex-1 items-center text-left ${
-                            isCompact ? "justify-center" : "gap-3"
-                          }`}
-                        >
-                          <div
-                            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-gradient-to-br ${grad} text-[#FFFFFF] shadow`}
-                          >
-                            {pl.track_count > 0 ? (
-                              <ListMusic className="h-5 w-5" />
-                            ) : (
-                              <Music2 className="h-5 w-5 opacity-80" />
-                            )}
-                          </div>
-                          {!isCompact && (
-                            <div className="min-w-0 flex-1">
-                              <p
-                                className={`truncate text-sm font-semibold ${
-                                  isActive
-                                    ? "text-[var(--accent-text)]"
-                                    : "text-[var(--text-primary)]"
-                                }`}
-                              >
-                                {pl.name}
-                              </p>
-                              <p className="truncate text-xs tabular-nums text-[var(--text-secondary)]">
-                                Playlist • {pl.track_count}{" "}
-                                {pl.track_count === 1 ? "song" : "songs"}
-                              </p>
-                            </div>
-                          )}
-                        </button>
-                      </Tooltip>
-
-                      {!isCompact && (
-                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-                          <Tooltip content="Rename playlist">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingId(pl.id);
-                                setEditName(pl.name);
-                              }}
-                              aria-label={`Rename ${pl.name}`}
-                              className="rounded-full p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
-                          </Tooltip>
-                          <Tooltip content="Delete playlist">
-                            <button
-                              type="button"
-                              onClick={() => onDeletePlaylist(pl.id)}
-                              aria-label={`Delete ${pl.name}`}
-                              className="rounded-full p-1.5 text-[var(--text-secondary)] hover:bg-red-500/15 hover:text-red-500"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </Tooltip>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          )}
         </div>
       </div>
     );
@@ -609,7 +656,6 @@ export function Sidebar({
 
   return (
     <>
-      {/* Desktop / Tablet Persistent Floating Panel */}
       <aside
         style={{ width: collapsed ? 76 : desktopWidth }}
         className={`hidden h-full shrink-0 md:block ${
@@ -619,7 +665,6 @@ export function Sidebar({
         {renderPanelContent(collapsed, false)}
       </aside>
 
-      {/* Mobile Slide-Out Library Drawer (< 768px) */}
       {mobileOpen && (
         <div className="fixed inset-0 z-40 flex md:hidden">
           <div
@@ -633,4 +678,4 @@ export function Sidebar({
       )}
     </>
   );
-}
+});

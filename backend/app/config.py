@@ -4,6 +4,9 @@ from pathlib import Path
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 PROJECT_ROOT = BACKEND_DIR.parent
 
+STUDIOFLOW_HOST = os.environ.get("STUDIOFLOW_HOST", "127.0.0.1")
+STUDIOFLOW_PORT = int(os.environ.get("STUDIOFLOW_PORT", "8000"))
+
 STORAGE_DIR = PROJECT_ROOT / "storage"
 AUDIO_DIR = STORAGE_DIR / "audio"
 COVERS_DIR = AUDIO_DIR / "covers"
@@ -14,6 +17,7 @@ CACHE_DIR = STORAGE_DIR / "cache"
 CACHE_TRANSPOSED_DIR = CACHE_DIR / "transposed"
 CACHE_STEMS_DIR = CACHE_DIR / "stems"
 CACHE_MIXER_STEMS_DIR = CACHE_DIR / "mixer_stems"
+CACHE_PEAKS_DIR = CACHE_DIR / "peaks"
 MODELS_DIR = STORAGE_DIR / "models"
 MODELS_TORCH_DIR = MODELS_DIR / "torch"
 MODELS_HF_DIR = MODELS_DIR / "huggingface"
@@ -21,6 +25,7 @@ MODELS_BTC_DIR = MODELS_DIR / "btc"
 MODELS_WHISPER_DIR = MODELS_DIR / "whisper"
 MODELS_BASIC_PITCH_DIR = MODELS_DIR / "basic_pitch"
 MODELS_AUDIO_SEPARATOR_DIR = MODELS_DIR / "audio-separator"
+MODELS_CLAP_DIR = MODELS_DIR / "clap"
 DB_PATH = STORAGE_DIR / "studioflow.db"
 
 ALLOWED_AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".flac", ".ogg"}
@@ -55,6 +60,7 @@ def ensure_storage_dirs() -> None:
         CACHE_TRANSPOSED_DIR,
         CACHE_STEMS_DIR,
         CACHE_MIXER_STEMS_DIR,
+        CACHE_PEAKS_DIR,
         MODELS_DIR,
         MODELS_TORCH_DIR,
         MODELS_HF_DIR,
@@ -62,6 +68,7 @@ def ensure_storage_dirs() -> None:
         MODELS_WHISPER_DIR,
         MODELS_BASIC_PITCH_DIR,
         MODELS_AUDIO_SEPARATOR_DIR,
+        MODELS_CLAP_DIR,
     ):
         directory.mkdir(parents=True, exist_ok=True)
 

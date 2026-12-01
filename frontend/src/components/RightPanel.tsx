@@ -11,17 +11,19 @@ import {
   Download,
   FileMusic,
   GripVertical,
+  Heart,
   LayoutGrid,
   Loader2,
   Mic2,
   Music,
   Pencil,
   Play,
+  Plus,
   SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
-import type { Job, JobStatus, Track } from "@/types/studioflow";
+import type { Job, JobStatus, Playlist, Track } from "@/types/studioflow";
 import { usePlayer } from "@/context/PlayerContext";
 import { useTheme } from "@/context/ThemeContext";
 import { getCoverUrl } from "@/lib/api";
@@ -35,6 +37,7 @@ import {
   getLyricsPreviewWindow,
   getSeekTimeForLyricLine,
 } from "@/lib/lyrics";
+import { ArtistLinks } from "@/components/ArtistLinks";
 import { QueueCoverStack } from "@/components/QueueCoverStack";
 import { Tooltip } from "@/components/Tooltip";
 
@@ -47,10 +50,15 @@ interface RightPanelProps {
   isResizing: boolean;
   jobs: Job[];
   activeJobsCount: number;
+  playlists?: Playlist[];
   onSelectTab: (tab: RightPanelTab) => void;
   onClose: () => void;
   onEditTrack: (track: Track) => void;
   onSelectArtist?: (artistName: string) => void;
+  onSelectGenre?: (genreName: string) => void;
+  onToggleLike?: (trackId: string) => void;
+  onAddToPlaylist?: (playlistId: string, trackId: string) => Promise<void>;
+  onOpenCreatePlaylist?: (initialTrackId?: string) => void;
   onClearFinishedJobs: () => Promise<void>;
   onDeleteJob: (jobId: string) => Promise<void>;
   onPlayTrackById: (trackId: string) => Promise<void>;
@@ -99,10 +107,15 @@ export function RightPanel({
   isResizing,
   jobs,
   activeJobsCount,
+  playlists = [],
   onSelectTab,
   onClose,
   onEditTrack,
   onSelectArtist,
+  onSelectGenre,
+  onToggleLike,
+  onAddToPlaylist,
+  onOpenCreatePlaylist,
   onClearFinishedJobs,
   onDeleteJob,
   onPlayTrackById,
@@ -146,6 +159,7 @@ export function RightPanel({
 
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [playlistPopoverOpen, setPlaylistPopoverOpen] = useState(false);
 
   const lyricsPreview = useMemo(() => {
     if (!currentLyrics || currentLyrics.lines.length === 0) return [];
@@ -264,33 +278,55 @@ export function RightPanel({
                   }}
                 />
 
-                {/* Track Title & Clickable Artist */}
+                {/* Track Title, Clickable Individual Artists & Like Toggle */}
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <h3 className="truncate text-xl font-bold tracking-[-0.02em] text-[var(--text-primary)]">
                       {currentTrack.title}
                     </h3>
-                    {onSelectArtist ? (
-                      <button
-                        type="button"
-                        onClick={() => onSelectArtist(currentTrack.artist)}
-                        className="mt-0.5 block max-w-full truncate text-left text-sm font-medium text-[var(--text-secondary)] hover:text-[var(--accent-text)] hover:underline"
-                      >
-                        {currentTrack.artist}
-                      </button>
-                    ) : (
-                      <p className="mt-0.5 truncate text-sm font-medium text-[var(--text-secondary)]">
-                        {currentTrack.artist}
-                      </p>
-                    )}
+                    <ArtistLinks
+                      artist={currentTrack.artist}
+                      onSelectArtist={onSelectArtist}
+                      className="mt-0.5 text-sm font-medium text-[var(--text-secondary)]"
+                    />
                   </div>
-                  <span className="mt-1 shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glass)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] backdrop-blur-md">
-                    {currentTrack.source_type === "youtube"
-                      ? "YouTube"
-                      : currentTrack.source_type === "spotify"
-                        ? "Spotify"
-                        : "Local"}
-                  </span>
+                  <div className="mt-0.5 flex shrink-0 items-center gap-1">
+                    {onToggleLike && (
+                      <Tooltip
+                        content={
+                          currentTrack.is_liked
+                            ? "Remove from Liked Songs"
+                            : "Save to Liked Songs"
+                        }
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onToggleLike(currentTrack.id)}
+                          aria-label={
+                            currentTrack.is_liked
+                              ? "Remove from Liked Songs"
+                              : "Save to Liked Songs"
+                          }
+                          className={`flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glass)] transition-colors ${
+                            currentTrack.is_liked
+                              ? "text-rose-500 hover:bg-rose-500/10"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <Heart
+                            className={`h-4 w-4 ${currentTrack.is_liked ? "fill-current" : ""}`}
+                          />
+                        </button>
+                      </Tooltip>
+                    )}
+                    <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glass)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] backdrop-blur-md">
+                      {currentTrack.source_type === "youtube"
+                        ? "YouTube"
+                        : currentTrack.source_type === "spotify"
+                          ? "Spotify"
+                          : "Local"}
+                    </span>
+                  </div>
                 </div>
 
                 {/* Compact Lyrics Preview Card (when lyrics exist for active track) */}
@@ -352,20 +388,92 @@ export function RightPanel({
 
                 {/* Frosted Track Details Card */}
                 <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-glass)] p-4 backdrop-blur-md">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-1.5">
                     <span className="text-xs font-bold text-[var(--text-primary)]">
                       Track Details
                     </span>
-                    <Tooltip content="Edit metadata">
-                      <button
-                        type="button"
-                        onClick={() => onEditTrack(currentTrack)}
-                        className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                      >
-                        <Pencil className="h-3 w-3" />
-                        Edit
-                      </button>
-                    </Tooltip>
+                    <div className="relative flex items-center gap-1">
+                      {onAddToPlaylist && (
+                        <>
+                          <Tooltip content="Add to Playlist">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPlaylistPopoverOpen((prev) => !prev)
+                              }
+                              className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                            >
+                              <Plus className="h-3 w-3" />
+                              Playlist
+                            </button>
+                          </Tooltip>
+                          {playlistPopoverOpen && (
+                            <div className="absolute right-0 top-8 z-30 w-52 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-1.5 shadow-2xl">
+                              <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)]">
+                                <span>Add to Playlist</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setPlaylistPopoverOpen(false)}
+                                  className="rounded-full p-0.5 hover:bg-[var(--bg-hover)]"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </div>
+                              {onOpenCreatePlaylist && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPlaylistPopoverOpen(false);
+                                    onOpenCreatePlaylist(currentTrack.id);
+                                  }}
+                                  className="mb-1 flex w-full items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-left text-xs font-semibold text-[var(--accent-text)] hover:bg-[var(--bg-hover)]"
+                                >
+                                  <Plus className="h-3.5 w-3.5" />
+                                  New Playlist...
+                                </button>
+                              )}
+                              <div className="mb-scroll max-h-40 overflow-y-auto">
+                                {playlists.length === 0 ? (
+                                  <p className="px-2.5 py-2 text-xs text-[var(--text-secondary)]">
+                                    No playlists yet.
+                                  </p>
+                                ) : (
+                                  playlists.map((pl) => (
+                                    <button
+                                      key={pl.id}
+                                      type="button"
+                                      onClick={async () => {
+                                        setPlaylistPopoverOpen(false);
+                                        await onAddToPlaylist(
+                                          pl.id,
+                                          currentTrack.id
+                                        );
+                                      }}
+                                      className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                    >
+                                      <span className="truncate">{pl.name}</span>
+                                      <span className="shrink-0 text-[10px] tabular-nums text-[var(--text-subdued)]">
+                                        {pl.track_count}
+                                      </span>
+                                    </button>
+                                  ))
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
+                      <Tooltip content="Edit metadata & genre">
+                        <button
+                          type="button"
+                          onClick={() => onEditTrack(currentTrack)}
+                          className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          Edit
+                        </button>
+                      </Tooltip>
+                    </div>
                   </div>
 
                   <dl className="mt-3 space-y-2 text-xs">
@@ -373,6 +481,28 @@ export function RightPanel({
                       <dt className="text-[var(--text-secondary)]">Album</dt>
                       <dd className="truncate font-medium text-[var(--text-primary)]">
                         {currentTrack.album}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="text-[var(--text-secondary)]">Genre</dt>
+                      <dd className="truncate font-medium text-[var(--text-primary)]">
+                        {currentTrack.genre ? (
+                          onSelectGenre ? (
+                            <button
+                              type="button"
+                              onClick={() => onSelectGenre(currentTrack.genre!)}
+                              className="hover:text-[var(--accent-text)] hover:underline"
+                            >
+                              {currentTrack.genre}
+                            </button>
+                          ) : (
+                            currentTrack.genre
+                          )
+                        ) : (
+                          <span className="text-[var(--text-subdued)]">
+                            Unclassified
+                          </span>
+                        )}
                       </dd>
                     </div>
                     <div className="flex items-center justify-between gap-2">

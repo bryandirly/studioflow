@@ -55,6 +55,7 @@ export function ChordsView({
     toggleEnharmonicPref,
     stepChordOffset,
     resetChordOffset,
+    switchChordMode,
     seekTo,
   } = usePlayer();
   const { resolvedTheme } = useTheme();
@@ -76,16 +77,35 @@ export function ChordsView({
     }
   }, []);
 
-  // Sync mode selector cleanly to the track's currently persisted chord_mode
+  // Sync mode selector cleanly to the track's active dual-mode chord view
   useEffect(() => {
-    if (
-      currentAnalysis?.analysis_status === "completed" &&
-      (currentAnalysis.chord_mode === "normal" ||
-        currentAnalysis.chord_mode === "detailed")
-    ) {
-      setSelectedMode(currentAnalysis.chord_mode);
+    const mode = currentAnalysis?.active_mode ?? currentAnalysis?.chord_mode;
+    if (mode === "normal" || mode === "detailed") {
+      setSelectedMode(mode);
     }
-  }, [currentTrack?.id, currentAnalysis?.chord_mode, currentAnalysis?.analysis_status]);
+  }, [currentTrack?.id, currentAnalysis?.active_mode, currentAnalysis?.chord_mode]);
+
+  const handleSelectMode = (nextMode: ChordMode) => {
+    setSelectedMode(nextMode);
+    switchChordMode(nextMode);
+  };
+
+  const hasNormalSaved = Boolean(
+    currentAnalysis?.available_modes?.includes("normal") ||
+      (currentAnalysis?.analyses?.normal?.analysis_status === "completed" &&
+        (currentAnalysis?.analyses?.normal?.chords.length ?? 0) > 0)
+  );
+  const hasDetailedSaved = Boolean(
+    currentAnalysis?.available_modes?.includes("detailed") ||
+      (currentAnalysis?.analyses?.detailed?.analysis_status === "completed" &&
+        (currentAnalysis?.analyses?.detailed?.chords.length ?? 0) > 0)
+  );
+  const isSelectedModeSaved =
+    selectedMode === "detailed" ? hasDetailedSaved : hasNormalSaved;
+  const oppositeMode: ChordMode =
+    selectedMode === "detailed" ? "normal" : "detailed";
+  const hasOppositeSaved =
+    oppositeMode === "detailed" ? hasDetailedSaved : hasNormalSaved;
 
   const handleSetLayout = (next: ChordifyLayout) => {
     setLayout(next);
@@ -126,18 +146,17 @@ export function ChordsView({
     [hasModulations, keySegments, transposeSemitones, enharmonicPref]
   );
 
-  const persistedMode: ChordMode =
-    currentAnalysis?.chord_mode === "detailed" ? "detailed" : "normal";
-
   const handleAnalyze = async (modeOverride?: ChordMode) => {
     if (!currentTrack || triggering) return;
     const targetMode = modeOverride ?? selectedMode;
-    const shouldForce = hasChords && persistedMode === targetMode;
+    const targetSaved =
+      targetMode === "detailed" ? hasDetailedSaved : hasNormalSaved;
+    setSelectedMode(targetMode);
     setTriggering(true);
     try {
       const res = await api.startChordAnalysis(currentTrack.id, {
         mode: targetMode,
-        force: shouldForce,
+        force: targetSaved,
       });
       showToast(res.message, "info");
       onJobQueued?.();
@@ -171,11 +190,9 @@ export function ChordsView({
 
   const analyzeButtonLabel = isAnalyzing
     ? `Analyzing${activeJob ? ` ${activeJob.progress}%` : "..."}`
-    : !hasChords
-      ? "Analyze Chords"
-      : selectedMode !== persistedMode
-        ? `Analyze (${selectedMode === "detailed" ? "Detailed" : "Normal"})`
-        : "Re-analyze";
+    : isSelectedModeSaved
+      ? "Re-analyze"
+      : `Analyze ${selectedMode === "detailed" ? "Detailed" : "Normal"}`;
 
   return (
     <div
@@ -313,22 +330,28 @@ export function ChordsView({
             ]}
           />
 
-          {/* Normal vs Detailed Chord Detection Mode Selector */}
+          {/* Normal vs Detailed Dual-Mode Switcher (instant 0ms when saved) */}
           <SegmentedControl<ChordMode>
             ariaLabel="Chord detection mode"
             value={selectedMode}
-            onChange={setSelectedMode}
+            onChange={handleSelectMode}
             isLight={isLightBody}
             options={[
               {
                 value: "normal",
                 label: "Normal",
-                tooltip: "Normal: Fast BTC 170-class detection",
+                dot: hasNormalSaved,
+                tooltip: hasNormalSaved
+                  ? "Normal (Saved) — Click to switch instantly"
+                  : "Normal (Not analyzed yet) — Fast BTC 170-class detection",
               },
               {
                 value: "detailed",
                 label: "Detailed",
-                tooltip: "Detailed: Hybrid stem + bass & extended chord pipeline",
+                dot: hasDetailedSaved,
+                tooltip: hasDetailedSaved
+                  ? "Detailed (Saved) — Click to switch instantly"
+                  : "Detailed (Not analyzed yet) — Hybrid stem + bass & extended chords",
               },
             ]}
           />
@@ -439,13 +462,13 @@ export function ChordsView({
             >
               <ToolbarButton
                 isLight={isLightBody}
-                variant={hasChords && selectedMode === persistedMode ? "default" : "primary"}
+                variant={isSelectedModeSaved ? "default" : "primary"}
                 disabled={triggering || isAnalyzing}
                 onClick={() => void handleAnalyze()}
               >
                 {isAnalyzing || triggering ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : hasChords && selectedMode === persistedMode ? (
+                ) : isSelectedModeSaved ? (
                   <RefreshCw className="h-3.5 w-3.5" />
                 ) : (
                   <Sparkles className="h-3.5 w-3.5" />
@@ -534,17 +557,36 @@ export function ChordsView({
                 isLightBody ? "text-[#0F172A]" : "text-[#FFFFFF]"
               }`}
             >
-              No chords analyzed yet
+              {hasOppositeSaved
+                ? `No ${selectedMode === "detailed" ? "Detailed" : "Normal"} analysis yet`
+                : "No chords analyzed yet"}
             </h3>
             <p
               className={`mt-2 max-w-md text-xs leading-relaxed sm:text-sm ${
                 isLightBody ? "text-slate-600" : "text-[#A1A1AA]"
               }`}
             >
-              Choose <strong>Normal</strong> (fast BTC 170-class) or{" "}
-              <strong>Detailed</strong> (Demucs harmonic stems + bass inversions
-              + extended harmonies) to detect BPM, time signature, modulations,
-              and a beat-synced Chordify grid locally on your device.
+              {hasOppositeSaved ? (
+                <>
+                  Your saved{" "}
+                  <strong>
+                    {oppositeMode === "detailed" ? "Detailed" : "Normal"}
+                  </strong>{" "}
+                  chords stay preserved. Analyze{" "}
+                  <strong>
+                    {selectedMode === "detailed" ? "Detailed" : "Normal"}
+                  </strong>{" "}
+                  to compare both modes side-by-side instantly.
+                </>
+              ) : (
+                <>
+                  Choose <strong>Normal</strong> (fast BTC 170-class) or{" "}
+                  <strong>Detailed</strong> (Demucs harmonic stems + bass
+                  inversions + extended harmonies) to detect BPM, time
+                  signature, modulations, and a beat-synced Chordify grid
+                  locally on your device.
+                </>
+              )}
             </p>
 
             {currentAnalysis?.analysis_status === "failed" &&
@@ -558,36 +600,75 @@ export function ChordsView({
               )}
 
             <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-              <button
-                type="button"
-                disabled={triggering || isAnalyzing}
-                onClick={() => void handleAnalyze("normal")}
-                className={`inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-bold shadow-sm transition-transform hover:scale-[1.02] disabled:opacity-50 ${
-                  isLightBody
-                    ? "bg-[#0F172A] text-[#FFFFFF] hover:bg-[#1E293B]"
-                    : "bg-[#F4F4F5] text-[#09090B] hover:bg-[#FFFFFF]"
-                }`}
-              >
-                {isAnalyzing || triggering ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Sparkles className="h-4 w-4" />
-                )}
-                Analyze Normal (Fast)
-              </button>
-              <button
-                type="button"
-                disabled={triggering || isAnalyzing}
-                onClick={() => void handleAnalyze("detailed")}
-                className={`inline-flex items-center gap-2 rounded-full border px-5 py-2.5 text-sm font-bold transition-colors disabled:opacity-50 ${
-                  isLightBody
-                    ? "border-slate-900/15 bg-[#F4F5F7] text-[#0F172A] hover:bg-[#E9ECF1]"
-                    : "border-white/15 bg-[#1C1C1C] text-[#F4F4F5] hover:bg-[#242424]"
-                }`}
-              >
-                <Sparkles className="h-4 w-4" />
-                Analyze Detailed (Hybrid)
-              </button>
+              {hasOppositeSaved ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={triggering || isAnalyzing}
+                    onClick={() => void handleAnalyze(selectedMode)}
+                    className={`inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-bold shadow-sm transition-transform hover:scale-[1.02] disabled:opacity-50 ${
+                      isLightBody
+                        ? "bg-[#0F172A] text-[#FFFFFF] hover:bg-[#1E293B]"
+                        : "bg-[#F4F4F5] text-[#09090B] hover:bg-[#FFFFFF]"
+                    }`}
+                  >
+                    {isAnalyzing || triggering ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-4 w-4" />
+                    )}
+                    Analyze{" "}
+                    {selectedMode === "detailed"
+                      ? "Detailed (Hybrid)"
+                      : "Normal (Fast)"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectMode(oppositeMode)}
+                    className={`inline-flex items-center gap-2 rounded-full border px-5 py-2.5 text-sm font-bold transition-colors ${
+                      isLightBody
+                        ? "border-slate-900/15 bg-[#F4F5F7] text-[#0F172A] hover:bg-[#E9ECF1]"
+                        : "border-white/15 bg-[#1C1C1C] text-[#F4F4F5] hover:bg-[#242424]"
+                    }`}
+                  >
+                    View Saved{" "}
+                    {oppositeMode === "detailed" ? "Detailed" : "Normal"}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={triggering || isAnalyzing}
+                    onClick={() => void handleAnalyze("normal")}
+                    className={`inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-bold shadow-sm transition-transform hover:scale-[1.02] disabled:opacity-50 ${
+                      isLightBody
+                        ? "bg-[#0F172A] text-[#FFFFFF] hover:bg-[#1E293B]"
+                        : "bg-[#F4F4F5] text-[#09090B] hover:bg-[#FFFFFF]"
+                    }`}
+                  >
+                    {isAnalyzing || triggering ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-4 w-4" />
+                    )}
+                    Analyze Normal (Fast)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={triggering || isAnalyzing}
+                    onClick={() => void handleAnalyze("detailed")}
+                    className={`inline-flex items-center gap-2 rounded-full border px-5 py-2.5 text-sm font-bold transition-colors disabled:opacity-50 ${
+                      isLightBody
+                        ? "border-slate-900/15 bg-[#F4F5F7] text-[#0F172A] hover:bg-[#E9ECF1]"
+                        : "border-white/15 bg-[#1C1C1C] text-[#F4F4F5] hover:bg-[#242424]"
+                    }`}
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    Analyze Detailed (Hybrid)
+                  </button>
+                </>
+              )}
             </div>
           </div>
         ) : (

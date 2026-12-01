@@ -5,16 +5,43 @@ import { X } from "lucide-react";
 import type { Track } from "@/types/studioflow";
 import { Tooltip } from "@/components/Tooltip";
 
+export const CURATED_GENRES = [
+  "Pop",
+  "Heartbreak / Sad",
+  "Romantic / Chill",
+  "K-Drama OST",
+  "Worship / Praise",
+  "Soundtrack / Cinematic",
+  "R&B / Soul",
+  "Jazz / Neo-Soul",
+  "Acoustic / Folk",
+  "Indie / Alternative",
+  "Rock",
+  "Classical / Instrumental",
+  "Hip-Hop / Rap",
+  "Electronic / Lo-Fi",
+  "Upbeat / Energetic",
+] as const;
+
 interface EditMetadataModalProps {
   track: Track | null;
   onClose: () => void;
-  onSave: (trackId: string, data: { title: string; artist: string; album: string }) => Promise<void>;
+  onSave: (
+    trackId: string,
+    data: { title: string; artist: string; album: string; genre?: string }
+  ) => Promise<void>;
 }
 
-export function EditMetadataModal({ track, onClose, onSave }: EditMetadataModalProps) {
+export function EditMetadataModal({
+  track,
+  onClose,
+  onSave,
+}: EditMetadataModalProps) {
   const [title, setTitle] = useState("");
   const [artist, setArtist] = useState("");
   const [album, setAlbum] = useState("");
+  const [genreSelect, setGenreSelect] = useState("");
+  const [customGenre, setCustomGenre] = useState("");
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -22,21 +49,50 @@ export function EditMetadataModal({ track, onClose, onSave }: EditMetadataModalP
       setTitle(track.title);
       setArtist(track.artist);
       setAlbum(track.album);
+      const currentGenre = (track.genre ?? "").trim();
+      if (!currentGenre) {
+        setGenreSelect("");
+        setCustomGenre("");
+      } else if (
+        CURATED_GENRES.some((g) => g.toLowerCase() === currentGenre.toLowerCase())
+      ) {
+        const matched = CURATED_GENRES.find(
+          (g) => g.toLowerCase() === currentGenre.toLowerCase()
+        )!;
+        setGenreSelect(matched);
+        setCustomGenre("");
+      } else {
+        setGenreSelect("__custom__");
+        setCustomGenre(currentGenre);
+      }
     }
   }, [track]);
 
   if (!track) return null;
+
+  const resolvedGenre =
+    genreSelect === "__custom__" ? customGenre.trim() : genreSelect;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim() || saving) return;
     setSaving(true);
     try {
-      await onSave(track.id, {
+      const payload: {
+        title: string;
+        artist: string;
+        album: string;
+        genre?: string;
+      } = {
         title: title.trim(),
         artist: artist.trim() || "Unknown Artist",
         album: album.trim() || "Unknown Album",
-      });
+      };
+      // Only send `genre` if user actually modified it so untouched AI genres keep their source
+      if (resolvedGenre !== (track.genre ?? "").trim()) {
+        payload.genre = resolvedGenre;
+      }
+      await onSave(track.id, payload);
       onClose();
     } finally {
       setSaving(false);
@@ -49,6 +105,9 @@ export function EditMetadataModal({ track, onClose, onSave }: EditMetadataModalP
       role="dialog"
       aria-modal="true"
       aria-labelledby="edit-metadata-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-[0_24px_60px_rgba(0,0,0,0.45)]">
         <div className="flex items-center justify-between px-6 pb-3 pt-5">
@@ -85,7 +144,7 @@ export function EditMetadataModal({ track, onClose, onSave }: EditMetadataModalP
               autoFocus
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-text)] focus:ring-1 focus:ring-[var(--accent-text)]"
+              className="w-full select-text rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-text)] focus:ring-1 focus:ring-[var(--accent-text)]"
             />
           </div>
 
@@ -101,7 +160,7 @@ export function EditMetadataModal({ track, onClose, onSave }: EditMetadataModalP
               type="text"
               value={artist}
               onChange={(e) => setArtist(e.target.value)}
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-text)] focus:ring-1 focus:ring-[var(--accent-text)]"
+              className="w-full select-text rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-text)] focus:ring-1 focus:ring-[var(--accent-text)]"
             />
           </div>
 
@@ -117,8 +176,51 @@ export function EditMetadataModal({ track, onClose, onSave }: EditMetadataModalP
               type="text"
               value={album}
               onChange={(e) => setAlbum(e.target.value)}
-              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-text)] focus:ring-1 focus:ring-[var(--accent-text)]"
+              className="w-full select-text rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-text)] focus:ring-1 focus:ring-[var(--accent-text)]"
             />
+          </div>
+
+          <div>
+            <div className="mb-1.5 flex items-center justify-between">
+              <label
+                htmlFor="meta-genre"
+                className="text-xs font-semibold text-[var(--text-secondary)]"
+              >
+                Genre / Mood
+              </label>
+              {track.genre_source && (
+                <span className="text-[11px] text-[var(--text-subdued)]">
+                  {track.genre_source === "manual"
+                    ? "Manual (protected from AI)"
+                    : "Auto-detected"}
+                </span>
+              )}
+            </div>
+            <select
+              id="meta-genre"
+              value={genreSelect}
+              onChange={(e) => setGenreSelect(e.target.value)}
+              className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-text)] focus:ring-1 focus:ring-[var(--accent-text)]"
+            >
+              <option value="">Unclassified</option>
+              {CURATED_GENRES.map((g) => (
+                <option key={g} value={g}>
+                  {g}
+                </option>
+              ))}
+              <option value="__custom__">Custom genre...</option>
+            </select>
+
+            {genreSelect === "__custom__" && (
+              <input
+                type="text"
+                maxLength={100}
+                value={customGenre}
+                onChange={(e) => setCustomGenre(e.target.value)}
+                placeholder="Enter custom English genre..."
+                className="mt-2 w-full select-text rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3.5 py-2 text-sm text-[var(--text-primary)] placeholder-[var(--text-subdued)] outline-none focus:border-[var(--accent-text)] focus:ring-1 focus:ring-[var(--accent-text)]"
+              />
+            )}
           </div>
 
           <div className="flex items-center justify-end gap-2.5 pt-2">
@@ -132,7 +234,7 @@ export function EditMetadataModal({ track, onClose, onSave }: EditMetadataModalP
             <button
               type="submit"
               disabled={saving || !title.trim()}
-              className="rounded-full bg-[var(--pill-primary-bg)] px-5 py-2 text-xs font-bold text-[var(--pill-primary-fg)] transition-transform hover:scale-105 hover:opacity-90 disabled:opacity-40"
+              className="rounded-full bg-[var(--pill-primary-bg)] px-5 py-2 text-xs font-bold text-[var(--pill-primary-fg)] transition-opacity hover:opacity-90 disabled:opacity-40"
             >
               {saving ? "Saving..." : "Save Changes"}
             </button>

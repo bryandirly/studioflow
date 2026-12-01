@@ -8,7 +8,11 @@ from app.schemas import (
     TrackAnalysisResponse,
     TranscribeLyricsRequest,
 )
-from app.services.analysis import get_track_analysis_db, run_chord_analysis_job
+from app.services.analysis import (
+    get_track_analysis_db,
+    run_chord_analysis_job,
+    set_active_chord_mode_db,
+)
 from app.services.job_queue import create_job, submit_job
 from app.services.whisper_lyrics import run_whisper_transcription_job
 
@@ -24,9 +28,23 @@ def _get_track_or_404(track_id: str) -> str:
 
 
 @router.get("/{track_id}/analysis", response_model=TrackAnalysisResponse)
-def get_track_analysis(track_id: str) -> TrackAnalysisResponse:
+def get_track_analysis(
+    track_id: str,
+    mode: Optional[str] = Query(default=None, pattern="^(normal|detailed)$"),
+) -> TrackAnalysisResponse:
     _get_track_or_404(track_id)
-    return get_track_analysis_db(track_id)
+    return get_track_analysis_db(track_id, requested_mode=mode)
+
+
+@router.patch("/{track_id}/analysis/mode", response_model=TrackAnalysisResponse)
+def switch_active_chord_mode(
+    track_id: str,
+    mode: str = Query(..., pattern="^(normal|detailed)$"),
+) -> TrackAnalysisResponse:
+    """Persist the user's selected Normal/Detailed view mode and return dual-mode analysis."""
+    _get_track_or_404(track_id)
+    set_active_chord_mode_db(track_id, mode)
+    return get_track_analysis_db(track_id, requested_mode=mode)
 
 
 @router.post("/{track_id}/analyze-chords", response_model=AnalysisJobCreateResponse, status_code=202)
@@ -63,9 +81,15 @@ def start_chord_analysis(
             message=str(active["message"] or f'Chord analysis already running for "{title}".'),
         )
 
-    existing = get_track_analysis_db(track_id)
-    same_mode = (existing.chord_mode or "normal") == mode
-    if not force and same_mode and existing.analysis_status == "completed" and len(existing.chords) > 0:
+    existing = get_track_analysis_db(track_id, requested_mode=mode)
+    existing_mode = existing.analyses.get(mode)
+    if (
+        not force
+        and existing_mode is not None
+        and existing_mode.analysis_status == "completed"
+        and len(existing_mode.chords) > 0
+    ):
+        set_active_chord_mode_db(track_id, mode)
         return AnalysisJobCreateResponse(
             job_id="",
             track_id=track_id,

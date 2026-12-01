@@ -24,6 +24,7 @@ from typing import Iterable, Optional
 
 from app.config import (
     CACHE_MIXER_STEMS_DIR,
+    CACHE_PEAKS_DIR,
     CACHE_STEMS_DIR,
     CACHE_TRANSPOSED_DIR,
     ensure_storage_dirs,
@@ -532,3 +533,17 @@ def clear_all_mixer_stems() -> dict[str, int | float]:
         "freed_bytes": freed_bytes,
         "freed_mb": round(freed_bytes / (1024 * 1024), 2),
     }
+
+
+def delete_track_peaks(track_id: str) -> None:
+    """Remove cached waveform peaks JSON for a deleted track."""
+    clean_id = (track_id or "").strip()
+    if not clean_id or "/" in clean_id or "\\" in clean_id or ".." in clean_id:
+        return
+    try:
+        peaks_root = CACHE_PEAKS_DIR.resolve()
+        target = (peaks_root / f"{clean_id}.json").resolve()
+        if target.is_relative_to(peaks_root) and target.exists() and target.is_file():
+            target.unlink(missing_ok=True)
+    except Exception:
+        pass

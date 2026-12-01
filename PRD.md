@@ -94,36 +94,51 @@ The application runs locally on the user's computer (accessible via desktop brow
 - **Enhanced Lyrics Option:** If the `Vocals` stem exists, offer a toggle to run **"Detect Lyrics (Vocals Only)"** using the isolated vocal file for noticeably cleaner transcription.
 - **Audio-to-MIDI Export for Sheet Music:**
   - Provide a **"Convert to MIDI"** button next to each stem (especially useful for `Piano`, `Bass`, `Guitar`, or `Vocals`).
-  - Uses Spotify `basic-pitch` to transcribe the isolated stem into a standard `.mid` file stored in `/storage/midi/`.
-  - Users can download the `.mid` file directly to open and arrange as sheet music in external notation software (e.g., MuseScore Studio).
+  - Uses Spotify `basic-pitch` to transcribe the isolated stem into a standard `.mid` file stored in `/storage/midi/` and engraves interactive MusicXML sheet music via `music21` + OpenSheetMusicDisplay with PDF / MusicXML / MIDI export.
+
+### Phase 5: Complete Library Management, Smart Artists, Auto-Genre, Dual Chords & Pre-Electron Optimization
+- **Complete Persistent Playlists & Auto-Playlist Import:**
+  - Full SQLite CRUD (`name`, `description`, `updated_at`), automatic 2×2 artwork mosaics, custom track ordering, and **"Add to Playlist"** menus across every view.
+  - Importing any YouTube or Spotify playlist URL automatically creates (or updates) a matching StudioFlow playlist in exact source track order, linking existing library tracks without duplicating audio files.
+- **Smart Individual Artist Splitting:**
+  - Preserves full track artist credits while indexing each contributing artist individually (splitting `, `, `feat.`, `ft.`, `&`, `x`, `/`, `;`, `with`, and parenthesized features) with a curated allowlist protecting singular band names (`Earth, Wind & Fire`, `Simon & Garfunkel`, `Tyler, The Creator`, etc.) and clickable individual artist links throughout the UI.
+- **Liked Songs & 15-Category Offline AI Auto-Genre / Mood Classification:**
+  - Persistent Liked Songs (`is_liked`, `liked_at`) with Heart toggles across Track rows, Player Bar, and Now Playing, plus a pinned Sidebar view.
+  - Curated 15-category English taxonomy (`Pop`, `Heartbreak / Sad`, `Romantic / Chill`, `K-Drama OST`, `Worship / Praise`, `Soundtrack / Cinematic`, `R&B / Soul`, `Jazz / Neo-Soul`, `Acoustic / Folk`, `Indie / Alternative`, `Rock`, `Classical / Instrumental`, `Hip-Hop / Rap`, `Electronic / Lo-Fi`, `Upbeat / Energetic`) powered offline by lazy-loaded zero-shot **CLAP** (`laion/clap-htsat-unfused`, cached in `/storage/models/clap/`) + `librosa`/ID3 fallback + local metadata/lyrics context boost, strictly protecting manual edits.
+- **Dual-Mode Chord Persistence (`Normal` + `Detailed` Side-by-Side):**
+  - Stores both `normal` and `detailed` chord analyses per track in `track_chord_analyses` so toggling between modes switches instantaneously (`0ms`) without losing or overwriting either result.
+- **Pre-Electron Performance & Storage Optimization:**
+  - Zero heavy top-level DSP/ML imports on backend boot, SQLite WAL + query indexes, cached ~1000-point waveform peaks (`storage/cache/peaks/{track_id}.json`), cover art optimization (max `600×600` JPEG `q=85` + `ETag`/`304`), `next/dynamic` code-splitting, `optimizePackageImports`, and `PlaybackTimeContext` isolation with memoized track rows.
 
 ---
 
 ## 4. Database Schema (SQLite)
 Keep the schema clean and normalized:
-- `tracks`: `id`, `title`, `artist`, `album`, `duration_sec`, `file_path`, `cover_path`, `source_type` (`upload`/`youtube`/`spotify`), `source_url`, `bpm`, `time_signature`, `detected_language`, `created_at`
-- `playlists`: `id`, `name`, `created_at`
-- `playlist_tracks`: `playlist_id`, `track_id`, `position`
-- `track_analysis`: `track_id`, `beats_json` (array of `{time, beat_num, is_downbeat}`), `chords_json` (array of `{start, end, chord, bar, beat}`), `analyzed_at`
-- `track_lyrics`: `track_id`, `language`, `source` (`full_mix`/`vocals_stem`), `segments_json` (array of `{start, end, text}`), `updated_at`
-- `track_stems`: `id`, `track_id`, `stem_name` (`vocals`/`piano`/`bass`/`drums`/`guitar`/`other`), `file_path`, `midi_path`, `created_at`
-- `jobs`: `id`, `track_id` (nullable), `job_type` (`download`/`analyze_chords`/`detect_lyrics`/`separate_stems`/`export_midi`), `status` (`queued`/`running`/`completed`/`failed`), `progress` (`0-100`), `message`, `created_at`, `updated_at`
+- `tracks`: `id`, `title`, `artist`, `album`, `duration_sec`, `file_path`, `cover_path`, `source_type` (`upload`/`youtube`/`spotify`), `source_url`, `bpm`, `time_signature`, `detected_language`, `is_liked`, `liked_at`, `genre`, `genre_confidence`, `genre_source`, `active_chord_mode`, `created_at`
+- `playlists`: `id`, `name`, `description`, `cover_path`, `created_at`, `updated_at`
+- `playlist_tracks`: `playlist_id`, `track_id`, `position`, `added_at`
+- `track_chord_analyses`: `(track_id, mode)` storing dual `normal` & `detailed` BPM, time signature, key modulations, beats, downbeats, and chords side-by-side (plus legacy `track_analysis` mirror)
+- `track_lyrics`: `track_id`, `synced_lyrics`, `plain_lyrics`, `segments_json`, `lyrics_source`, `lyrics_offset_ms`, `detected_language`, `updated_at`
+- `track_stems`: `track_id`, `model_name`, `separation_quality`, `pipeline_label`, `stems_json`, `status`, `error`, `created_at`, `updated_at`
+- `track_sheets`: `id`, `track_id`, `instrument`, `musicxml_path`, `midi_path`, `engine`, `clef_layout`, `created_at`
+- `jobs`: `id`, `track_id` (nullable), `job_type`, `status`, `progress` (`0-100`), `message`, `created_at`, `updated_at`
 
 ---
 
 ## 5. Core API Contract (Backend)
 - `GET /api/health` — Returns server status, GPU/CUDA availability, and installed binary status (`ffmpeg`, `yt-dlp`, `spotdl`).
-- `GET /api/tracks` & `POST /api/tracks/upload` & `DELETE /api/tracks/{id}`
-- `GET /api/tracks/{id}/stream` — Supports HTTP Range requests for smooth audio seeking.
-- `POST /api/downloads` — Accepts `{ "url": "..." }` and returns `{ "job_id": "..." }`.
-- `POST /api/tracks/{id}/analyze-chords` — Starts beat + BTC chord analysis job.
-- `GET /api/tracks/{id}/analysis` — Returns BPM, time signature, beats, and chords.
-- `POST /api/tracks/{id}/detect-lyrics` — Accepts optional `{ "use_vocals_stem": boolean, "model_size": "small" | "medium" }`.
-- `GET /api/tracks/{id}/lyrics` & `PUT /api/tracks/{id}/lyrics` (for user edits) & `GET /api/tracks/{id}/lyrics/export?format=lrc|txt`.
-- `POST /api/tracks/{id}/separate-stems` — Accepts `{ "selected_stems": ["vocals", "piano", ...] }`.
-- `GET /api/tracks/{id}/stems` & `GET /api/stems/{stem_id}/stream` & `GET /api/stems/{stem_id}/download`.
-- `POST /api/stems/{stem_id}/to-midi` & `GET /api/stems/{stem_id}/midi/download`.
-- `GET /api/jobs` & `GET /api/jobs/{job_id}` — Poll status/progress of background jobs.
+- `GET /api/tracks` (supports `?q=`, `?playlist_id=`, `?artist=`, `?liked=true`, `?genre=`), `POST /api/tracks/upload`, `PATCH /api/tracks/{id}`, `DELETE /api/tracks/{id}`
+- `POST /api/tracks/{id}/like` & `PATCH /api/tracks/{id}/like` — Toggle or explicitly set Liked Songs state.
+- `GET /api/tracks/{id}/stream` (HTTP Range), `GET /api/tracks/{id}/cover` (`ETag` + `304`), `GET /api/tracks/{id}/peaks` (cached waveform peaks).
+- `GET /api/artists` & `GET /api/artists/{artist_name}/tracks` — Smart individual artist aggregation & exact artist matching.
+- `GET /api/playlists`, `POST /api/playlists`, `GET /api/playlists/{id}`, `PATCH /api/playlists/{id}`, `DELETE /api/playlists/{id}`, `POST /api/playlists/{id}/tracks`, `DELETE /api/playlists/{id}/tracks/{track_id}`, `PUT /api/playlists/{id}/reorder`.
+- `GET /api/genres`, `GET /api/genres/taxonomy`, `POST /api/tracks/{id}/classify-genre`, `POST /api/library/classify-genres`.
+- `POST /api/downloads` — Accepts `{ "url": "..." }` (auto-creates matching playlists for YouTube & Spotify playlist URLs).
+- `POST /api/tracks/{id}/analyze-chords?mode=normal|detailed`, `GET /api/tracks/{id}/analysis?mode=...`, `PATCH /api/tracks/{id}/analysis/mode`.
+- `POST /api/tracks/{id}/transcribe-lyrics`, `GET/PUT/DELETE /api/tracks/{id}/lyrics`, `PATCH /api/tracks/{id}/lyrics/offset`, `GET /api/lyrics/search`.
+- `POST /api/tracks/{id}/stems/separate`, `GET/DELETE /api/tracks/{id}/stems`, `GET /api/tracks/{id}/stems/{stem}/stream`, `POST /api/tracks/{id}/stems/download`.
+- `GET /api/tracks/{id}/sheets`, `POST /api/tracks/{id}/sheets/generate`, `GET /api/tracks/{id}/sheets/{instrument}/musicxml`, `GET /api/tracks/{id}/sheets/{instrument}/midi`.
+- `GET /api/jobs`, `GET /api/jobs/{job_id}`, `DELETE /api/jobs/finished`, `GET /api/storage/cache`, `POST /api/storage/cache/clear`.
 
 ---
 

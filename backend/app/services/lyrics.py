@@ -5,8 +5,6 @@ import re
 import sqlite3
 from typing import Any, Optional
 
-import httpx
-
 from app.database import db_session
 from app.schemas import (
     LyricLineResponse,
@@ -223,6 +221,8 @@ async def search_lrclib_async(
 
     if not params:
         return LyricsSearchResponse(results=[], offline=False, message="Enter a song title or artist to search.")
+
+    import httpx
 
     try:
         async with httpx.AsyncClient(
@@ -443,6 +443,8 @@ def auto_fetch_lyrics_for_track(
         clean_album = (album or "").strip()
         use_album = clean_album if clean_album.lower() not in _SYNTHETIC_ALBUMS else ""
         duration_int = int(round(duration_sec)) if duration_sec and duration_sec > 0 else None
+
+        import httpx
 
         with httpx.Client(
             timeout=LRCLIB_TIMEOUT_SEC,

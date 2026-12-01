@@ -34,9 +34,22 @@ function resolveSystemTheme(): ResolvedTheme {
 function applyResolvedTheme(resolved: ResolvedTheme) {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
+  const changing = root.dataset.theme && root.dataset.theme !== resolved;
+  if (changing) {
+    root.classList.add("theme-switching");
+  }
   root.dataset.theme = resolved;
   root.classList.toggle("dark", resolved === "dark");
   root.style.colorScheme = resolved;
+  if (changing) {
+    // Force style flush so all theme tokens paint atomically before re-enabling hover transitions
+    void window.getComputedStyle(root).backgroundColor;
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        root.classList.remove("theme-switching");
+      });
+    });
+  }
 }
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {

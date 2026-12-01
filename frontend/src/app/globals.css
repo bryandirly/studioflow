@@ -171,6 +171,13 @@
     font-family: inherit;
     font-feature-settings: "zero" 0;
   }
+
+  /* Atomic Dark <-> Light switch without mismatched mid-transition button colors */
+  html.theme-switching *,
+  html.theme-switching *::before,
+  html.theme-switching *::after {
+    transition: none !important;
+  }
 }
 
 @layer components {

@@ -1,11 +1,11 @@
 from datetime import datetime, timezone
-import html
 import json
 import logging
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import threading
 import time
 from typing import Any, Optional
 import urllib.parse
@@ -14,12 +14,12 @@ import uuid
 
 from mutagen.id3 import APIC, ID3, TALB, TIT2, TPE1, ID3NoHeaderError
 
-from app.config import ALLOWED_AUDIO_EXTENSIONS, AUDIO_DIR, COVERS_DIR, STORAGE_DIR
+from app.config import ALLOWED_AUDIO_EXTENSIONS, AUDIO_DIR, STORAGE_DIR
 from app.database import db_session
 from app.routers.health import find_binary
 from app.services.job_queue import update_job
 from app.services.lyrics import auto_fetch_lyrics_for_track
-from app.services.metadata import extract_audio_metadata
+from app.services.metadata import extract_audio_metadata, save_optimized_cover
 
 logger = logging.getLogger("studioflow.downloader")
 
@@ -86,6 +86,57 @@ def _require_ffmpeg() -> str:
     return ffmpeg_path
 
 
+def _normalize_match_text(text: Optional[str]) -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
+    return re.sub(r"\s+", " ", cleaned)
+
+
+def _find_existing_track_id(
+    *,
+    source_url: Optional[str] = None,
+    title: Optional[str] = None,
+    artist: Optional[str] = None,
+) -> Optional[str]:
+    """Find an already-imported library track by exact source_url or normalized (title, artist)."""
+    clean_url = (source_url or "").strip()
+    norm_title = _normalize_match_text(title)
+    norm_artist = _normalize_match_text(artist)
+
+    with db_session() as conn:
+        if clean_url:
+            row = conn.execute(
+                "SELECT id FROM tracks WHERE source_url = ? LIMIT 1",
+                (clean_url,),
+            ).fetchone()
+            if row is not None:
+                return str(row["id"])
+
+        if norm_title:
+            rows = conn.execute("SELECT id, title, artist FROM tracks").fetchall()
+            for r in rows:
+                r_title = _normalize_match_text(r["title"])
+                r_artist = _normalize_match_text(r["artist"])
+                if r_title == norm_title and (
+                    not norm_artist
+                    or norm_artist == "unknown artist"
+                    or r_artist == norm_artist
+                    or norm_artist in r_artist
+                    or r_artist in norm_artist
+                ):
+                    return str(r["id"])
+    return None
+
+
+def _schedule_background_genre_classification(track_id: str) -> None:
+    """Spawn a lightweight daemon thread to auto-classify track genre without delaying download completion."""
+    def _worker() -> None:
+        from app.services.genre_service import auto_classify_genre_background
+
+        auto_classify_genre_background(track_id)
+
+    threading.Thread(target=_worker, name=f"genre-{track_id[:8]}", daemon=True).start()
+
+
 def _ingest_audio_file(
     src_file: Path,
     *,
@@ -96,7 +147,7 @@ def _ingest_audio_file(
     fallback_album: Optional[str] = None,
     fallback_cover_url: Optional[str] = None,
 ) -> tuple[str, str, Optional[str]]:
-    """Move an audio file into /storage/audio, extract metadata, insert into SQLite, and auto-fetch lyrics."""
+    """Move an audio file into /storage/audio, extract metadata, insert into SQLite, and auto-fetch lyrics/genre."""
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     ext = src_file.suffix.lower()
     if ext not in ALLOWED_AUDIO_EXTENSIONS:
@@ -121,22 +172,18 @@ def _ingest_audio_file(
     if fallback_album and album == "Unknown Album":
         album = fallback_album
 
-    # Download fallback cover image if no embedded artwork was found
+    # Download & optimize fallback cover image if no embedded artwork was found
     if not cover_rel_path and fallback_cover_url:
         try:
             req = urllib.request.Request(
                 fallback_cover_url,
-                headers={"User-Agent": "Mozilla/5.0 StudioFlow/0.2"},
+                headers={"User-Agent": "Mozilla/5.0 StudioFlow/0.5"},
             )
             with urllib.request.urlopen(req, timeout=10) as resp:
                 img_bytes = resp.read()
                 ctype = (resp.headers.get("Content-Type") or "image/jpeg").lower()
             if img_bytes:
-                img_ext = ".png" if "png" in ctype else ".webp" if "webp" in ctype else ".jpg"
-                COVERS_DIR.mkdir(parents=True, exist_ok=True)
-                cover_dest = COVERS_DIR / f"{track_id}{img_ext}"
-                cover_dest.write_bytes(img_bytes)
-                cover_rel_path = cover_dest.relative_to(STORAGE_DIR).as_posix()
+                cover_rel_path = save_optimized_cover(img_bytes, track_id, ctype)
         except Exception as exc:
             logger.warning("Could not download fallback cover art: %s", exc)
 
@@ -173,6 +220,7 @@ def _ingest_audio_file(
         album=album,
         duration_sec=meta.duration_sec,
     )
+    _schedule_background_genre_classification(track_id)
 
     return track_id, title, lyrics_status
 
@@ -180,8 +228,18 @@ def _ingest_audio_file(
 def _format_import_message(
     source_label: str,
     imported: list[tuple[str, str, Optional[str]]],
+    *,
+    playlist_name: Optional[str] = None,
+    total_playlist_tracks: int = 0,
     is_playlist_label: bool = False,
 ) -> str:
+    if playlist_name:
+        count = total_playlist_tracks or len(imported)
+        noun = "track" if count == 1 else "tracks"
+        lyrics_hits = sum(1 for _, _, status in imported if status is not None)
+        suffix = f" ({lyrics_hits} with lyrics)" if lyrics_hits > 0 else ""
+        return f"Imported {count} {noun} into playlist '{playlist_name}'{suffix}."
+
     if len(imported) == 1:
         _, title, lyrics_status = imported[0]
         if lyrics_status == "synced":
@@ -325,7 +383,6 @@ def _fetch_spotify_metadata_fallback(url: str) -> tuple[str, str, Optional[str]]
     artist = ""
     thumbnail_url: Optional[str] = None
 
-    # 1. Try Spotify embed page (__NEXT_DATA__) for exact title, artist(s), and cover art
     parsed = urllib.parse.urlparse(url)
     segments = [seg for seg in parsed.path.split("/") if seg]
     if segments and segments[0].startswith("intl-"):
@@ -366,13 +423,12 @@ def _fetch_spotify_metadata_fallback(url: str) -> tuple[str, str, Optional[str]]
         except Exception as exc:
             logger.warning("Spotify embed metadata lookup fallback: %s", exc)
 
-    # 2. Fill missing fields via Spotify oEmbed
     if not title or not thumbnail_url:
         try:
             oembed_url = f"https://open.spotify.com/oembed?url={urllib.parse.quote(url, safe='')}"
             req = urllib.request.Request(
                 oembed_url,
-                headers={"User-Agent": "Mozilla/5.0 StudioFlow/0.2"},
+                headers={"User-Agent": "Mozilla/5.0 StudioFlow/0.5"},
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
                 oembed = json.loads(resp.read().decode("utf-8"))
@@ -387,6 +443,92 @@ def _fetch_spotify_metadata_fallback(url: str) -> tuple[str, str, Optional[str]]
         raise RuntimeError("Could not resolve Spotify track title from URL.")
 
     return title, (artist or "Unknown Artist"), thumbnail_url
+
+
+def _fetch_spotify_playlist_metadata(url: str) -> tuple[str, str, list[dict[str, Optional[str]]]]:
+    """
+    Extract Spotify playlist title, description, and ordered track stubs from the
+    public embed `__NEXT_DATA__` payload (with oEmbed title fallback).
+    """
+    playlist_title = ""
+    playlist_desc = ""
+    tracks: list[dict[str, Optional[str]]] = []
+
+    parsed = urllib.parse.urlparse(url)
+    segments = [seg for seg in parsed.path.split("/") if seg]
+    if segments and segments[0].startswith("intl-"):
+        segments = segments[1:]
+
+    if len(segments) >= 2 and segments[0] in ("playlist", "album"):
+        entity_type = segments[0]
+        entity_id = segments[1]
+        embed_url = f"https://open.spotify.com/embed/{entity_type}/{entity_id}"
+        try:
+            req = urllib.request.Request(
+                embed_url,
+                headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"},
+            )
+            with urllib.request.urlopen(req, timeout=14) as resp:
+                embed_html = resp.read().decode("utf-8", errors="ignore")
+            match = re.search(
+                r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
+                embed_html,
+                re.DOTALL,
+            )
+            if match:
+                data = json.loads(match.group(1))
+                entity = (
+                    data.get("props", {})
+                    .get("pageProps", {})
+                    .get("state", {})
+                    .get("data", {})
+                    .get("entity", {})
+                )
+                if isinstance(entity, dict):
+                    playlist_title = str(entity.get("name") or entity.get("title") or "").strip()
+                    playlist_desc = str(entity.get("description") or "").strip()
+                    cover_images = (entity.get("visualIdentity") or {}).get("image") or []
+                    default_cover = (
+                        str(cover_images[0]["url"])
+                        if cover_images and isinstance(cover_images[0], dict) and cover_images[0].get("url")
+                        else None
+                    )
+                    track_list = entity.get("trackList") or []
+                    for item in track_list[:MAX_PLAYLIST_ITEMS]:
+                        if not isinstance(item, dict):
+                            continue
+                        t_title = str(item.get("title") or item.get("name") or "").strip()
+                        t_artist = str(item.get("subtitle") or "").strip()
+                        t_uri = str(item.get("uri") or "")
+                        t_url = None
+                        if t_uri.startswith("spotify:track:"):
+                            t_url = f"https://open.spotify.com/track/{t_uri.split(':')[-1]}"
+                        if t_title:
+                            tracks.append(
+                                {
+                                    "title": t_title,
+                                    "artist": t_artist or "Unknown Artist",
+                                    "url": t_url,
+                                    "cover_url": default_cover,
+                                }
+                            )
+        except Exception as exc:
+            logger.warning("Spotify playlist embed metadata lookup fallback: %s", exc)
+
+    if not playlist_title:
+        try:
+            oembed_url = f"https://open.spotify.com/oembed?url={urllib.parse.quote(url, safe='')}"
+            req = urllib.request.Request(
+                oembed_url,
+                headers={"User-Agent": "Mozilla/5.0 StudioFlow/0.5"},
+            )
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                oembed = json.loads(resp.read().decode("utf-8"))
+            playlist_title = str(oembed.get("title") or "").strip()
+        except Exception as exc:
+            logger.warning("Spotify playlist oEmbed lookup failed: %s", exc)
+
+    return playlist_title or "Spotify Playlist", playlist_desc, tracks
 
 
 def _run_youtube_download(job_id: str, url: str, kind: str) -> None:
@@ -418,26 +560,81 @@ def _run_youtube_download(job_id: str, url: str, kind: str) -> None:
             message="Saving track(s) to local library...",
         )
 
-        # Build entry lookup by video ID for reliable fallback metadata
+        # Preserve exact playlist entry order from yt-dlp metadata
+        ordered_entries: list[dict[str, Any]] = []
         entry_meta: dict[str, dict[str, Any]] = {}
+        playlist_title: Optional[str] = None
+        playlist_desc: str = ""
+
         if isinstance(info, dict):
+            if is_playlist:
+                playlist_title = str(info.get("title") or "").strip() or "YouTube Playlist"
+                playlist_desc = str(info.get("description") or "").strip()[:500]
             if "entries" in info and info["entries"]:
                 for entry in info["entries"]:
                     if isinstance(entry, dict) and entry.get("id"):
+                        ordered_entries.append(entry)
                         entry_meta[str(entry["id"])] = entry
             elif info.get("id"):
+                ordered_entries.append(info)
                 entry_meta[str(info["id"])] = info
 
-        mp3_files = sorted(tmp_dir.glob("*.mp3"), key=lambda p: p.stat().st_mtime)
-        if not mp3_files:
+        mp3_by_id = {p.stem: p for p in tmp_dir.glob("*.mp3")}
+        if not mp3_by_id and not ordered_entries:
             raise RuntimeError("No audio file was produced by yt-dlp.")
 
         imported: list[tuple[str, str, Optional[str]]] = []
-        for mp3_file in mp3_files:
+        ordered_track_ids: list[str] = []
+        processed_stems: set[str] = set()
+
+        # Walk entries in exact source order so playlists preserve exact order & avoid duplicating existing tracks
+        for entry in ordered_entries:
+            vid = str(entry.get("id") or "")
+            entry_title = entry.get("track") or entry.get("title")
+            entry_artist = entry.get("artist") or entry.get("creator") or entry.get("uploader")
+            entry_album = entry.get("album") or (playlist_title if is_playlist else "YouTube") or "YouTube"
+            entry_url = entry.get("webpage_url") or (f"https://www.youtube.com/watch?v={vid}" if vid else url)
+            entry_thumb = entry.get("thumbnail")
+
+            mp3_file = mp3_by_id.get(vid)
+            existing_id = _find_existing_track_id(
+                source_url=entry_url,
+                title=entry_title,
+                artist=entry_artist,
+            )
+            if is_playlist and existing_id:
+                ordered_track_ids.append(existing_id)
+                if mp3_file is not None:
+                    processed_stems.add(vid)
+                    mp3_file.unlink(missing_ok=True)
+                continue
+
+            if mp3_file is None or not mp3_file.exists():
+                continue
+
+            processed_stems.add(vid)
+            track_id, final_title, lyrics_status = _ingest_audio_file(
+                mp3_file,
+                source_type="youtube",
+                source_url=entry_url,
+                fallback_title=entry_title,
+                fallback_artist=entry_artist,
+                fallback_album=entry_album,
+                fallback_cover_url=entry_thumb,
+            )
+            imported.append((track_id, final_title, lyrics_status))
+            ordered_track_ids.append(track_id)
+
+        # Ingest any remaining mp3 files whose stem wasn't in ordered_entries
+        remaining_files = sorted(
+            [p for stem, p in mp3_by_id.items() if stem not in processed_stems and p.exists()],
+            key=lambda p: p.stat().st_mtime,
+        )
+        for mp3_file in remaining_files:
             meta = entry_meta.get(mp3_file.stem, {})
             entry_title = meta.get("track") or meta.get("title")
             entry_artist = meta.get("artist") or meta.get("creator") or meta.get("uploader")
-            entry_album = meta.get("album") or "YouTube"
+            entry_album = meta.get("album") or (playlist_title if is_playlist else "YouTube") or "YouTube"
             entry_url = meta.get("webpage_url") or url
             entry_thumb = meta.get("thumbnail")
 
@@ -451,9 +648,29 @@ def _run_youtube_download(job_id: str, url: str, kind: str) -> None:
                 fallback_cover_url=entry_thumb,
             )
             imported.append((track_id, final_title, lyrics_status))
+            ordered_track_ids.append(track_id)
 
-        first_id = imported[0][0]
-        done_msg = _format_import_message("YouTube", imported, is_playlist_label=len(imported) > 1)
+        if not ordered_track_ids:
+            raise RuntimeError("No audio tracks were imported from this YouTube URL.")
+
+        created_playlist_name: Optional[str] = None
+        if is_playlist and ordered_track_ids:
+            from app.routers.playlists import find_or_create_playlist_and_link_tracks
+
+            _, created_playlist_name, _ = find_or_create_playlist_and_link_tracks(
+                playlist_title or "YouTube Playlist",
+                playlist_desc,
+                ordered_track_ids,
+            )
+
+        first_id = ordered_track_ids[0]
+        done_msg = _format_import_message(
+            "YouTube",
+            imported,
+            playlist_name=created_playlist_name,
+            total_playlist_tracks=len(ordered_track_ids),
+            is_playlist_label=is_playlist or len(imported) > 1,
+        )
 
         update_job(
             job_id,
@@ -471,8 +688,22 @@ def _run_spotify_download(job_id: str, url: str, kind: str) -> None:
     spotdl_path = find_binary("spotdl")
     tmp_dir = AUDIO_DIR / ".tmp" / job_id
     tmp_dir.mkdir(parents=True, exist_ok=True)
+    is_playlist = kind == "playlist"
 
     try:
+        playlist_title = ""
+        playlist_desc = ""
+        playlist_stubs: list[dict[str, Optional[str]]] = []
+
+        if is_playlist:
+            update_job(
+                job_id,
+                status="downloading",
+                progress=6,
+                message="Fetching Spotify playlist details...",
+            )
+            playlist_title, playlist_desc, playlist_stubs = _fetch_spotify_playlist_metadata(url)
+
         spotdl_succeeded = False
         spotdl_error_detail = ""
 
@@ -499,7 +730,7 @@ def _run_spotify_download(job_id: str, url: str, kind: str) -> None:
                     cmd,
                     capture_output=True,
                     text=True,
-                    timeout=180,
+                    timeout=240 if is_playlist else 180,
                     check=False,
                 )
                 mp3_files = sorted(tmp_dir.glob("*.mp3"), key=lambda p: p.stat().st_mtime)
@@ -510,7 +741,7 @@ def _run_spotify_download(job_id: str, url: str, kind: str) -> None:
                     spotdl_error_detail = combined[-300:] if combined else f"exit code {proc.returncode}"
                     logger.warning("spotdl failed for %s: %s", url, spotdl_error_detail)
             except subprocess.TimeoutExpired:
-                spotdl_error_detail = "spotdl timed out after 180s"
+                spotdl_error_detail = "spotdl timed out"
                 logger.warning("spotdl timed out for %s", url)
             except Exception as exc:
                 spotdl_error_detail = str(exc)
@@ -525,16 +756,81 @@ def _run_spotify_download(job_id: str, url: str, kind: str) -> None:
             )
             mp3_files = sorted(tmp_dir.glob("*.mp3"), key=lambda p: p.stat().st_mtime)
             imported: list[tuple[str, str, Optional[str]]] = []
+            ingested_meta: list[tuple[str, str, str]] = []  # (track_id, norm_title, norm_artist)
+
             for mp3_file in mp3_files:
+                # Check if an identical track already exists in the library (avoid duplicates on playlist import)
+                stem_parts = mp3_file.stem.split(" - ", 1)
+                guess_artist = stem_parts[0].strip() if len(stem_parts) == 2 else ""
+                guess_title = stem_parts[1].strip() if len(stem_parts) == 2 else mp3_file.stem
+                existing_id = (
+                    _find_existing_track_id(title=guess_title, artist=guess_artist)
+                    if is_playlist
+                    else None
+                )
+                if existing_id:
+                    mp3_file.unlink(missing_ok=True)
+                    ingested_meta.append(
+                        (existing_id, _normalize_match_text(guess_title), _normalize_match_text(guess_artist))
+                    )
+                    continue
+
                 tid, ttitle, lyrics_status = _ingest_audio_file(
                     mp3_file,
                     source_type="spotify",
                     source_url=url,
                 )
                 imported.append((tid, ttitle, lyrics_status))
+                ingested_meta.append((tid, _normalize_match_text(ttitle), _normalize_match_text(guess_artist)))
 
-            first_id = imported[0][0]
-            done_msg = _format_import_message("Spotify", imported)
+            # Reconstruct exact Spotify playlist order when stub order is available
+            ordered_track_ids: list[str] = []
+            if is_playlist and playlist_stubs:
+                used_ids: set[str] = set()
+                for stub in playlist_stubs:
+                    s_title = _normalize_match_text(stub.get("title"))
+                    s_artist = _normalize_match_text(stub.get("artist"))
+                    matched_tid: Optional[str] = None
+                    for tid, n_title, n_artist in ingested_meta:
+                        if tid in used_ids:
+                            continue
+                        if s_title and (s_title == n_title or s_title in n_title or n_title in s_title):
+                            matched_tid = tid
+                            break
+                    if not matched_tid:
+                        matched_tid = _find_existing_track_id(
+                            source_url=stub.get("url"),
+                            title=stub.get("title"),
+                            artist=stub.get("artist"),
+                        )
+                    if matched_tid and matched_tid not in used_ids:
+                        ordered_track_ids.append(matched_tid)
+                        used_ids.add(matched_tid)
+                for tid, _, _ in ingested_meta:
+                    if tid not in used_ids:
+                        ordered_track_ids.append(tid)
+                        used_ids.add(tid)
+            else:
+                ordered_track_ids = [tid for tid, _, _ in ingested_meta]
+
+            created_playlist_name: Optional[str] = None
+            if is_playlist and ordered_track_ids:
+                from app.routers.playlists import find_or_create_playlist_and_link_tracks
+
+                _, created_playlist_name, _ = find_or_create_playlist_and_link_tracks(
+                    playlist_title or "Spotify Playlist",
+                    playlist_desc,
+                    ordered_track_ids,
+                )
+
+            first_id = ordered_track_ids[0] if ordered_track_ids else (imported[0][0] if imported else None)
+            done_msg = _format_import_message(
+                "Spotify",
+                imported,
+                playlist_name=created_playlist_name,
+                total_playlist_tracks=len(ordered_track_ids),
+                is_playlist_label=is_playlist,
+            )
             update_job(
                 job_id,
                 status="completed",
@@ -544,7 +840,94 @@ def _run_spotify_download(job_id: str, url: str, kind: str) -> None:
             )
             return
 
-        # Resilient Fallback for single Spotify tracks: oEmbed + yt-dlp audio match
+        # Resilient fallback for Spotify playlists when embed trackList was resolved
+        if is_playlist and playlist_stubs:
+            imported = []
+            ordered_track_ids = []
+            total = len(playlist_stubs)
+            for idx, stub in enumerate(playlist_stubs, start=1):
+                s_title = str(stub.get("title") or "").strip()
+                s_artist = str(stub.get("artist") or "Unknown Artist").strip()
+                s_url = stub.get("url") or url
+                s_cover = stub.get("cover_url")
+                if not s_title:
+                    continue
+
+                existing_id = _find_existing_track_id(source_url=s_url, title=s_title, artist=s_artist)
+                if existing_id:
+                    ordered_track_ids.append(existing_id)
+                    continue
+
+                pct = 15 + int((idx - 1) / max(1, total) * 75)
+                update_job(
+                    job_id,
+                    status="downloading",
+                    progress=pct,
+                    message=f'Matching Spotify playlist ({idx}/{total}): "{s_title}"...',
+                )
+                sub_dir = tmp_dir / f"item_{idx}"
+                sub_dir.mkdir(parents=True, exist_ok=True)
+                query = f"ytsearch1:{s_artist} - {s_title} audio" if s_artist != "Unknown Artist" else f"ytsearch1:{s_title} audio"
+                try:
+                    _download_via_ytdlp(
+                        job_id,
+                        query,
+                        sub_dir,
+                        ffmpeg_path=ffmpeg_path,
+                        is_playlist=False,
+                        stage_label=f'Matching "{s_title}" ({idx}/{total})',
+                    )
+                    sub_mp3s = sorted(sub_dir.glob("*.mp3"), key=lambda p: p.stat().st_mtime)
+                    if not sub_mp3s:
+                        continue
+                    _write_mp3_tags(
+                        sub_mp3s[0],
+                        title=s_title,
+                        artist=s_artist,
+                        album=playlist_title or "Spotify Playlist",
+                    )
+                    tid, final_title, lyrics_status = _ingest_audio_file(
+                        sub_mp3s[0],
+                        source_type="spotify",
+                        source_url=s_url,
+                        fallback_title=s_title,
+                        fallback_artist=s_artist,
+                        fallback_album=playlist_title or "Spotify Playlist",
+                        fallback_cover_url=s_cover,
+                    )
+                    imported.append((tid, final_title, lyrics_status))
+                    ordered_track_ids.append(tid)
+                except Exception as exc:
+                    logger.warning("Skipping Spotify playlist item '%s': %s", s_title, exc)
+
+            if not ordered_track_ids:
+                raise RuntimeError(
+                    f"Spotify playlist download failed ({spotdl_error_detail or 'no tracks could be matched'})."
+                )
+
+            from app.routers.playlists import find_or_create_playlist_and_link_tracks
+
+            _, created_playlist_name, _ = find_or_create_playlist_and_link_tracks(
+                playlist_title or "Spotify Playlist",
+                playlist_desc,
+                ordered_track_ids,
+            )
+            update_job(
+                job_id,
+                status="completed",
+                progress=100,
+                message=_format_import_message(
+                    "Spotify",
+                    imported,
+                    playlist_name=created_playlist_name,
+                    total_playlist_tracks=len(ordered_track_ids),
+                    is_playlist_label=True,
+                ),
+                track_id=ordered_track_ids[0],
+            )
+            return
+
+        # Resilient Fallback for single Spotify tracks: embed/oEmbed + yt-dlp audio match
         if kind != "track":
             raise RuntimeError(
                 f"Spotify {kind} download via spotdl failed ({spotdl_error_detail or 'Spotify API unavailable'}). "
@@ -586,7 +969,7 @@ def _run_spotify_download(job_id: str, url: str, kind: str) -> None:
             try:
                 req = urllib.request.Request(
                     thumb_url,
-                    headers={"User-Agent": "Mozilla/5.0 StudioFlow/0.2"},
+                    headers={"User-Agent": "Mozilla/5.0 StudioFlow/0.5"},
                 )
                 with urllib.request.urlopen(req, timeout=10) as resp:
                     cover_bytes = resp.read()

@@ -5,17 +5,22 @@ import type {
   CacheStats,
   ChordMode,
   DownloadCreateResponse,
+  GenreClassifyResponse,
+  GenreSummary,
   HealthResponse,
   Job,
   LyricsSearchResponse,
   MixerStemsClearResponse,
   Playlist,
+  PlaylistDetail,
   SheetInstrument,
   StemName,
   StemSeparationQuality,
   Track,
   TrackAnalysis,
+  TrackLikeResponse,
   TrackLyrics,
+  TrackPeaksResponse,
   TrackSheetsList,
   TrackStems,
   TransposeResponse,
@@ -100,16 +105,52 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   getHealth: () => requestJson<HealthResponse>("/api/health"),
 
-  listTracks: (params?: { q?: string; playlistId?: string; artist?: string }) => {
+  listTracks: (params?: {
+    q?: string;
+    playlistId?: string;
+    artist?: string;
+    liked?: boolean;
+    genre?: string;
+  }) => {
     const search = new URLSearchParams();
     if (params?.q?.trim()) search.set("q", params.q.trim());
     if (params?.playlistId) search.set("playlist_id", params.playlistId);
     if (params?.artist?.trim()) search.set("artist", params.artist.trim());
+    if (params?.liked === true) search.set("liked", "true");
+    if (params?.genre?.trim()) search.set("genre", params.genre.trim());
     const qs = search.toString();
     return requestJson<Track[]>(`/api/tracks${qs ? `?${qs}` : ""}`);
   },
 
   listArtists: () => requestJson<ArtistSummary[]>("/api/artists"),
+
+  listArtistTracks: (artistName: string) =>
+    requestJson<Track[]>(`/api/artists/${encodeURIComponent(artistName)}/tracks`),
+
+  listGenres: () => requestJson<GenreSummary[]>("/api/genres"),
+
+  listGenreTaxonomy: () => requestJson<string[]>("/api/genres/taxonomy"),
+
+  classifyTrackGenre: (trackId: string, force = true) =>
+    requestJson<GenreClassifyResponse>(
+      `/api/tracks/${encodeURIComponent(trackId)}/classify-genre?force=${force ? "true" : "false"}`,
+      { method: "POST" }
+    ),
+
+  classifyLibraryGenres: (force = false) =>
+    requestJson<AnalysisJobResponse>("/api/library/classify-genres", {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
+
+  toggleTrackLike: (trackId: string, isLiked?: boolean) =>
+    requestJson<TrackLikeResponse>(`/api/tracks/${encodeURIComponent(trackId)}/like`, {
+      method: "POST",
+      body: JSON.stringify(typeof isLiked === "boolean" ? { is_liked: isLiked } : {}),
+    }),
+
+  getTrackPeaks: (trackId: string) =>
+    requestJson<TrackPeaksResponse>(`/api/tracks/${encodeURIComponent(trackId)}/peaks`),
 
   searchOnlineLyrics: (params: {
     q?: string;
@@ -170,9 +211,17 @@ export const api = {
       }
     ),
 
-  getTrackAnalysis: (trackId: string) =>
+  getTrackAnalysis: (trackId: string, mode?: ChordMode) => {
+    const qs = mode ? `?mode=${encodeURIComponent(mode)}` : "";
+    return requestJson<TrackAnalysis>(
+      `/api/tracks/${encodeURIComponent(trackId)}/analysis${qs}`
+    );
+  },
+
+  switchChordMode: (trackId: string, mode: ChordMode) =>
     requestJson<TrackAnalysis>(
-      `/api/tracks/${encodeURIComponent(trackId)}/analysis`
+      `/api/tracks/${encodeURIComponent(trackId)}/analysis/mode?mode=${encodeURIComponent(mode)}`,
+      { method: "PATCH" }
     ),
 
   startChordAnalysis: (
@@ -231,7 +280,10 @@ export const api = {
     });
   },
 
-  updateTrack: (trackId: string, payload: { title: string; artist: string; album: string }) =>
+  updateTrack: (
+    trackId: string,
+    payload: { title?: string; artist?: string; album?: string; genre?: string }
+  ) =>
     requestJson<Track>(`/api/tracks/${encodeURIComponent(trackId)}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
@@ -244,10 +296,22 @@ export const api = {
 
   listPlaylists: () => requestJson<Playlist[]>("/api/playlists"),
 
-  createPlaylist: (name: string) =>
+  getPlaylistDetail: (playlistId: string) =>
+    requestJson<PlaylistDetail>(`/api/playlists/${encodeURIComponent(playlistId)}`),
+
+  createPlaylist: (name: string, description = "") =>
     requestJson<Playlist>("/api/playlists", {
       method: "POST",
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name, description }),
+    }),
+
+  updatePlaylist: (
+    playlistId: string,
+    payload: { name?: string; description?: string }
+  ) =>
+    requestJson<Playlist>(`/api/playlists/${encodeURIComponent(playlistId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
     }),
 
   renamePlaylist: (playlistId: string, name: string) =>
@@ -262,10 +326,22 @@ export const api = {
     }),
 
   addTrackToPlaylist: (playlistId: string, trackId: string) =>
-    requestJson<{ status: string }>(`/api/playlists/${encodeURIComponent(playlistId)}/tracks`, {
-      method: "POST",
-      body: JSON.stringify({ track_id: trackId }),
-    }),
+    requestJson<{ status: string; added_count?: number; skipped_count?: number }>(
+      `/api/playlists/${encodeURIComponent(playlistId)}/tracks`,
+      {
+        method: "POST",
+        body: JSON.stringify({ track_id: trackId }),
+      }
+    ),
+
+  addTracksToPlaylist: (playlistId: string, trackIds: string[]) =>
+    requestJson<{ status: string; added_count: number; skipped_count: number }>(
+      `/api/playlists/${encodeURIComponent(playlistId)}/tracks`,
+      {
+        method: "POST",
+        body: JSON.stringify({ track_ids: trackIds }),
+      }
+    ),
 
   removeTrackFromPlaylist: (playlistId: string, trackId: string) =>
     requestJson<void>(

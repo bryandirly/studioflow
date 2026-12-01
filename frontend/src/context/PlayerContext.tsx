@@ -11,11 +11,13 @@ import React, {
 } from "react";
 import type {
   ABLoopState,
+  ChordMode,
   LyricsSearchCandidate,
   RepeatMode,
   StemName,
   Track,
   TrackAnalysis,
+  TrackLikeResponse,
   TrackLyrics,
   TrackSheetItem,
   TrackStems,
@@ -75,7 +77,12 @@ export type StemPresetName =
   | "instrumental"
   | "reset";
 
-interface PlayerContextValue {
+interface PlaybackTimeContextValue {
+  currentTime: number;
+  duration: number;
+}
+
+interface PlayerCoreContextValue {
   currentTrack: Track | null;
   userQueue: Track[];
   contextQueue: Track[];
@@ -86,8 +93,6 @@ interface PlayerContextValue {
   totalUpcomingCount: number;
   nextTrack: Track | null;
   isPlaying: boolean;
-  currentTime: number;
-  duration: number;
   volume: number;
   isMuted: boolean;
   shuffle: boolean;
@@ -151,7 +156,9 @@ interface PlayerContextValue {
   updateLyricsOffset: (nextOffsetMs: number) => Promise<void>;
   clearCurrentLyrics: () => Promise<void>;
   refreshCurrentLyrics: () => Promise<void>;
-  refreshCurrentAnalysis: () => Promise<void>;
+  refreshCurrentAnalysis: (mode?: ChordMode) => Promise<void>;
+  switchChordMode: (mode: ChordMode) => void;
+  toggleTrackLike: (trackId: string, explicitState?: boolean) => Promise<TrackLikeResponse | null>;
   refreshCurrentStems: () => Promise<void>;
   refreshCurrentSheets: () => Promise<void>;
   setPeaks: (peaks: number[] | null) => void;
@@ -191,7 +198,13 @@ interface PlayerContextValue {
   removeTrackFromPlayer: (trackId: string) => void;
 }
 
-const PlayerContext = createContext<PlayerContextValue | null>(null);
+interface PlayerContextValue extends PlayerCoreContextValue, PlaybackTimeContextValue {}
+
+const PlayerCoreContext = createContext<PlayerCoreContextValue | null>(null);
+const PlaybackTimeContext = createContext<PlaybackTimeContextValue>({
+  currentTime: 0,
+  duration: 0,
+});
 
 export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const { showToast } = useToast();
@@ -303,8 +316,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  // Load persisted SQLite analysis (BPM, time sig, key, beat-synced chords) on track change
-  const refreshCurrentAnalysis = useCallback(async () => {
+  // Load persisted SQLite analysis (dual-mode Normal & Detailed BPM/chords/modulations) on track change
+  const refreshCurrentAnalysis = useCallback(async (mode?: ChordMode) => {
     const active = currentTrackRef.current;
     if (!active) {
       setCurrentAnalysis(null);
@@ -314,7 +327,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     const targetId = active.id;
     setAnalysisLoading(true);
     try {
-      const record = await api.getTrackAnalysis(targetId);
+      const record = await api.getTrackAnalysis(targetId, mode);
       if (currentTrackRef.current?.id === targetId) {
         setCurrentAnalysis(record);
       }
@@ -326,6 +339,54 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       if (currentTrackRef.current?.id === targetId) {
         setAnalysisLoading(false);
       }
+    }
+  }, []);
+
+  // Instant 0ms local switch between saved Normal and Detailed analyses
+  const switchChordMode = useCallback((mode: ChordMode) => {
+    const active = currentTrackRef.current;
+    setCurrentAnalysis((prev) => {
+      if (!prev) return prev;
+      const target = prev.analyses?.[mode] ?? null;
+      if (target) {
+        return {
+          ...prev,
+          bpm: target.bpm,
+          time_signature: target.time_signature,
+          estimated_key: target.estimated_key,
+          key_segments: target.key_segments,
+          beats: target.beats,
+          downbeats: target.downbeats,
+          chords: target.chords,
+          chord_mode: mode,
+          active_mode: mode,
+          chord_engine: target.chord_engine,
+          beat_engine: target.beat_engine,
+          analysis_status: target.analysis_status,
+          analysis_error: target.analysis_error,
+          analyzed_at: target.analyzed_at,
+        };
+      }
+      return {
+        ...prev,
+        bpm: null,
+        time_signature: null,
+        estimated_key: null,
+        key_segments: [],
+        beats: [],
+        downbeats: [],
+        chords: [],
+        chord_mode: mode,
+        active_mode: mode,
+        chord_engine: null,
+        beat_engine: null,
+        analysis_status: "idle",
+        analysis_error: null,
+        analyzed_at: null,
+      };
+    });
+    if (active) {
+      void api.switchChordMode(active.id, mode).catch(() => {});
     }
   }, []);
 
@@ -1310,6 +1371,43 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     historyRef.current = historyRef.current.map((t) => (t.id === updated.id ? updated : t));
   }, []);
 
+  const toggleTrackLike = useCallback(
+    async (trackId: string, explicitState?: boolean): Promise<TrackLikeResponse | null> => {
+      try {
+        const res = await api.toggleTrackLike(trackId, explicitState);
+        const applyPatch = (t: Track): Track =>
+          t.id === trackId
+            ? { ...t, is_liked: res.is_liked, liked_at: res.liked_at }
+            : t;
+        setCurrentTrack((prev) => {
+          const next = prev ? applyPatch(prev) : prev;
+          currentTrackRef.current = next;
+          return next;
+        });
+        setUserQueue((prev) => {
+          const next = prev.map(applyPatch);
+          userQueueRef.current = next;
+          return next;
+        });
+        setContextQueue((prev) => {
+          const next = prev.map(applyPatch);
+          contextQueueRef.current = next;
+          return next;
+        });
+        naturalContextQueueRef.current = naturalContextQueueRef.current.map(applyPatch);
+        historyRef.current = historyRef.current.map(applyPatch);
+        return res;
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Failed to update Liked Songs.",
+          "error"
+        );
+        return null;
+      }
+    },
+    [showToast]
+  );
+
   const removeTrackFromPlayer = useCallback(
     (trackId: string) => {
       setUserQueue((prev) => {
@@ -1444,127 +1542,251 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isFullscreenOpen, togglePlay, seekBy, toggleABLoop, toggleMute]);
 
+  const coreValue = useMemo<PlayerCoreContextValue>(
+    () => ({
+      currentTrack,
+      userQueue,
+      contextQueue,
+      contextIndex,
+      contextSourceLabel,
+      upcomingContextTracks,
+      upcomingPreviewTracks,
+      totalUpcomingCount,
+      nextTrack,
+      isPlaying,
+      volume,
+      isMuted,
+      shuffle,
+      repeat,
+      abLoop,
+      peaks,
+      artworkPalette,
+      isWaveformOpen,
+      isFullscreenOpen,
+      isLyricsOpen,
+      isChordsOpen,
+      isStemsOpen,
+      isSheetOpen,
+      currentLyrics,
+      lyricsLoading,
+      currentAnalysis,
+      analysisLoading,
+      currentStems,
+      stemsLoading,
+      currentSheets,
+      sheetsLoading,
+      stemMixerEnabled,
+      stemMixerState,
+      activeStemMixerPlayback,
+      transposeSemitones,
+      isTransposing,
+      playbackSpeed,
+      enharmonicPref,
+      chordOffsetMs,
+      getPreciseAudioTime,
+      setChordOffsetMs,
+      stepChordOffset,
+      resetChordOffset,
+      setIsWaveformOpen,
+      toggleWaveform,
+      setIsFullscreenOpen,
+      setIsLyricsOpen,
+      toggleLyrics,
+      setIsChordsOpen,
+      toggleChords,
+      setIsStemsOpen,
+      toggleStems,
+      setIsSheetOpen,
+      toggleSheet,
+      setStemMixerEnabled,
+      prepareStemReseparation,
+      setStemVolume,
+      toggleStemMute,
+      toggleStemSolo,
+      applyStemPreset,
+      setTransposeSemitones,
+      setIsTransposingState: setIsTransposing,
+      stepTranspose,
+      resetTranspose,
+      setPlaybackSpeed,
+      stepPlaybackSpeed,
+      resetPlaybackSpeed,
+      setEnharmonicPref,
+      toggleEnharmonicPref,
+      saveOnlineLyrics,
+      updateLyricsOffset,
+      clearCurrentLyrics,
+      refreshCurrentLyrics,
+      refreshCurrentAnalysis,
+      switchChordMode,
+      toggleTrackLike,
+      refreshCurrentStems,
+      refreshCurrentSheets,
+      setPeaks,
+      registerController,
+      setIsPlayingState: setIsPlaying,
+      setCurrentTimeState: setCurrentTime,
+      setDurationState: setDuration,
+      playTrack,
+      playNextInQueue,
+      addToQueue,
+      playFromUserQueue,
+      removeFromUserQueue,
+      reorderUserQueue,
+      clearUserQueue,
+      playFromContextQueue,
+      removeFromContextQueue,
+      clearAllQueues,
+      togglePlay,
+      playNext,
+      playPrevious,
+      seekTo,
+      seekBy,
+      setVolume,
+      toggleMute,
+      toggleShuffle,
+      cycleRepeat,
+      setLoopPointA,
+      setLoopPointB,
+      toggleABLoop,
+      clearABLoop,
+      setABLoopBounds,
+      syncTrackUpdate,
+      removeTrackFromPlayer,
+    }),
+    [
+      currentTrack,
+      userQueue,
+      contextQueue,
+      contextIndex,
+      contextSourceLabel,
+      upcomingContextTracks,
+      upcomingPreviewTracks,
+      totalUpcomingCount,
+      nextTrack,
+      isPlaying,
+      volume,
+      isMuted,
+      shuffle,
+      repeat,
+      abLoop,
+      peaks,
+      artworkPalette,
+      isWaveformOpen,
+      isFullscreenOpen,
+      isLyricsOpen,
+      isChordsOpen,
+      isStemsOpen,
+      isSheetOpen,
+      currentLyrics,
+      lyricsLoading,
+      currentAnalysis,
+      analysisLoading,
+      currentStems,
+      stemsLoading,
+      currentSheets,
+      sheetsLoading,
+      stemMixerEnabled,
+      stemMixerState,
+      activeStemMixerPlayback,
+      transposeSemitones,
+      isTransposing,
+      playbackSpeed,
+      enharmonicPref,
+      chordOffsetMs,
+      getPreciseAudioTime,
+      setChordOffsetMs,
+      stepChordOffset,
+      resetChordOffset,
+      toggleWaveform,
+      toggleLyrics,
+      toggleChords,
+      toggleStems,
+      toggleSheet,
+      prepareStemReseparation,
+      setStemVolume,
+      toggleStemMute,
+      toggleStemSolo,
+      applyStemPreset,
+      setTransposeSemitones,
+      stepTranspose,
+      resetTranspose,
+      setPlaybackSpeed,
+      stepPlaybackSpeed,
+      resetPlaybackSpeed,
+      setEnharmonicPref,
+      toggleEnharmonicPref,
+      saveOnlineLyrics,
+      updateLyricsOffset,
+      clearCurrentLyrics,
+      refreshCurrentLyrics,
+      refreshCurrentAnalysis,
+      switchChordMode,
+      toggleTrackLike,
+      refreshCurrentStems,
+      refreshCurrentSheets,
+      registerController,
+      playTrack,
+      playNextInQueue,
+      addToQueue,
+      playFromUserQueue,
+      removeFromUserQueue,
+      reorderUserQueue,
+      clearUserQueue,
+      playFromContextQueue,
+      removeFromContextQueue,
+      clearAllQueues,
+      togglePlay,
+      playNext,
+      playPrevious,
+      seekTo,
+      seekBy,
+      setVolume,
+      toggleMute,
+      toggleShuffle,
+      cycleRepeat,
+      setLoopPointA,
+      setLoopPointB,
+      toggleABLoop,
+      clearABLoop,
+      setABLoopBounds,
+      syncTrackUpdate,
+      removeTrackFromPlayer,
+    ]
+  );
+
+  const timeValue = useMemo<PlaybackTimeContextValue>(
+    () => ({ currentTime, duration }),
+    [currentTime, duration]
+  );
+
   return (
-    <PlayerContext.Provider
-      value={{
-        currentTrack,
-        userQueue,
-        contextQueue,
-        contextIndex,
-        contextSourceLabel,
-        upcomingContextTracks,
-        upcomingPreviewTracks,
-        totalUpcomingCount,
-        nextTrack,
-        isPlaying,
-        currentTime,
-        duration,
-        volume,
-        isMuted,
-        shuffle,
-        repeat,
-        abLoop,
-        peaks,
-        artworkPalette,
-        isWaveformOpen,
-        isFullscreenOpen,
-        isLyricsOpen,
-        isChordsOpen,
-        isStemsOpen,
-        isSheetOpen,
-        currentLyrics,
-        lyricsLoading,
-        currentAnalysis,
-        analysisLoading,
-        currentStems,
-        stemsLoading,
-        currentSheets,
-        sheetsLoading,
-        stemMixerEnabled,
-        stemMixerState,
-        activeStemMixerPlayback,
-        transposeSemitones,
-        isTransposing,
-        playbackSpeed,
-        enharmonicPref,
-        chordOffsetMs,
-        getPreciseAudioTime,
-        setChordOffsetMs,
-        stepChordOffset,
-        resetChordOffset,
-        setIsWaveformOpen,
-        toggleWaveform,
-        setIsFullscreenOpen,
-        setIsLyricsOpen,
-        toggleLyrics,
-        setIsChordsOpen,
-        toggleChords,
-        setIsStemsOpen,
-        toggleStems,
-        setIsSheetOpen,
-        toggleSheet,
-        setStemMixerEnabled,
-        prepareStemReseparation,
-        setStemVolume,
-        toggleStemMute,
-        toggleStemSolo,
-        applyStemPreset,
-        setTransposeSemitones,
-        setIsTransposingState: setIsTransposing,
-        stepTranspose,
-        resetTranspose,
-        setPlaybackSpeed,
-        stepPlaybackSpeed,
-        resetPlaybackSpeed,
-        setEnharmonicPref,
-        toggleEnharmonicPref,
-        saveOnlineLyrics,
-        updateLyricsOffset,
-        clearCurrentLyrics,
-        refreshCurrentLyrics,
-        refreshCurrentAnalysis,
-        refreshCurrentStems,
-        refreshCurrentSheets,
-        setPeaks,
-        registerController,
-        setIsPlayingState: setIsPlaying,
-        setCurrentTimeState: setCurrentTime,
-        setDurationState: setDuration,
-        playTrack,
-        playNextInQueue,
-        addToQueue,
-        playFromUserQueue,
-        removeFromUserQueue,
-        reorderUserQueue,
-        clearUserQueue,
-        playFromContextQueue,
-        removeFromContextQueue,
-        clearAllQueues,
-        togglePlay,
-        playNext,
-        playPrevious,
-        seekTo,
-        seekBy,
-        setVolume,
-        toggleMute,
-        toggleShuffle,
-        cycleRepeat,
-        setLoopPointA,
-        setLoopPointB,
-        toggleABLoop,
-        clearABLoop,
-        setABLoopBounds,
-        syncTrackUpdate,
-        removeTrackFromPlayer,
-      }}
-    >
-      {children}
-    </PlayerContext.Provider>
+    <PlayerCoreContext.Provider value={coreValue}>
+      <PlaybackTimeContext.Provider value={timeValue}>
+        {children}
+      </PlaybackTimeContext.Provider>
+    </PlayerCoreContext.Provider>
   );
 }
 
-export function usePlayer(): PlayerContextValue {
-  const ctx = useContext(PlayerContext);
-  if (!ctx) throw new Error("usePlayer must be used inside PlayerProvider");
+/**
+ * Subscribe only to core player state & actions (immune to 60fps currentTime/duration ticks).
+ * Use in Sidebar, TrackList, Library views, and static chrome for zero wasted re-renders.
+ */
+export function usePlayerCore(): PlayerCoreContextValue {
+  const ctx = useContext(PlayerCoreContext);
+  if (!ctx) throw new Error("usePlayerCore must be used inside PlayerProvider");
   return ctx;
+}
+
+/** Subscribe only to high-frequency playback time (`currentTime`, `duration`). */
+export function usePlaybackTime(): PlaybackTimeContextValue {
+  return useContext(PlaybackTimeContext);
+}
+
+/** Full player hook (core state + live `currentTime`/`duration`) for time-synced views. */
+export function usePlayer(): PlayerContextValue {
+  const core = usePlayerCore();
+  const time = usePlaybackTime();
+  return useMemo(() => ({ ...core, ...time }), [core, time]);
 }

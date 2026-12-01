@@ -1,5 +1,6 @@
 import base64
 from dataclasses import dataclass
+from io import BytesIO
 import logging
 from pathlib import Path
 from typing import Optional
@@ -13,6 +14,61 @@ from app.config import COVER_MIME_TO_EXT, COVERS_DIR, STORAGE_DIR
 
 logger = logging.getLogger("studioflow.metadata")
 
+COVER_MAX_DIMENSION = 600
+COVER_JPEG_QUALITY = 85
+
+
+def optimize_cover_bytes(
+    raw_bytes: bytes,
+    cover_mime: Optional[str] = None,
+    max_dimension: int = COVER_MAX_DIMENSION,
+    quality: int = COVER_JPEG_QUALITY,
+) -> tuple[bytes, str]:
+    """
+    Resize oversized cover artwork to at most `max_dimension x max_dimension` and
+    compress as progressive JPEG (`quality=85`) using Pillow. Falls back cleanly
+    to the original payload if Pillow cannot decode the bytes.
+    """
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(BytesIO(raw_bytes)) as img:
+            img = ImageOps.exif_transpose(img)
+            if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+                rgba = img.convert("RGBA")
+                background = Image.new("RGB", rgba.size, (18, 18, 18))
+                background.paste(rgba, mask=rgba.split()[3])
+                rgb = background
+            else:
+                rgb = img.convert("RGB")
+
+            if rgb.width > max_dimension or rgb.height > max_dimension:
+                rgb.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
+
+            out = BytesIO()
+            rgb.save(out, format="JPEG", quality=quality, optimize=True, progressive=True)
+            optimized = out.getvalue()
+            if optimized:
+                return optimized, ".jpg"
+    except Exception as exc:
+        logger.debug("Cover optimization fallback (keeping original image): %s", exc)
+
+    ext = COVER_MIME_TO_EXT.get((cover_mime or "").lower(), ".jpg")
+    return raw_bytes, ext
+
+
+def save_optimized_cover(
+    raw_bytes: bytes,
+    track_id: str,
+    cover_mime: Optional[str] = None,
+) -> str:
+    """Optimize and write cover art for `track_id`, returning its storage-relative path."""
+    optimized_bytes, ext = optimize_cover_bytes(raw_bytes, cover_mime)
+    COVERS_DIR.mkdir(parents=True, exist_ok=True)
+    cover_dest = COVERS_DIR / f"{track_id}{ext}"
+    cover_dest.write_bytes(optimized_bytes)
+    return cover_dest.relative_to(STORAGE_DIR).as_posix()
+
 
 @dataclass
 class ExtractedMetadata:
@@ -21,6 +77,7 @@ class ExtractedMetadata:
     album: str
     duration_sec: float
     cover_rel_path: Optional[str] = None
+    embedded_genre: Optional[str] = None
 
 
 def _clean_tag_value(value: object) -> Optional[str]:
@@ -118,6 +175,7 @@ def extract_audio_metadata(file_path: Path, original_filename: str, track_id: st
     album = "Unknown Album"
     duration_sec = 0.0
     cover_rel_path: Optional[str] = None
+    embedded_genre: Optional[str] = None
 
     try:
         raw_audio = MutagenFile(str(file_path))
@@ -126,6 +184,7 @@ def extract_audio_metadata(file_path: Path, original_filename: str, track_id: st
         extracted_title = _extract_tag_text(easy_audio, raw_audio, "title", "\xa9nam", "TIT2")
         extracted_artist = _extract_tag_text(easy_audio, raw_audio, "artist", "\xa9ART", "TPE1")
         extracted_album = _extract_tag_text(easy_audio, raw_audio, "album", "\xa9alb", "TALB")
+        extracted_genre = _extract_tag_text(easy_audio, raw_audio, "genre", "\xa9gen", "TCON")
 
         if extracted_title:
             title = extracted_title
@@ -133,6 +192,8 @@ def extract_audio_metadata(file_path: Path, original_filename: str, track_id: st
             artist = extracted_artist
         if extracted_album:
             album = extracted_album
+        if extracted_genre:
+            embedded_genre = extracted_genre
 
         if raw_audio is not None and getattr(raw_audio, "info", None) is not None:
             length = getattr(raw_audio.info, "length", None)
@@ -141,11 +202,7 @@ def extract_audio_metadata(file_path: Path, original_filename: str, track_id: st
 
         cover_bytes, cover_mime = _extract_cover_bytes(raw_audio)
         if cover_bytes:
-            ext = COVER_MIME_TO_EXT.get(cover_mime or "", ".jpg")
-            COVERS_DIR.mkdir(parents=True, exist_ok=True)
-            cover_dest = COVERS_DIR / f"{track_id}{ext}"
-            cover_dest.write_bytes(cover_bytes)
-            cover_rel_path = cover_dest.relative_to(STORAGE_DIR).as_posix()
+            cover_rel_path = save_optimized_cover(cover_bytes, track_id, cover_mime)
     except Exception as exc:
         logger.warning("Metadata extraction fallback triggered for %s: %s", original_filename, exc)
 
@@ -158,4 +215,5 @@ def extract_audio_metadata(file_path: Path, original_filename: str, track_id: st
         album=album,
         duration_sec=duration_sec,
         cover_rel_path=cover_rel_path,
+        embedded_genre=embedded_genre,
     )

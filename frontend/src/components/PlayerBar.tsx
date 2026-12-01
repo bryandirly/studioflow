@@ -9,6 +9,7 @@ import {
   Download,
   FileMusic,
   Gauge,
+  Heart,
   LayoutGrid,
   ListMusic,
   Loader2,
@@ -45,12 +46,15 @@ import { StemAudioEngine } from "@/lib/stemAudioEngine";
 import { formatPreciseTime, formatTime } from "@/lib/format";
 import type { RightPanelTab } from "@/components/RightPanel";
 import { Tooltip } from "@/components/Tooltip";
+import { ArtistLinks } from "@/components/ArtistLinks";
 
 interface PlayerBarProps {
   rightPanelOpen: boolean;
   rightPanelTab: RightPanelTab;
   activeJobsCount: number;
   onToggleRightTab: (tab: RightPanelTab) => void;
+  onToggleLike?: (trackId: string) => void;
+  onSelectArtist?: (artistName: string) => void;
 }
 
 export function PlayerBar({
@@ -58,6 +62,8 @@ export function PlayerBar({
   rightPanelTab,
   activeJobsCount,
   onToggleRightTab,
+  onToggleLike,
+  onSelectArtist,
 }: PlayerBarProps) {
   const {
     currentTrack,
@@ -423,7 +429,11 @@ export function PlayerBar({
     }
 
     const originalUrl = getStreamUrl(currentTrack.id);
-    loadedSourceKeyRef.current = `${currentTrack.id}:0`;
+    const targetTrackId = currentTrack.id;
+    const targetDuration = currentTrack.duration_sec;
+    let cancelled = false;
+
+    loadedSourceKeyRef.current = `${targetTrackId}:0`;
     audioEl.src = originalUrl;
     if (activeStemMixerPlaybackRef.current) {
       audioEl.volume = 0;
@@ -436,12 +446,32 @@ export function PlayerBar({
     (audioEl as unknown as { webkitPreservesPitch?: boolean }).webkitPreservesPitch = true;
     (audioEl as unknown as { mozPreservesPitch?: boolean }).mozPreservesPitch = true;
     audioEl.playbackRate = playbackSpeedRef.current;
-    void ws.load(originalUrl).catch(() => {});
+
+    // Fetch tiny cached backend peaks (~5 KB) so WaveSurfer renders instantly without full audio decode
+    void api
+      .getTrackPeaks(targetTrackId)
+      .then((res) => {
+        if (cancelled || !wsRef.current) return;
+        if (Array.isArray(res.peaks) && res.peaks.length > 0) {
+          setPeaks(res.peaks);
+          const dur = res.duration_sec > 0 ? res.duration_sec : targetDuration || undefined;
+          void wsRef.current.load(originalUrl, [res.peaks], dur).catch(() => {});
+        } else {
+          void wsRef.current.load(originalUrl).catch(() => {});
+        }
+      })
+      .catch(() => {
+        if (cancelled || !wsRef.current) return;
+        void wsRef.current.load(originalUrl).catch(() => {});
+      });
 
     // If no pitch transposition is active, start playing immediately
     if (isPlayingRef.current && transposeSemitonesRef.current === 0) {
       void audioEl.play().catch(() => {});
     }
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentTrack?.id]);
 
@@ -1025,12 +1055,47 @@ export function PlayerBar({
               >
                 {currentTrack ? currentTrack.title : "No track playing"}
               </button>
-              <p className="truncate text-xs text-[var(--text-secondary)]">
-                {currentTrack
-                  ? currentTrack.artist
-                  : "Upload or import audio to start"}
-              </p>
+              {currentTrack ? (
+                <ArtistLinks
+                  artist={currentTrack.artist}
+                  onSelectArtist={onSelectArtist}
+                  className="text-xs text-[var(--text-secondary)]"
+                />
+              ) : (
+                <p className="truncate text-xs text-[var(--text-secondary)]">
+                  Upload or import audio to start
+                </p>
+              )}
             </div>
+
+            {currentTrack && onToggleLike && (
+              <Tooltip
+                content={
+                  currentTrack.is_liked
+                    ? "Remove from Liked Songs"
+                    : "Save to Liked Songs"
+                }
+              >
+                <button
+                  type="button"
+                  onClick={() => onToggleLike(currentTrack.id)}
+                  aria-label={
+                    currentTrack.is_liked
+                      ? "Remove from Liked Songs"
+                      : "Save to Liked Songs"
+                  }
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors ${
+                    currentTrack.is_liked
+                      ? "text-rose-500 hover:bg-rose-500/10"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Heart
+                    className={`h-4 w-4 ${currentTrack.is_liked ? "fill-current" : ""}`}
+                  />
+                </button>
+              </Tooltip>
+            )}
           </div>
 
           {/* CENTER (Desktop/Tablet): Transport + Slim Pill Seekbar */}

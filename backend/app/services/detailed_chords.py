@@ -21,9 +21,10 @@ import os
 from pathlib import Path
 import subprocess
 import threading
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 from app.config import CACHE_STEMS_DIR, configure_model_cache_env, ensure_storage_dirs
 from app.routers.health import find_binary
@@ -44,6 +45,8 @@ _NOTE_TO_PC = {
 
 def _decode_stereo_wav(audio_path: Path, target_sr: int = 44100) -> np.ndarray:
     """Decode audio reliably to stereo float32 `[2, N]` via FFmpeg (librosa fallback)."""
+    import numpy as np
+
     ffmpeg_bin = find_binary("ffmpeg")
     if ffmpeg_bin:
         cmd = [
@@ -93,6 +96,7 @@ def _load_demucs_model(device_str: str) -> Any:
 
 
 def _write_wav_atomic(path: Path, data: np.ndarray, sr: int) -> None:
+    import numpy as np
     import soundfile as sf
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -123,6 +127,8 @@ def separate_harmonic_and_bass(
     analysis completes or fails.
     Returns `(harmonic_path, bass_path, separator_engine, stem_dir)`.
     """
+    import numpy as np
+
     ensure_storage_dirs()
     folder_name = f"{track_id}_{job_id}" if job_id else f"{track_id}_{os.getpid()}"
     stem_dir = CACHE_STEMS_DIR / folder_name
@@ -271,6 +277,7 @@ def _extract_beat_chroma_and_bass(
     Compute per-beat harmonic CQT chroma `[N, 12]`, low-register bass pitch-class energy
     `[N, 12]`, and bass RMS energy `[N]`.
     """
+    import numpy as np
     import librosa
 
     n_beats = len(chords)
@@ -363,6 +370,7 @@ def refine_chords_detailed(
     scoring + dedicated bass-stem pitch inversion analysis + beat-level smoothing.
     Returns `(refined_chords, beat_harmonic_chroma)`.
     """
+    import numpy as np
     if not chords:
         return chords, np.zeros((0, 12), dtype=np.float32)
 

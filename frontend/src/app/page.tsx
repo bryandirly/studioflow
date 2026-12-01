@@ -1,16 +1,20 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import {
   ArrowLeft,
   Clock3,
+  Heart,
   Library,
   Link2,
-  ListMusic,
   Music2,
   Pause,
+  Pencil,
   Play,
   Shuffle,
+  Tag,
+  Trash2,
   UploadCloud,
   WifiOff,
   X,
@@ -19,32 +23,61 @@ import { api, getCoverUrl, resolveApiUrl } from "@/lib/api";
 import { formatTime, isSupportedAudioFile } from "@/lib/format";
 import type {
   ArtistSummary,
+  GenreSummary,
   Job,
   Playlist,
   SheetInstrument,
   Track,
 } from "@/types/studioflow";
-import { usePlayer } from "@/context/PlayerContext";
+import { usePlayerCore } from "@/context/PlayerContext";
 import { useToast } from "@/context/ToastContext";
 import { TopBar, WorkspaceSection } from "@/components/TopBar";
 import { ActiveView, LibraryFilter, Sidebar } from "@/components/Sidebar";
 import { TrackList } from "@/components/TrackList";
 import { ArtistsView, getArtistInitials } from "@/components/ArtistsView";
+import { PlaylistsView } from "@/components/PlaylistsView";
+import { GenresView } from "@/components/GenresView";
+import { PlaylistMosaicCover } from "@/components/PlaylistMosaicCover";
 import { ResizeSplitter } from "@/components/ResizeSplitter";
 import { UploadDropzone } from "@/components/UploadDropzone";
-import { EditMetadataModal } from "@/components/EditMetadataModal";
-import { ImportUrlModal } from "@/components/ImportUrlModal";
 import { RightPanel, RightPanelTab } from "@/components/RightPanel";
-import { SettingsView } from "@/components/SettingsView";
 import { PlayerBar } from "@/components/PlayerBar";
-import { FullscreenPlayer } from "@/components/FullscreenPlayer";
 import { LyricsView } from "@/components/LyricsView";
 import { ChordsView } from "@/components/ChordsView";
 import { CombinedChordsLyricsView } from "@/components/CombinedChordsLyricsView";
-import { StemsView } from "@/components/StemsView";
-import { SheetMusicView } from "@/components/SheetMusicView";
 import { ToastContainer } from "@/components/ToastContainer";
 import { Tooltip } from "@/components/Tooltip";
+
+// Code-split heavy views and on-demand modals so initial bundle stays lean & fast
+const SettingsView = dynamic(
+  () => import("@/components/SettingsView").then((m) => m.SettingsView),
+  { ssr: false }
+);
+const StemsView = dynamic(
+  () => import("@/components/StemsView").then((m) => m.StemsView),
+  { ssr: false }
+);
+const SheetMusicView = dynamic(
+  () => import("@/components/SheetMusicView").then((m) => m.SheetMusicView),
+  { ssr: false }
+);
+const FullscreenPlayer = dynamic(
+  () => import("@/components/FullscreenPlayer").then((m) => m.FullscreenPlayer),
+  { ssr: false }
+);
+const EditMetadataModal = dynamic(
+  () =>
+    import("@/components/EditMetadataModal").then((m) => m.EditMetadataModal),
+  { ssr: false }
+);
+const ImportUrlModal = dynamic(
+  () => import("@/components/ImportUrlModal").then((m) => m.ImportUrlModal),
+  { ssr: false }
+);
+const PlaylistModal = dynamic(
+  () => import("@/components/PlaylistModal").then((m) => m.PlaylistModal),
+  { ssr: false }
+);
 
 const DEFAULT_LEFT_WIDTH = 280;
 const MIN_LEFT_WIDTH = 200;
@@ -90,13 +123,14 @@ export default function StudioFlowApp() {
     playTrack,
     togglePlay,
     toggleShuffle,
+    toggleTrackLike,
     syncTrackUpdate,
     removeTrackFromPlayer,
     refreshCurrentLyrics,
     refreshCurrentAnalysis,
     refreshCurrentStems,
     refreshCurrentSheets,
-  } = usePlayer();
+  } = usePlayerCore();
   const { showToast } = useToast();
 
   const [preferredSheetInstrument, setPreferredSheetInstrument] =
@@ -107,7 +141,12 @@ export default function StudioFlowApp() {
   const [tracks, setTracks] = useState<Track[]>([]);
   const [artists, setArtists] = useState<ArtistSummary[]>([]);
   const [artistsLoading, setArtistsLoading] = useState<boolean>(true);
+  const [genres, setGenres] = useState<GenreSummary[]>([]);
+  const [genresLoading, setGenresLoading] = useState<boolean>(true);
+  const [triggeringGenreClassify, setTriggeringGenreClassify] =
+    useState<boolean>(false);
   const [totalLibraryCount, setTotalLibraryCount] = useState<number>(0);
+  const [likedCount, setLikedCount] = useState<number>(0);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(true);
@@ -115,6 +154,11 @@ export default function StudioFlowApp() {
   const [editingTrack, setEditingTrack] = useState<Track | null>(null);
   const [dragOverlay, setDragOverlay] = useState<boolean>(false);
   const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
+  const [playlistModalOpen, setPlaylistModalOpen] = useState<boolean>(false);
+  const [editingPlaylist, setEditingPlaylist] = useState<Playlist | null>(null);
+  const [pendingTrackForNewPlaylist, setPendingTrackForNewPlaylist] = useState<
+    string | null
+  >(null);
 
   // Column & responsive drawer state
   const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false);
@@ -316,6 +360,13 @@ export default function StudioFlowApp() {
     );
   }, [jobs, currentTrack]);
 
+  const activeGenreJob = useMemo(
+    () =>
+      jobs.find((j) => j.job_type === "genre_classify" && isActiveJob(j)) ??
+      null,
+    [jobs]
+  );
+
   const displayedTracks = useMemo(() => {
     if (
       activeView.type === "library" &&
@@ -386,22 +437,49 @@ export default function StudioFlowApp() {
     }
   }, []);
 
+  const fetchGenres = useCallback(async () => {
+    setGenresLoading(true);
+    try {
+      const data = await api.listGenres();
+      setGenres(data);
+    } catch {
+      // Non-blocking
+    } finally {
+      setGenresLoading(false);
+    }
+  }, []);
+
   const fetchTracks = useCallback(async () => {
-    if (activeView.type === "settings" || activeView.type === "artists") return;
+    if (
+      activeView.type === "settings" ||
+      activeView.type === "artists" ||
+      activeView.type === "playlists" ||
+      activeView.type === "genres"
+    ) {
+      return;
+    }
     setLoading(true);
     try {
       const playlistId =
         activeView.type === "playlist" ? activeView.playlistId : undefined;
       const artist =
         activeView.type === "artist" ? activeView.artistName : undefined;
+      const liked = activeView.type === "liked" ? true : undefined;
+      const genre =
+        activeView.type === "genre" ? activeView.genreName : undefined;
       const data = await api.listTracks({
         q: searchQuery,
         playlistId,
         artist,
+        liked,
+        genre,
       });
       setTracks(data);
-      if (!playlistId && !artist && !searchQuery.trim()) {
+      if (!playlistId && !artist && !liked && !genre && !searchQuery.trim()) {
         setTotalLibraryCount(data.length);
+        setLikedCount(data.filter((t) => t.is_liked).length);
+      } else if (liked && !searchQuery.trim()) {
+        setLikedCount(data.length);
       }
     } catch (err) {
       showToast(
@@ -417,6 +495,7 @@ export default function StudioFlowApp() {
     try {
       const all = await api.listTracks();
       setTotalLibraryCount(all.length);
+      setLikedCount(all.filter((t) => t.is_liked).length);
     } catch {
       // Non-blocking
     }
@@ -458,6 +537,7 @@ export default function StudioFlowApp() {
           fetchTracks(),
           fetchPlaylists(),
           fetchArtists(),
+          fetchGenres(),
           refreshTotalCount(),
           refreshCurrentLyrics(),
           refreshCurrentAnalysis(),
@@ -470,6 +550,7 @@ export default function StudioFlowApp() {
     }
   }, [
     fetchArtists,
+    fetchGenres,
     fetchPlaylists,
     fetchTracks,
     refreshCurrentAnalysis,
@@ -483,9 +564,10 @@ export default function StudioFlowApp() {
   useEffect(() => {
     void fetchPlaylists();
     void fetchArtists();
+    void fetchGenres();
     void refreshTotalCount();
     void fetchJobs();
-  }, [fetchArtists, fetchPlaylists, refreshTotalCount, fetchJobs]);
+  }, [fetchArtists, fetchGenres, fetchPlaylists, refreshTotalCount, fetchJobs]);
 
   useEffect(() => {
     const downloadsVisible = rightPanelOpen && rightPanelTab === "downloads";
@@ -522,6 +604,18 @@ export default function StudioFlowApp() {
     [artists, setIsChordsOpen, setIsLyricsOpen, setIsSheetOpen, setIsStemsOpen]
   );
 
+  const openGenreByName = useCallback(
+    (genreName: string) => {
+      setIsLyricsOpen(false);
+      setIsChordsOpen(false);
+      setIsStemsOpen(false);
+      setIsSheetOpen(false);
+      setSearchQuery("");
+      setActiveView({ type: "genre", genreName });
+    },
+    [setIsChordsOpen, setIsLyricsOpen, setIsSheetOpen, setIsStemsOpen]
+  );
+
   const handlePlayArtist = useCallback(
     async (artist: ArtistSummary) => {
       try {
@@ -539,6 +633,81 @@ export default function StudioFlowApp() {
     [playTrack, showToast]
   );
 
+  const handlePlayPlaylist = useCallback(
+    async (playlist: Playlist) => {
+      try {
+        const detail = await api.getPlaylistDetail(playlist.id);
+        if (detail.tracks.length > 0) {
+          playTrack(detail.tracks[0], detail.tracks, detail.name);
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Failed to play playlist.",
+          "error"
+        );
+      }
+    },
+    [playTrack, showToast]
+  );
+
+  const handlePlayGenre = useCallback(
+    async (genreName: string) => {
+      try {
+        const genreTracks = await api.listTracks({ genre: genreName });
+        if (genreTracks.length > 0) {
+          playTrack(genreTracks[0], genreTracks, genreName);
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Failed to play genre.",
+          "error"
+        );
+      }
+    },
+    [playTrack, showToast]
+  );
+
+  const handleAutoClassifyGenres = useCallback(
+    async (force = false) => {
+      if (triggeringGenreClassify || activeGenreJob) return;
+      setTriggeringGenreClassify(true);
+      try {
+        const res = await api.classifyLibraryGenres(force);
+        showToast(res.message, "info");
+        await fetchJobs();
+      } catch (err) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : "Failed to start offline genre classification.",
+          "error"
+        );
+      } finally {
+        setTriggeringGenreClassify(false);
+      }
+    },
+    [activeGenreJob, fetchJobs, showToast, triggeringGenreClassify]
+  );
+
+  const handleToggleLike = useCallback(
+    async (trackId: string) => {
+      const res = await toggleTrackLike(trackId);
+      if (!res) return;
+      setTracks((prev) => {
+        if (activeView.type === "liked" && !res.is_liked) {
+          return prev.filter((t) => t.id !== trackId);
+        }
+        return prev.map((t) =>
+          t.id === trackId
+            ? { ...t, is_liked: res.is_liked, liked_at: res.liked_at }
+            : t
+        );
+      });
+      setLikedCount((prev) => Math.max(0, prev + (res.is_liked ? 1 : -1)));
+    },
+    [activeView.type, toggleTrackLike]
+  );
+
   const handleSelectWorkspace = useCallback(
     (section: WorkspaceSection) => {
       setIsLyricsOpen(false);
@@ -553,15 +722,10 @@ export default function StudioFlowApp() {
         setActiveView({ type: "artists" });
       } else if (section === "playlists") {
         setLibraryFilter("playlists");
-        setLeftCollapsed(false);
-        if (playlists.length > 0) {
-          setActiveView({ type: "playlist", playlistId: playlists[0].id });
-        } else {
-          setActiveView({ type: "library" });
-        }
+        setActiveView({ type: "playlists" });
       }
     },
-    [playlists, setIsChordsOpen, setIsLyricsOpen, setIsSheetOpen, setIsStemsOpen]
+    [setIsChordsOpen, setIsLyricsOpen, setIsSheetOpen, setIsStemsOpen]
   );
 
   const handleImportUrl = async (url: string) => {
@@ -642,6 +806,7 @@ export default function StudioFlowApp() {
         fetchTracks(),
         fetchPlaylists(),
         fetchArtists(),
+        fetchGenres(),
         refreshTotalCount(),
       ]);
     } catch (err) {
@@ -653,7 +818,7 @@ export default function StudioFlowApp() {
 
   const handleSaveMetadata = async (
     trackId: string,
-    payload: { title: string; artist: string; album: string }
+    payload: { title: string; artist: string; album: string; genre?: string }
   ) => {
     try {
       const updated = await api.updateTrack(trackId, payload);
@@ -661,7 +826,7 @@ export default function StudioFlowApp() {
         prev.map((t) => (t.id === updated.id ? updated : t))
       );
       syncTrackUpdate(updated);
-      await fetchArtists();
+      await Promise.all([fetchArtists(), fetchGenres()]);
       showToast("Track metadata updated.", "success");
     } catch (err) {
       showToast(
@@ -682,7 +847,12 @@ export default function StudioFlowApp() {
       removeTrackFromPlayer(track.id);
       setTracks((prev) => prev.filter((t) => t.id !== track.id));
       showToast(`Deleted "${track.title}".`, "info");
-      await Promise.all([fetchPlaylists(), fetchArtists(), refreshTotalCount()]);
+      await Promise.all([
+        fetchPlaylists(),
+        fetchArtists(),
+        fetchGenres(),
+        refreshTotalCount(),
+      ]);
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : "Failed to delete track.",
@@ -691,33 +861,54 @@ export default function StudioFlowApp() {
     }
   };
 
-  const handleCreatePlaylist = async (name: string) => {
-    try {
-      const created = await api.createPlaylist(name);
-      setPlaylists((prev) => [...prev, created]);
-      showToast(`Created playlist "${created.name}".`, "success");
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : "Failed to create playlist.",
-        "error"
-      );
-      throw err;
-    }
-  };
+  const openCreatePlaylistModal = useCallback((initialTrackId?: string) => {
+    setEditingPlaylist(null);
+    setPendingTrackForNewPlaylist(initialTrackId ?? null);
+    setPlaylistModalOpen(true);
+  }, []);
 
-  const handleRenamePlaylist = async (playlistId: string, name: string) => {
+  const openEditPlaylistModal = useCallback((pl: Playlist) => {
+    setPendingTrackForNewPlaylist(null);
+    setEditingPlaylist(pl);
+    setPlaylistModalOpen(true);
+  }, []);
+
+  const handleSubmitPlaylistModal = async (payload: {
+    name: string;
+    description: string;
+  }) => {
     try {
-      const updated = await api.renamePlaylist(playlistId, name);
-      setPlaylists((prev) =>
-        prev.map((p) => (p.id === playlistId ? updated : p))
-      );
-      showToast(`Renamed playlist to "${updated.name}".`, "success");
+      if (editingPlaylist) {
+        const updated = await api.updatePlaylist(editingPlaylist.id, payload);
+        setPlaylists((prev) =>
+          prev.map((p) => (p.id === editingPlaylist.id ? updated : p))
+        );
+        showToast(`Updated playlist "${updated.name}".`, "success");
+      } else {
+        const created = await api.createPlaylist(
+          payload.name,
+          payload.description
+        );
+        if (pendingTrackForNewPlaylist) {
+          await api.addTrackToPlaylist(created.id, pendingTrackForNewPlaylist);
+          await fetchPlaylists();
+          showToast(
+            `Created playlist "${created.name}" and added track.`,
+            "success"
+          );
+        } else {
+          setPlaylists((prev) => [...prev, created]);
+          showToast(`Created playlist "${created.name}".`, "success");
+        }
+      }
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : "Failed to rename playlist.",
+        err instanceof Error ? err.message : "Failed to save playlist.",
         "error"
       );
       throw err;
+    } finally {
+      setPendingTrackForNewPlaylist(null);
     }
   };
 
@@ -842,27 +1033,38 @@ export default function StudioFlowApp() {
   const activeWorkspaceSection: WorkspaceSection | null =
     isLyricsOpen || isChordsOpen || isStemsOpen || isSheetOpen
       ? null
-      : activeView.type === "library"
+      : activeView.type === "library" ||
+          activeView.type === "liked" ||
+          activeView.type === "genres" ||
+          activeView.type === "genre"
         ? "library"
         : activeView.type === "artists" || activeView.type === "artist"
           ? "artists"
-          : activeView.type === "playlist"
+          : activeView.type === "playlists" || activeView.type === "playlist"
             ? "playlists"
             : null;
 
   const currentViewTitle =
     activeView.type === "artist"
       ? activeView.artistName
-      : activePlaylist
-        ? activePlaylist.name
-        : "All Tracks";
+      : activeView.type === "liked"
+        ? "Liked Songs"
+        : activeView.type === "genre"
+          ? activeView.genreName
+          : activePlaylist
+            ? activePlaylist.name
+            : "All Tracks";
 
   const currentViewCategory =
     activeView.type === "artist"
       ? "Artist"
-      : activePlaylist
-        ? "Playlist"
-        : "Offline Library";
+      : activeView.type === "liked"
+        ? "Favorites"
+        : activeView.type === "genre"
+          ? "Genre & Mood"
+          : activePlaylist
+            ? "Playlist"
+            : "Offline Library";
 
   return (
     <div className="flex h-screen w-full max-w-full flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
@@ -931,15 +1133,17 @@ export default function StudioFlowApp() {
           }}
           playlists={playlists}
           artists={artists}
+          genres={genres}
           totalTracks={totalLibraryCount}
+          likedCount={likedCount}
           collapsed={leftCollapsed}
           desktopWidth={leftWidth}
           isResizing={isResizing}
           mobileOpen={mobileLibraryOpen}
           onToggleCollapse={() => setLeftCollapsed((prev) => !prev)}
           onCloseMobile={() => setMobileLibraryOpen(false)}
-          onCreatePlaylist={handleCreatePlaylist}
-          onRenamePlaylist={handleRenamePlaylist}
+          onOpenCreatePlaylist={() => openCreatePlaylistModal()}
+          onEditPlaylist={openEditPlaylistModal}
           onDeletePlaylist={handleDeletePlaylist}
         />
 
@@ -1050,6 +1254,37 @@ export default function StudioFlowApp() {
                 onPlayArtist={(artist) => void handlePlayArtist(artist)}
               />
             </div>
+          ) : activeView.type === "playlists" ? (
+            <div className="mb-scroll min-h-0 flex-1 overflow-y-auto">
+              <PlaylistsView
+                playlists={playlists}
+                searchQuery={searchQuery}
+                onSelectPlaylist={(playlistId) => {
+                  setSearchQuery("");
+                  setActiveView({ type: "playlist", playlistId });
+                }}
+                onPlayPlaylist={(pl) => void handlePlayPlaylist(pl)}
+                onCreatePlaylist={() => openCreatePlaylistModal()}
+                onEditPlaylist={openEditPlaylistModal}
+                onDeletePlaylist={(id) => void handleDeletePlaylist(id)}
+              />
+            </div>
+          ) : activeView.type === "genres" ? (
+            <div className="mb-scroll min-h-0 flex-1 overflow-y-auto">
+              <GenresView
+                genres={genres}
+                loading={genresLoading}
+                searchQuery={searchQuery}
+                activeGenreJob={activeGenreJob}
+                triggeringClassify={triggeringGenreClassify}
+                onSelectGenre={(genreName) => {
+                  setSearchQuery("");
+                  setActiveView({ type: "genre", genreName });
+                }}
+                onPlayGenre={(genreName) => void handlePlayGenre(genreName)}
+                onAutoClassify={(force) => void handleAutoClassifyGenres(force)}
+              />
+            </div>
           ) : (
             <div
               ref={centerScrollRef}
@@ -1108,36 +1343,71 @@ export default function StudioFlowApp() {
                     All Artists
                   </button>
                 )}
+                {activeView.type === "playlist" && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveView({ type: "playlists" })}
+                    className="mb-4 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glass)] px-3 py-1 text-xs font-semibold text-[var(--text-secondary)] backdrop-blur-md transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    All Playlists
+                  </button>
+                )}
+                {activeView.type === "genre" && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveView({ type: "genres" })}
+                    className="mb-4 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glass)] px-3 py-1 text-xs font-semibold text-[var(--text-secondary)] backdrop-blur-md transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    All Genres
+                  </button>
+                )}
 
                 <div className="flex flex-col gap-5 sm:flex-row sm:items-end">
-                  {/* Framed Artwork / Circular Artist Avatar */}
-                  <div
-                    className={`flex h-36 w-36 shrink-0 items-center justify-center overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-[0_16px_38px_rgba(0,0,0,0.28)] sm:h-44 sm:w-44 ${
-                      activeView.type === "artist"
-                        ? "rounded-full"
-                        : "rounded-2xl"
-                    }`}
-                  >
-                    {heroCoverUrl ? (
-                      <img
-                        src={heroCoverUrl}
-                        alt={currentViewTitle}
-                        className="h-full w-full object-cover"
-                      />
-                    ) : activeView.type === "artist" ? (
-                      <div className="marble-blue-accent flex h-full w-full items-center justify-center text-4xl font-bold text-[#F2F4F8]">
-                        {getArtistInitials(activeView.artistName)}
-                      </div>
-                    ) : activePlaylist ? (
-                      <div className="marble-blue-accent flex h-full w-full items-center justify-center text-[#F2F4F8]">
-                        <ListMusic className="h-16 w-16" />
-                      </div>
-                    ) : (
-                      <div className="marble-blue-accent flex h-full w-full items-center justify-center text-[#F2F4F8]">
-                        <Library className="h-16 w-16" />
-                      </div>
-                    )}
-                  </div>
+                  {/* Framed Artwork / Mosaic / Liked / Circular Artist Avatar */}
+                  {activePlaylist ? (
+                    <PlaylistMosaicCover
+                      coverUrls={activePlaylist.cover_urls ?? []}
+                      playlistId={activePlaylist.id}
+                      name={activePlaylist.name}
+                      trackCount={activePlaylist.track_count}
+                      className="h-36 w-36 rounded-2xl shadow-[0_16px_38px_rgba(0,0,0,0.28)] sm:h-44 sm:w-44"
+                      iconClassName="h-16 w-16"
+                    />
+                  ) : (
+                    <div
+                      className={`flex h-36 w-36 shrink-0 items-center justify-center overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-[0_16px_38px_rgba(0,0,0,0.28)] sm:h-44 sm:w-44 ${
+                        activeView.type === "artist"
+                          ? "rounded-full"
+                          : "rounded-2xl"
+                      }`}
+                    >
+                      {activeView.type === "liked" ? (
+                        <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-rose-500/85 to-[#28427B] text-white">
+                          <Heart className="h-16 w-16 fill-current" />
+                        </div>
+                      ) : heroCoverUrl ? (
+                        <img
+                          src={heroCoverUrl}
+                          alt={currentViewTitle}
+                          className="h-full w-full object-cover"
+                        />
+                      ) : activeView.type === "artist" ? (
+                        <div className="marble-blue-accent flex h-full w-full items-center justify-center text-4xl font-bold text-[#F2F4F8]">
+                          {getArtistInitials(activeView.artistName)}
+                        </div>
+                      ) : activeView.type === "genre" ? (
+                        <div className="marble-blue-accent flex h-full w-full items-center justify-center text-[#F2F4F8]">
+                          <Tag className="h-14 w-14" />
+                        </div>
+                      ) : (
+                        <div className="marble-blue-accent flex h-full w-full items-center justify-center text-[#F2F4F8]">
+                          <Library className="h-16 w-16" />
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Hero Typography & Translucent Studio Metadata Chips */}
                   <div className="min-w-0 flex-1">
@@ -1147,6 +1417,11 @@ export default function StudioFlowApp() {
                     <h1 className="mt-1 truncate text-3xl font-bold tracking-[-0.02em] text-[var(--text-primary)] sm:text-5xl">
                       {currentViewTitle}
                     </h1>
+                    {activePlaylist?.description && (
+                      <p className="mt-1.5 max-w-2xl text-sm text-[var(--text-secondary)]">
+                        {activePlaylist.description}
+                      </p>
+                    )}
 
                     {/* Studio Translucent Metadata Chips */}
                     <div className="mt-3.5 flex flex-wrap items-center gap-2">
@@ -1214,6 +1489,27 @@ export default function StudioFlowApp() {
                         </button>
                       </Tooltip>
 
+                      {activePlaylist && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditPlaylistModal(activePlaylist)}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glass)] px-4 py-2.5 text-xs font-semibold text-[var(--text-secondary)] backdrop-blur-md transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                            <span>Edit Details</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeletePlaylist(activePlaylist.id)}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glass)] px-4 py-2.5 text-xs font-semibold text-[var(--text-secondary)] backdrop-blur-md transition-colors hover:border-red-500/35 hover:bg-red-500/15 hover:text-red-500"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span>Delete</span>
+                          </button>
+                        </>
+                      )}
+
                       {filterLabel && activeView.type === "library" && (
                         <button
                           type="button"
@@ -1253,6 +1549,37 @@ export default function StudioFlowApp() {
                         className="mt-4 rounded-full bg-[var(--pill-primary-bg)] px-4 py-1.5 text-xs font-bold text-[var(--pill-primary-fg)] hover:scale-105"
                       >
                         Reset filters
+                      </button>
+                    </div>
+                  ) : activeView.type === "liked" ? (
+                    <div className="flex h-52 flex-col items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-glass)] p-6 text-center backdrop-blur-md">
+                      <Heart className="mb-3 h-9 w-9 text-[var(--text-subdued)]" />
+                      <p className="text-base font-bold text-[var(--text-primary)]">
+                        No liked songs yet
+                      </p>
+                      <p className="mt-1 max-w-sm text-xs text-[var(--text-secondary)]">
+                        Click the Heart icon on any song in your library, Player
+                        Bar, or Now Playing panel to save your favorites here.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setActiveView({ type: "library" })}
+                        className="mt-4 rounded-full bg-[var(--pill-primary-bg)] px-4 py-1.5 text-xs font-bold text-[var(--pill-primary-fg)]"
+                      >
+                        Browse All Tracks
+                      </button>
+                    </div>
+                  ) : activeView.type === "genre" ? (
+                    <div className="flex h-48 flex-col items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-glass)] p-6 text-center backdrop-blur-md">
+                      <p className="text-base font-bold text-[var(--text-primary)]">
+                        No tracks in this genre
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setActiveView({ type: "genres" })}
+                        className="mt-4 rounded-full bg-[var(--pill-primary-bg)] px-4 py-1.5 text-xs font-bold text-[var(--pill-primary-fg)]"
+                      >
+                        Back to Genres
                       </button>
                     </div>
                   ) : activePlaylist ? (
@@ -1309,9 +1636,14 @@ export default function StudioFlowApp() {
                     stickyHeaderOffsetClass="top-14"
                     isScrolled={scrolledPastHero}
                     onSelectArtist={openArtistByName}
+                    onSelectGenre={openGenreByName}
+                    onToggleLike={(trackId) => void handleToggleLike(trackId)}
                     onEditTrack={(track) => setEditingTrack(track)}
                     onDeleteTrack={handleDeleteTrack}
                     onAddToPlaylist={handleAddToPlaylist}
+                    onOpenCreatePlaylist={(trackId) =>
+                      openCreatePlaylistModal(trackId)
+                    }
                     onRemoveFromPlaylist={
                       activeView.type === "playlist"
                         ? handleRemoveFromPlaylist
@@ -1348,10 +1680,15 @@ export default function StudioFlowApp() {
           isResizing={isResizing}
           jobs={jobs}
           activeJobsCount={activeJobsCount}
+          playlists={playlists}
           onSelectTab={setRightPanelTab}
           onClose={() => setRightPanelOpen(false)}
           onEditTrack={(track) => setEditingTrack(track)}
           onSelectArtist={openArtistByName}
+          onSelectGenre={openGenreByName}
+          onToggleLike={(trackId) => void handleToggleLike(trackId)}
+          onAddToPlaylist={handleAddToPlaylist}
+          onOpenCreatePlaylist={(trackId) => openCreatePlaylistModal(trackId)}
           onClearFinishedJobs={handleClearFinishedJobs}
           onDeleteJob={handleDeleteJob}
           onPlayTrackById={handlePlayTrackById}
@@ -1364,6 +1701,8 @@ export default function StudioFlowApp() {
         rightPanelTab={rightPanelTab}
         activeJobsCount={activeJobsCount}
         onToggleRightTab={toggleRightTab}
+        onToggleLike={(trackId) => void handleToggleLike(trackId)}
+        onSelectArtist={openArtistByName}
       />
 
       {/* Full-Screen Expand Now Playing + Split Chords & Lyrics Overlay */}
@@ -1384,6 +1723,17 @@ export default function StudioFlowApp() {
         open={importModalOpen}
         onClose={() => setImportModalOpen(false)}
         onSubmitUrl={handleImportUrl}
+      />
+
+      <PlaylistModal
+        open={playlistModalOpen}
+        editingPlaylist={editingPlaylist}
+        onClose={() => {
+          setPlaylistModalOpen(false);
+          setEditingPlaylist(null);
+          setPendingTrackForNewPlaylist(null);
+        }}
+        onSubmit={handleSubmitPlaylistModal}
       />
     </div>
   );
