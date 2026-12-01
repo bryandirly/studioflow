@@ -17,6 +17,7 @@
   },
   "devDependencies": {
     "electron": "^35.2.0",
-    "electron-builder": "^26.0.12"
+    "electron-builder": "^26.0.12",
+    "resedit": "^1.7.2"
   }
 }

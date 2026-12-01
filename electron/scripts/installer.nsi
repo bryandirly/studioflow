@@ -136,6 +136,11 @@ Section "install" INSTALL_SECTION_ID
 
   SetOutPath $INSTDIR
 
+  ; Install crisp StudioFlow icon directly inside $INSTDIR for explicit shortcut & shell binding
+  !ifdef MUI_ICON
+    File /oname=$INSTDIR\icon.ico "${MUI_ICON}"
+  !endif
+
   !ifdef UNINSTALLER_ICON
     File /oname=uninstallerIcon.ico "${UNINSTALLER_ICON}"
   !endif
@@ -158,8 +163,32 @@ Section "install" INSTALL_SECTION_ID
   WriteUninstaller "$INSTDIR\${UNINSTALL_FILENAME}"
 
   !insertmacro registryAddInstallInfo
+  ; Bind Add/Remove Programs DisplayIcon explicitly to StudioFlow.exe (embedded icon)
+  WriteRegStr SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" "DisplayIcon" "$INSTDIR\StudioFlow.exe,0"
+
   !insertmacro addStartMenuLink $keepShortcuts
   !insertmacro addDesktopLink $keepShortcuts
+
+  ; Explicitly bind Start Menu and Desktop shortcuts to $INSTDIR\icon.ico so Windows Search,
+  ; Start Menu, Desktop, and pinned Taskbar icons always render the crisp StudioFlow logo.
+  !ifndef DO_NOT_CREATE_START_MENU_SHORTCUT
+    ${if} ${FileExists} "$newStartMenuLink"
+      Delete "$newStartMenuLink"
+    ${endIf}
+    CreateShortCut "$newStartMenuLink" "$appExe" "" "$INSTDIR\icon.ico" 0 "" "" "${APP_DESCRIPTION}"
+    WinShell::SetLnkAUMI "$newStartMenuLink" "${APP_ID}"
+  !endif
+
+  !ifndef DO_NOT_CREATE_DESKTOP_SHORTCUT
+    ${if} ${FileExists} "$newDesktopLink"
+      Delete "$newDesktopLink"
+    ${endIf}
+    CreateShortCut "$newDesktopLink" "$appExe" "" "$INSTDIR\icon.ico" 0 "" "" "${APP_DESCRIPTION}"
+    WinShell::SetLnkAUMI "$newDesktopLink" "${APP_ID}"
+  !endif
+
+  ; Notify Windows Shell to refresh shortcut & executable icons immediately
+  System::Call 'shell32::SHChangeNotify(i, i, i, i) v (0x08000000, 0, 0, 0)'
 
   ${if} ${FileExists} "$newStartMenuLink"
     StrCpy $launchLink "$newStartMenuLink"

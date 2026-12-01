@@ -9,6 +9,9 @@ const { StudioFlowUpdater } = require("./updater");
 
 // Pin canonical userData folder to %APPDATA%\StudioFlow (never %APPDATA%\studioflow-desktop)
 app.setName("StudioFlow");
+if (process.platform === "win32") {
+  app.setAppUserModelId("com.studioflow.desktop");
+}
 const CANONICAL_USER_DATA = path.join(app.getPath("appData"), "StudioFlow");
 app.setPath("userData", CANONICAL_USER_DATA);
 
@@ -111,19 +114,29 @@ function resolveDataDir() {
 
 function getResourcePaths() {
   if (app.isPackaged) {
+    const unpackedIco = path.join(process.resourcesPath, "icon.ico");
+    const bundledIco = path.join(__dirname, "assets", "icon.ico");
+    const bundledPng = path.join(__dirname, "assets", "icon.png");
+    const iconPath = fs.existsSync(unpackedIco)
+      ? unpackedIco
+      : fs.existsSync(bundledIco)
+        ? bundledIco
+        : bundledPng;
     return {
       repoRoot: null,
       frontendDir: path.join(process.resourcesPath, "frontend"),
       backendDir: path.join(process.resourcesPath, "backend"),
-      iconPath: path.join(__dirname, "assets", "icon.png"),
+      iconPath,
     };
   }
   const repoRoot = path.resolve(__dirname, "..");
+  const devIco = path.join(__dirname, "assets", "icon.ico");
+  const devPng = path.join(__dirname, "assets", "icon.png");
   return {
     repoRoot,
     frontendDir: path.join(repoRoot, "frontend", "out"),
     backendDir: path.join(repoRoot, "backend"),
-    iconPath: path.join(__dirname, "assets", "icon.png"),
+    iconPath: process.platform === "win32" && fs.existsSync(devIco) ? devIco : devPng,
   };
 }
 
