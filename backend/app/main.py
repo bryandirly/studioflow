@@ -1,4 +1,5 @@
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 import logging
 import traceback
 from typing import AsyncIterator
@@ -7,8 +8,27 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.config import configure_model_cache_env
 from app.database import init_db
-from app.routers import health, jobs, playlists, tracks
+from app.routers import (
+    analysis,
+    artists,
+    downloads,
+    health,
+    jobs,
+    lyrics,
+    playlists,
+    sheets,
+    stems,
+    storage,
+    tracks,
+)
+from app.services.cache_manager import (
+    cleanup_orphaned_mixer_staging_dirs,
+    clear_all_temp_cache,
+    sweep_idle_transposed,
+)
+from app.services.job_queue import recover_interrupted_jobs, shutdown_executor
 
 logging.basicConfig(
     level=logging.INFO,
@@ -17,17 +37,41 @@ logging.basicConfig(
 logger = logging.getLogger("studioflow.api")
 
 
+async def _periodic_cache_sweeper() -> None:
+    """Sweep idle transposed `.wav` files (>15 min idle) every 5 minutes."""
+    while True:
+        await asyncio.sleep(5 * 60)
+        try:
+            await asyncio.to_thread(sweep_idle_transposed)
+        except Exception as exc:
+            logger.debug("Periodic cache sweep skipped: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    configure_model_cache_env()
     init_db()
-    logger.info("StudioFlow Phase 1 backend initialized.")
-    yield
+    recover_interrupted_jobs()
+    # Startup sweep: remove any orphaned temporary .wav files & interrupted mixer staging dirs
+    clear_all_temp_cache(include_active=True)
+    cleanup_orphaned_mixer_staging_dirs()
+    sweeper_task = asyncio.create_task(_periodic_cache_sweeper())
+    logger.info("StudioFlow backend initialized (ML models load lazily on demand).")
+    try:
+        yield
+    finally:
+        sweeper_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await sweeper_task
+        shutdown_executor()
+        # Shutdown sweep: leave zero orphaned temporary .wav files behind
+        clear_all_temp_cache(include_active=True)
 
 
 app = FastAPI(
     title="StudioFlow API",
-    description="Offline-first local music player and library API (Phase 1 MVP).",
-    version="0.1.0",
+    description="Offline-first local music player, URL downloader, BPM/BTC chord analysis, and AI lyrics API (Phase 3).",
+    version="0.3.0",
     lifespan=lifespan,
 )
 
@@ -42,7 +86,13 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["Accept-Ranges", "Content-Range", "Content-Length", "Content-Type"],
+    expose_headers=[
+        "Accept-Ranges",
+        "Content-Range",
+        "Content-Length",
+        "Content-Type",
+        "Content-Disposition",
+    ],
 )
 
 
@@ -57,5 +107,12 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 
 app.include_router(health.router, prefix="/api")
 app.include_router(tracks.router, prefix="/api")
+app.include_router(analysis.router, prefix="/api")
+app.include_router(artists.router, prefix="/api")
+app.include_router(lyrics.router, prefix="/api")
 app.include_router(playlists.router, prefix="/api")
+app.include_router(downloads.router, prefix="/api")
 app.include_router(jobs.router, prefix="/api")
+app.include_router(stems.router, prefix="/api")
+app.include_router(sheets.router, prefix="/api")
+app.include_router(storage.router, prefix="/api")

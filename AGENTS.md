@@ -36,8 +36,9 @@ Maintain a clean separation of concerns:
 ## 7. Stability & Beginner-Friendly Collaboration
 - **No Silent Failures:** Log full tracebacks to the backend console while returning readable JSON error messages to the frontend UI.
 - **Dependency Hygiene:** Pin installed Python packages into `/backend/requirements.txt` after adding them. Do not install unapproved or redundant packages.
+- **Frontend Verification Rule (No Automatic Production Builds):** Never run `npm run build` automatically after frontend edits. Verify frontend changes using `npx tsc --noEmit` only, and only run `npm run build` when the user explicitly asks for a production build.
 - **Verification Before Reporting Done:** Before concluding any task:
-  1. Verify TypeScript/Next.js builds or runs with zero errors.
+  1. Verify frontend TypeScript with `npx tsc --noEmit` (zero errors) and/or confirm `next dev` runs cleanly — never run `npm run build` unless explicitly requested by the user.
   2. Verify the FastAPI server starts cleanly with zero import errors.
   3. Test the newly added endpoints/UI flow (using the browser agent when applicable).
   4. Provide exact, copy-pasteable terminal commands to run both `/backend` and `/frontend` locally (assuming Windows PowerShell / standard shell compatibility).

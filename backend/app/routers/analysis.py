@@ -1,0 +1,173 @@
+from typing import Optional
+
+from fastapi import APIRouter, Body, HTTPException, Query
+
+from app.database import db_session
+from app.schemas import (
+    AnalysisJobCreateResponse,
+    TrackAnalysisResponse,
+    TranscribeLyricsRequest,
+)
+from app.services.analysis import get_track_analysis_db, run_chord_analysis_job
+from app.services.job_queue import create_job, submit_job
+from app.services.whisper_lyrics import run_whisper_transcription_job
+
+router = APIRouter(prefix="/tracks", tags=["Analysis & AI"])
+
+
+def _get_track_or_404(track_id: str) -> str:
+    with db_session() as conn:
+        row = conn.execute("SELECT title FROM tracks WHERE id = ?", (track_id,)).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Track not found.")
+    return str(row["title"])
+
+
+@router.get("/{track_id}/analysis", response_model=TrackAnalysisResponse)
+def get_track_analysis(track_id: str) -> TrackAnalysisResponse:
+    _get_track_or_404(track_id)
+    return get_track_analysis_db(track_id)
+
+
+@router.post("/{track_id}/analyze-chords", response_model=AnalysisJobCreateResponse, status_code=202)
+def start_chord_analysis(
+    track_id: str,
+    mode: str = Query(
+        default="normal",
+        pattern="^(normal|detailed)$",
+        description="Chord detection mode: 'normal' (fast BTC 170-class) or 'detailed' (hybrid stem + bass & extended chord pipeline)",
+    ),
+    force: bool = Query(default=False, description="Force re-analysis even if cached analysis exists"),
+) -> AnalysisJobCreateResponse:
+    title = _get_track_or_404(track_id)
+
+    # Check if an analysis job is already active for this track
+    with db_session() as conn:
+        active = conn.execute(
+            """
+            SELECT id, status, message
+            FROM jobs
+            WHERE track_id = ? AND job_type = 'analyze_chords'
+              AND status IN ('queued', 'running', 'processing')
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (track_id,),
+        ).fetchone()
+    if active is not None:
+        return AnalysisJobCreateResponse(
+            job_id=str(active["id"]),
+            track_id=track_id,
+            job_type="analyze_chords",
+            status=str(active["status"]),
+            message=str(active["message"] or f'Chord analysis already running for "{title}".'),
+        )
+
+    existing = get_track_analysis_db(track_id)
+    same_mode = (existing.chord_mode or "normal") == mode
+    if not force and same_mode and existing.analysis_status == "completed" and len(existing.chords) > 0:
+        return AnalysisJobCreateResponse(
+            job_id="",
+            track_id=track_id,
+            job_type="analyze_chords",
+            status="completed",
+            message=f'Using cached {mode} BPM & chord analysis for "{title}". Pass force=true to re-analyze.',
+        )
+
+    mode_label = "Detailed hybrid" if mode == "detailed" else "Normal BTC"
+    job_id = create_job(
+        job_type="analyze_chords",
+        message=f'Queued {mode_label} chord & modulation analysis for "{title}"...',
+        track_id=track_id,
+    )
+    submit_job(job_id, run_chord_analysis_job, track_id, mode)
+
+    return AnalysisJobCreateResponse(
+        job_id=job_id,
+        track_id=track_id,
+        job_type="analyze_chords",
+        status="queued",
+        message=f'Started {mode_label} BPM, key modulation & chord analysis for "{title}".',
+    )
+
+
+def _queue_lyrics_transcription(
+    track_id: str,
+    payload: Optional[TranscribeLyricsRequest],
+) -> AnalysisJobCreateResponse:
+    title = _get_track_or_404(track_id)
+
+    with db_session() as conn:
+        active = conn.execute(
+            """
+            SELECT id, status, message
+            FROM jobs
+            WHERE track_id = ? AND job_type = 'detect_lyrics'
+              AND status IN ('queued', 'running', 'processing')
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (track_id,),
+        ).fetchone()
+    if active is not None:
+        return AnalysisJobCreateResponse(
+            job_id=str(active["id"]),
+            track_id=track_id,
+            job_type="detect_lyrics",
+            status=str(active["status"]),
+            message=str(active["message"] or f'AI lyrics transcription already running for "{title}".'),
+        )
+
+    model_size = payload.model_size if payload else None
+    language = payload.language if payload else None
+    reference_lyrics = (
+        payload.reference_lyrics.strip()
+        if payload and payload.reference_lyrics and payload.reference_lyrics.strip()
+        else None
+    )
+
+    job_id = create_job(
+        job_type="detect_lyrics",
+        message=(
+            f'Queued reference-guided AI lyrics sync for "{title}"...'
+            if reference_lyrics
+            else f'Queued multilingual AI lyrics transcription for "{title}"...'
+        ),
+        track_id=track_id,
+    )
+    submit_job(
+        job_id,
+        run_whisper_transcription_job,
+        track_id,
+        model_size,
+        language,
+        reference_lyrics,
+    )
+
+    return AnalysisJobCreateResponse(
+        job_id=job_id,
+        track_id=track_id,
+        job_type="detect_lyrics",
+        status="queued",
+        message=(
+            f'Started AI lyrics detection & alignment for "{title}".'
+            if reference_lyrics
+            else f'Started AI lyrics transcription for "{title}".'
+        ),
+    )
+
+
+@router.post("/{track_id}/transcribe-lyrics", response_model=AnalysisJobCreateResponse, status_code=202)
+def transcribe_track_lyrics(
+    track_id: str,
+    payload: Optional[TranscribeLyricsRequest] = Body(default=None),
+) -> AnalysisJobCreateResponse:
+    return _queue_lyrics_transcription(track_id, payload)
+
+
+@router.post("/{track_id}/detect-lyrics", response_model=AnalysisJobCreateResponse, status_code=202)
+def detect_track_lyrics_alias(
+    track_id: str,
+    payload: Optional[TranscribeLyricsRequest] = Body(default=None),
+) -> AnalysisJobCreateResponse:
+    return _queue_lyrics_transcription(track_id, payload)

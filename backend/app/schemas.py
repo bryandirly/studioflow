@@ -53,6 +53,18 @@ class PlaylistReorderRequest(BaseModel):
     track_ids: list[str]
 
 
+class DownloadCreateRequest(BaseModel):
+    url: str = Field(..., min_length=5, max_length=2048)
+
+
+class DownloadCreateResponse(BaseModel):
+    job_id: str
+    source: str
+    kind: str
+    status: str
+    message: str
+
+
 class JobResponse(BaseModel):
     id: str
     track_id: Optional[str] = None
@@ -85,3 +97,202 @@ class HealthResponse(BaseModel):
     storage_path: str
     hardware: HardwareStatus
     binaries: dict[str, BinaryStatus]
+
+
+class LyricLineResponse(BaseModel):
+    start_time: Optional[float] = None
+    end_time: Optional[float] = None
+    text: str
+
+
+class LyricsSearchCandidate(BaseModel):
+    id: int
+    track_name: str
+    artist_name: str
+    album_name: str = ""
+    duration: Optional[float] = None
+    has_synced: bool
+    synced_lyrics: Optional[str] = None
+    plain_lyrics: Optional[str] = None
+    preview: list[str] = Field(default_factory=list)
+
+
+class LyricsSearchResponse(BaseModel):
+    results: list[LyricsSearchCandidate] = Field(default_factory=list)
+    offline: bool = False
+    message: Optional[str] = None
+
+
+class TrackLyricsResponse(BaseModel):
+    track_id: str
+    synced_lyrics: Optional[str] = None
+    plain_lyrics: Optional[str] = None
+    has_synced: bool = False
+    lines: list[LyricLineResponse] = Field(default_factory=list)
+    lyrics_source: str = "online"
+    lyrics_offset_ms: int = 0
+    detected_language: Optional[str] = None
+    updated_at: str
+
+
+class TrackLyricsSaveRequest(BaseModel):
+    synced_lyrics: Optional[str] = None
+    plain_lyrics: Optional[str] = None
+    lyrics_source: str = Field(default="online", pattern="^(online|ai|ai_guided|manual)$")
+    lyrics_offset_ms: int = Field(default=0, ge=-30000, le=30000)
+
+
+class TrackLyricsOffsetRequest(BaseModel):
+    lyrics_offset_ms: int = Field(..., ge=-30000, le=30000)
+
+
+class ArtistSummary(BaseModel):
+    key: str
+    name: str
+    track_count: int
+    total_duration_sec: float
+    cover_url: Optional[str] = None
+
+
+class ChordSegmentResponse(BaseModel):
+    bar: int
+    beat: int
+    start_time: float
+    end_time: float
+    chord: str
+
+
+class KeySegmentResponse(BaseModel):
+    start_time: float
+    end_time: float
+    start_bar: int
+    end_bar: int
+    key: str
+    confidence: float
+
+
+class TrackAnalysisResponse(BaseModel):
+    track_id: str
+    bpm: Optional[float] = None
+    time_signature: Optional[str] = None
+    estimated_key: Optional[str] = None
+    key_segments: list[KeySegmentResponse] = Field(default_factory=list)
+    beats: list[float] = Field(default_factory=list)
+    downbeats: list[float] = Field(default_factory=list)
+    chords: list[ChordSegmentResponse] = Field(default_factory=list)
+    chord_mode: str = "normal"
+    chord_engine: Optional[str] = None
+    beat_engine: Optional[str] = None
+    analysis_status: str = "idle"
+    analysis_error: Optional[str] = None
+    analyzed_at: Optional[str] = None
+
+
+class TransposeRequest(BaseModel):
+    semitones: int = Field(..., ge=-12, le=12)
+
+
+class TransposeResponse(BaseModel):
+    track_id: str
+    semitones: int
+    stream_url: str
+    cached: bool
+    engine: str
+
+
+class CacheStatsResponse(BaseModel):
+    total_bytes: int
+    total_mb: float
+    transposed_bytes: int
+    transposed_files: int
+    stems_bytes: int
+    stems_files: int
+    mixer_stems_bytes: int = 0
+    mixer_stems_mb: float = 0.0
+    mixer_stems_tracks: int = 0
+    mixer_stems_files: int = 0
+
+
+class CacheClearResponse(BaseModel):
+    cleared_files: int
+    freed_bytes: int
+    freed_mb: float
+
+
+class MixerStemsClearResponse(BaseModel):
+    cleared_files: int
+    cleared_tracks: int
+    freed_bytes: int
+    freed_mb: float
+
+
+class AnalysisJobCreateResponse(BaseModel):
+    job_id: str
+    track_id: str
+    job_type: str
+    status: str
+    message: str
+
+
+class TranscribeLyricsRequest(BaseModel):
+    model_size: Optional[str] = Field(default=None, pattern="^(tiny|base|small|medium|large-v3)$")
+    language: Optional[str] = Field(default=None, max_length=16)
+    reference_lyrics: Optional[str] = Field(default=None, max_length=40000)
+
+
+class StemInfoResponse(BaseModel):
+    name: str
+    label: str
+    bytes: int
+    mb: float
+    format: str = "flac"
+    stream_url: str
+
+
+class TrackStemsResponse(BaseModel):
+    track_id: str
+    model_name: str = "htdemucs_6s"
+    separation_quality: str = "clean"
+    pipeline_label: Optional[str] = None
+    status: str = "idle"
+    error: Optional[str] = None
+    stems: list[StemInfoResponse] = Field(default_factory=list)
+    total_bytes: int = 0
+    total_mb: float = 0.0
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
+class SeparateStemsRequest(BaseModel):
+    quality: str = Field(default="clean", pattern="^(clean|fast)$")
+    force: bool = False
+
+
+class StemDownloadRequest(BaseModel):
+    stems: list[str] = Field(..., min_length=1, max_length=6)
+    mode: str = Field(default="separate", pattern="^(separate|merged)$")
+    format: str = Field(default="mp3", pattern="^(mp3|wav)$")
+
+
+class TrackSheetItemResponse(BaseModel):
+    id: str
+    track_id: str
+    instrument: str
+    instrument_label: str
+    engine: str
+    clef_layout: str
+    musicxml_url: str
+    midi_url: str
+    musicxml_bytes: int = 0
+    midi_bytes: int = 0
+    created_at: str
+
+
+class TrackSheetsListResponse(BaseModel):
+    track_id: str
+    sheets: list[TrackSheetItemResponse] = Field(default_factory=list)
+
+
+class GenerateSheetRequest(BaseModel):
+    instrument: str = Field(..., pattern="^(piano|vocals|guitar|bass|other|full_mix)$")
+    force: bool = False

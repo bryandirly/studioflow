@@ -27,6 +27,33 @@ export interface Playlist {
   created_at: string;
 }
 
+export type JobStatus =
+  | "queued"
+  | "downloading"
+  | "processing"
+  | "running"
+  | "completed"
+  | "failed";
+
+export interface Job {
+  id: string;
+  track_id: string | null;
+  job_type: string;
+  status: JobStatus;
+  progress: number;
+  message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DownloadCreateResponse {
+  job_id: string;
+  source: "youtube" | "spotify" | string;
+  kind: string;
+  status: JobStatus;
+  message: string;
+}
+
 export interface BinaryStatus {
   available: boolean;
   path: string | null;
@@ -62,4 +89,180 @@ export interface ToastMessage {
   id: string;
   type: "info" | "success" | "error";
   text: string;
+}
+
+export interface ArtistSummary {
+  key: string;
+  name: string;
+  track_count: number;
+  total_duration_sec: number;
+  cover_url: string | null;
+}
+
+export interface LyricLine {
+  start_time: number | null;
+  end_time: number | null;
+  text: string;
+}
+
+export interface TrackLyrics {
+  track_id: string;
+  synced_lyrics: string | null;
+  plain_lyrics: string | null;
+  has_synced: boolean;
+  lines: LyricLine[];
+  lyrics_source: "online" | "ai" | "ai_guided" | "manual" | string;
+  lyrics_offset_ms: number;
+  detected_language: string | null;
+  updated_at: string;
+}
+
+export type ChordMode = "normal" | "detailed";
+
+export interface ChordSegment {
+  bar: number;
+  beat: number;
+  start_time: number;
+  end_time: number;
+  chord: string;
+}
+
+export interface KeySegment {
+  start_time: number;
+  end_time: number;
+  start_bar: number;
+  end_bar: number;
+  key: string;
+  confidence: number;
+}
+
+export interface TrackAnalysis {
+  track_id: string;
+  bpm: number | null;
+  time_signature: string | null;
+  estimated_key: string | null;
+  key_segments: KeySegment[];
+  beats: number[];
+  downbeats: number[];
+  chords: ChordSegment[];
+  chord_mode: ChordMode | string;
+  chord_engine: string | null;
+  beat_engine: string | null;
+  analysis_status: "idle" | "queued" | "running" | "completed" | "failed" | string;
+  analysis_error: string | null;
+  analyzed_at: string | null;
+}
+
+export interface TransposeResponse {
+  track_id: string;
+  semitones: number;
+  stream_url: string;
+  cached: boolean;
+  engine: string;
+}
+
+export interface CacheStats {
+  total_bytes: number;
+  total_mb: number;
+  transposed_bytes: number;
+  transposed_files: number;
+  stems_bytes: number;
+  stems_files: number;
+  mixer_stems_bytes: number;
+  mixer_stems_mb: number;
+  mixer_stems_tracks: number;
+  mixer_stems_files: number;
+}
+
+export interface CacheClearResponse {
+  cleared_files: number;
+  freed_bytes: number;
+  freed_mb: number;
+}
+
+export interface MixerStemsClearResponse {
+  cleared_files: number;
+  cleared_tracks: number;
+  freed_bytes: number;
+  freed_mb: number;
+}
+
+export type StemName = "vocals" | "drums" | "bass" | "piano" | "guitar" | "other";
+
+export type StemSeparationQuality = "clean" | "fast";
+
+export interface StemInfo {
+  name: StemName | string;
+  label: string;
+  bytes: number;
+  mb: number;
+  format: string;
+  stream_url: string;
+}
+
+export interface TrackStems {
+  track_id: string;
+  model_name: string;
+  separation_quality: StemSeparationQuality | string;
+  pipeline_label: string | null;
+  status: "idle" | "queued" | "running" | "completed" | "failed" | string;
+  error: string | null;
+  stems: StemInfo[];
+  total_bytes: number;
+  total_mb: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export type SheetInstrument =
+  | "piano"
+  | "vocals"
+  | "guitar"
+  | "bass"
+  | "other"
+  | "full_mix";
+
+export interface TrackSheetItem {
+  id: string;
+  track_id: string;
+  instrument: SheetInstrument;
+  instrument_label: string;
+  engine: string;
+  clef_layout: "grand_staff" | "treble" | "bass" | string;
+  musicxml_url: string;
+  midi_url: string;
+  musicxml_bytes: number;
+  midi_bytes: number;
+  created_at: string;
+}
+
+export interface TrackSheetsList {
+  track_id: string;
+  sheets: TrackSheetItem[];
+}
+
+export interface AnalysisJobResponse {
+  job_id: string;
+  track_id: string;
+  job_type: string;
+  status: string;
+  message: string;
+}
+
+export interface LyricsSearchCandidate {
+  id: number;
+  track_name: string;
+  artist_name: string;
+  album_name: string;
+  duration: number | null;
+  has_synced: boolean;
+  synced_lyrics: string | null;
+  plain_lyrics: string | null;
+  preview: string[];
+}
+
+export interface LyricsSearchResponse {
+  results: LyricsSearchCandidate[];
+  offline: boolean;
+  message: string | null;
 }

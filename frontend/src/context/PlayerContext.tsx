@@ -5,23 +5,86 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
-import type { ABLoopState, RepeatMode, Track } from "@/types/studioflow";
+import type {
+  ABLoopState,
+  LyricsSearchCandidate,
+  RepeatMode,
+  StemName,
+  Track,
+  TrackAnalysis,
+  TrackLyrics,
+  TrackSheetItem,
+  TrackStems,
+} from "@/types/studioflow";
+import { api, getCoverUrl } from "@/lib/api";
+import type { EnharmonicPreference } from "@/lib/chordTranspose";
+import {
+  ArtworkPalette,
+  DEFAULT_ARTWORK_PALETTE,
+  extractArtworkPalette,
+} from "@/lib/color";
+import {
+  createDefaultStemMixerState,
+  StemMixerChannelState,
+} from "@/lib/stemAudioEngine";
+import { useTheme } from "@/context/ThemeContext";
 import { useToast } from "@/context/ToastContext";
 
 export interface AudioController {
   play: () => void;
   pause: () => void;
   seekTo: (seconds: number) => void;
+  restart: () => void;
   getCurrentTime: () => number;
 }
 
+export interface UpcomingContextItem {
+  track: Track;
+  absoluteIndex: number;
+  wrapped?: boolean;
+}
+
+export interface UpcomingPreviewItem {
+  track: Track;
+  source: "user" | "context";
+  index: number;
+  wrapped?: boolean;
+}
+
+function shuffleTracks<T>(items: T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+const CHORD_OFFSET_STORAGE_KEY = "studioflow-chord-offset-ms";
+
+export type StemPresetName =
+  | "all"
+  | "no_vocals"
+  | "no_piano"
+  | "no_guitar"
+  | "no_drums"
+  | "instrumental"
+  | "reset";
+
 interface PlayerContextValue {
-  queue: Track[];
-  queueIndex: number;
   currentTrack: Track | null;
+  userQueue: Track[];
+  contextQueue: Track[];
+  contextIndex: number;
+  contextSourceLabel: string;
+  upcomingContextTracks: UpcomingContextItem[];
+  upcomingPreviewTracks: UpcomingPreviewItem[];
+  totalUpcomingCount: number;
+  nextTrack: Track | null;
   isPlaying: boolean;
   currentTime: number;
   duration: number;
@@ -30,17 +93,86 @@ interface PlayerContextValue {
   shuffle: boolean;
   repeat: RepeatMode;
   abLoop: ABLoopState;
-  isQueueOpen: boolean;
-  setIsQueueOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  peaks: number[] | null;
+  artworkPalette: ArtworkPalette;
+  isWaveformOpen: boolean;
+  isFullscreenOpen: boolean;
+  isLyricsOpen: boolean;
+  isChordsOpen: boolean;
+  isStemsOpen: boolean;
+  isSheetOpen: boolean;
+  currentLyrics: TrackLyrics | null;
+  lyricsLoading: boolean;
+  currentAnalysis: TrackAnalysis | null;
+  analysisLoading: boolean;
+  currentStems: TrackStems | null;
+  stemsLoading: boolean;
+  currentSheets: TrackSheetItem[];
+  sheetsLoading: boolean;
+  stemMixerEnabled: boolean;
+  stemMixerState: StemMixerChannelState;
+  activeStemMixerPlayback: boolean;
+  transposeSemitones: number;
+  isTransposing: boolean;
+  playbackSpeed: number;
+  enharmonicPref: EnharmonicPreference;
+  chordOffsetMs: number;
+  getPreciseAudioTime: () => number;
+  setChordOffsetMs: (ms: number) => void;
+  stepChordOffset: (deltaMs: number) => void;
+  resetChordOffset: () => void;
+  setIsWaveformOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  toggleWaveform: () => void;
+  setIsFullscreenOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  setIsLyricsOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  toggleLyrics: () => void;
+  setIsChordsOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  toggleChords: () => void;
+  setIsStemsOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  toggleStems: () => void;
+  setIsSheetOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  toggleSheet: () => void;
+  setStemMixerEnabled: React.Dispatch<React.SetStateAction<boolean>>;
+  prepareStemReseparation: () => void;
+  setStemVolume: (stem: StemName, vol: number, commitPrev?: boolean) => void;
+  toggleStemMute: (stem: StemName) => void;
+  toggleStemSolo: (stem: StemName) => void;
+  applyStemPreset: (preset: StemPresetName) => void;
+  setTransposeSemitones: (semitones: number) => void;
+  setIsTransposingState: (transposing: boolean) => void;
+  stepTranspose: (delta: number) => void;
+  resetTranspose: () => void;
+  setPlaybackSpeed: (speed: number) => void;
+  stepPlaybackSpeed: (delta: number) => void;
+  resetPlaybackSpeed: () => void;
+  setEnharmonicPref: (pref: EnharmonicPreference) => void;
+  toggleEnharmonicPref: () => void;
+  saveOnlineLyrics: (candidate: LyricsSearchCandidate) => Promise<void>;
+  updateLyricsOffset: (nextOffsetMs: number) => Promise<void>;
+  clearCurrentLyrics: () => Promise<void>;
+  refreshCurrentLyrics: () => Promise<void>;
+  refreshCurrentAnalysis: () => Promise<void>;
+  refreshCurrentStems: () => Promise<void>;
+  refreshCurrentSheets: () => Promise<void>;
+  setPeaks: (peaks: number[] | null) => void;
   registerController: (controller: AudioController | null) => void;
   setIsPlayingState: (playing: boolean) => void;
   setCurrentTimeState: (time: number) => void;
   setDurationState: (dur: number) => void;
-  playTrack: (track: Track, contextQueue?: Track[]) => void;
-  playFromQueue: (index: number) => void;
+  playTrack: (
+    track: Track,
+    newContextQueue?: Track[],
+    sourceLabel?: string
+  ) => void;
+  playNextInQueue: (track: Track) => void;
   addToQueue: (track: Track) => void;
-  removeFromQueue: (index: number) => void;
-  clearQueue: () => void;
+  playFromUserQueue: (index: number) => void;
+  removeFromUserQueue: (index: number) => void;
+  reorderUserQueue: (fromIndex: number, toIndex: number) => void;
+  clearUserQueue: () => void;
+  playFromContextQueue: (absoluteIndex: number) => void;
+  removeFromContextQueue: (absoluteIndex: number) => void;
+  clearAllQueues: () => void;
   togglePlay: () => void;
   playNext: (autoAdvance?: boolean) => void;
   playPrevious: () => void;
@@ -63,8 +195,16 @@ const PlayerContext = createContext<PlayerContextValue | null>(null);
 
 export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const { showToast } = useToast();
-  const [queue, setQueue] = useState<Track[]>([]);
-  const [queueIndex, setQueueIndex] = useState<number>(-1);
+  const { resolvedTheme } = useTheme();
+
+  const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
+  const [userQueue, setUserQueue] = useState<Track[]>([]);
+  const [contextQueue, setContextQueue] = useState<Track[]>([]);
+  const [contextIndex, setContextIndex] = useState<number>(-1);
+  const [contextSourceLabel, setContextSourceLabel] = useState<string>("All Tracks");
+  const naturalContextQueueRef = useRef<Track[]>([]);
+  const historyRef = useRef<Track[]>([]);
+
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [duration, setDuration] = useState<number>(0);
@@ -77,10 +217,70 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     end: null,
     active: false,
   });
-  const [isQueueOpen, setIsQueueOpen] = useState<boolean>(false);
+  const [peaks, setPeaks] = useState<number[] | null>(null);
+  const [artworkPalette, setArtworkPalette] = useState<ArtworkPalette>(
+    DEFAULT_ARTWORK_PALETTE
+  );
+  const [isWaveformOpen, setIsWaveformOpen] = useState<boolean>(false);
+  const [isFullscreenOpen, setIsFullscreenOpen] = useState<boolean>(false);
+  const [isLyricsOpen, setIsLyricsOpen] = useState<boolean>(false);
+  const [isChordsOpen, setIsChordsOpen] = useState<boolean>(false);
+  const [isStemsOpen, setIsStemsOpen] = useState<boolean>(false);
+  const [isSheetOpen, setIsSheetOpen] = useState<boolean>(false);
+  const [currentLyrics, setCurrentLyrics] = useState<TrackLyrics | null>(null);
+  const [lyricsLoading, setLyricsLoading] = useState<boolean>(false);
+  const [currentAnalysis, setCurrentAnalysis] = useState<TrackAnalysis | null>(null);
+  const [analysisLoading, setAnalysisLoading] = useState<boolean>(false);
+  const [currentStems, setCurrentStems] = useState<TrackStems | null>(null);
+  const [stemsLoading, setStemsLoading] = useState<boolean>(false);
+  const [currentSheets, setCurrentSheets] = useState<TrackSheetItem[]>([]);
+  const [sheetsLoading, setSheetsLoading] = useState<boolean>(false);
+  const [stemMixerEnabled, setStemMixerEnabled] = useState<boolean>(false);
+  const [stemMixerState, setStemMixerState] = useState<StemMixerChannelState>(
+    () => createDefaultStemMixerState()
+  );
+  const prevStemVolumesRef = useRef<Record<StemName, number>>({
+    vocals: 1,
+    drums: 1,
+    bass: 1,
+    piano: 1,
+    guitar: 1,
+    other: 1,
+  });
+  const currentStemsRef = useRef<TrackStems | null>(currentStems);
+  const stemMixerEnabledRef = useRef<boolean>(stemMixerEnabled);
+  const reEnableMixerAfterResepRef = useRef<{
+    trackId: string;
+    prevUpdatedAt: string | null;
+  } | null>(null);
+  currentStemsRef.current = currentStems;
+  stemMixerEnabledRef.current = stemMixerEnabled;
+  const [transposeSemitones, setTransposeSemitonesState] = useState<number>(0);
+  const [isTransposing, setIsTransposing] = useState<boolean>(false);
+  const [playbackSpeed, setPlaybackSpeedState] = useState<number>(1.0);
+  const [enharmonicPref, setEnharmonicPrefState] =
+    useState<EnharmonicPreference>("sharps");
+  const [chordOffsetMs, setChordOffsetMsState] = useState<number>(0);
 
+  // Live refs so audio event listeners never read stale React closures
   const controllerRef = useRef<AudioController | null>(null);
-  const currentTrack = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
+  const currentTrackRef = useRef<Track | null>(currentTrack);
+  const currentTimeRef = useRef<number>(currentTime);
+  const userQueueRef = useRef<Track[]>(userQueue);
+  const contextQueueRef = useRef<Track[]>(contextQueue);
+  const contextIndexRef = useRef<number>(contextIndex);
+  const repeatRef = useRef<RepeatMode>(repeat);
+  const shuffleRef = useRef<boolean>(shuffle);
+  const abLoopRef = useRef<ABLoopState>(abLoop);
+
+  currentTrackRef.current = currentTrack;
+  currentTimeRef.current = currentTime;
+  userQueueRef.current = userQueue;
+  contextQueueRef.current = contextQueue;
+  contextIndexRef.current = contextIndex;
+  repeatRef.current = repeat;
+  shuffleRef.current = shuffle;
+  abLoopRef.current = abLoop;
 
   useEffect(() => {
     const savedVol = window.localStorage.getItem("studioflow-volume");
@@ -90,19 +290,550 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         setVolumeState(parsed);
       }
     }
+    const savedEnh = window.localStorage.getItem("studioflow-enharmonic");
+    if (savedEnh === "sharps" || savedEnh === "flats") {
+      setEnharmonicPrefState(savedEnh);
+    }
+    const savedChordOffset = window.localStorage.getItem(CHORD_OFFSET_STORAGE_KEY);
+    if (savedChordOffset !== null) {
+      const parsedOffset = Number(savedChordOffset);
+      if (Number.isFinite(parsedOffset) && parsedOffset >= -1000 && parsedOffset <= 1000) {
+        setChordOffsetMsState(Math.round(parsedOffset / 50) * 50);
+      }
+    }
   }, []);
+
+  // Load persisted SQLite analysis (BPM, time sig, key, beat-synced chords) on track change
+  const refreshCurrentAnalysis = useCallback(async () => {
+    const active = currentTrackRef.current;
+    if (!active) {
+      setCurrentAnalysis(null);
+      setAnalysisLoading(false);
+      return;
+    }
+    const targetId = active.id;
+    setAnalysisLoading(true);
+    try {
+      const record = await api.getTrackAnalysis(targetId);
+      if (currentTrackRef.current?.id === targetId) {
+        setCurrentAnalysis(record);
+      }
+    } catch {
+      if (currentTrackRef.current?.id === targetId) {
+        setCurrentAnalysis(null);
+      }
+    } finally {
+      if (currentTrackRef.current?.id === targetId) {
+        setAnalysisLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshCurrentAnalysis();
+  }, [currentTrack?.id, refreshCurrentAnalysis]);
+
+  // Load persisted SQLite lyrics whenever the active track changes
+  const refreshCurrentLyrics = useCallback(async () => {
+    const active = currentTrackRef.current;
+    if (!active) {
+      setCurrentLyrics(null);
+      setLyricsLoading(false);
+      return;
+    }
+    const targetId = active.id;
+    setLyricsLoading(true);
+    try {
+      const record = await api.getTrackLyrics(targetId);
+      if (currentTrackRef.current?.id === targetId) {
+        setCurrentLyrics(record);
+      }
+    } catch {
+      if (currentTrackRef.current?.id === targetId) {
+        setCurrentLyrics(null);
+      }
+    } finally {
+      if (currentTrackRef.current?.id === targetId) {
+        setLyricsLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshCurrentLyrics();
+  }, [currentTrack?.id, refreshCurrentLyrics]);
+
+  // Load persisted 6-stem separation state & generated instrument sheets on track change
+  const refreshCurrentStems = useCallback(async () => {
+    const active = currentTrackRef.current;
+    if (!active) {
+      setCurrentStems(null);
+      setStemsLoading(false);
+      return;
+    }
+    const targetId = active.id;
+    setStemsLoading(true);
+    try {
+      const record = await api.getTrackStems(targetId);
+      if (currentTrackRef.current?.id === targetId) {
+        setCurrentStems(record);
+        const pending = reEnableMixerAfterResepRef.current;
+        if (
+          pending &&
+          pending.trackId === targetId &&
+          record.status === "completed" &&
+          record.stems.length > 0 &&
+          record.updated_at !== pending.prevUpdatedAt
+        ) {
+          reEnableMixerAfterResepRef.current = null;
+          setStemMixerEnabled(true);
+        }
+      }
+    } catch {
+      if (currentTrackRef.current?.id === targetId) {
+        setCurrentStems(null);
+      }
+    } finally {
+      if (currentTrackRef.current?.id === targetId) {
+        setStemsLoading(false);
+      }
+    }
+  }, []);
+
+  const refreshCurrentSheets = useCallback(async () => {
+    const active = currentTrackRef.current;
+    if (!active) {
+      setCurrentSheets([]);
+      setSheetsLoading(false);
+      return;
+    }
+    const targetId = active.id;
+    setSheetsLoading(true);
+    try {
+      const res = await api.listTrackSheets(targetId);
+      if (currentTrackRef.current?.id === targetId) {
+        setCurrentSheets(res.sheets ?? []);
+      }
+    } catch {
+      if (currentTrackRef.current?.id === targetId) {
+        setCurrentSheets([]);
+      }
+    } finally {
+      if (currentTrackRef.current?.id === targetId) {
+        setSheetsLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    setStemMixerEnabled(false);
+    reEnableMixerAfterResepRef.current = null;
+    setStemMixerState(createDefaultStemMixerState());
+    prevStemVolumesRef.current = {
+      vocals: 1,
+      drums: 1,
+      bass: 1,
+      piano: 1,
+      guitar: 1,
+      other: 1,
+    };
+    void refreshCurrentStems();
+    void refreshCurrentSheets();
+  }, [currentTrack?.id, refreshCurrentStems, refreshCurrentSheets]);
+
+  // Extract dynamic album-art adaptive palette & sync CSS custom properties for active theme
+  useEffect(() => {
+    let cancelled = false;
+    const coverUrl = currentTrack ? getCoverUrl(currentTrack) : null;
+
+    if (!coverUrl) {
+      setArtworkPalette(DEFAULT_ARTWORK_PALETTE);
+      return;
+    }
+
+    void extractArtworkPalette(coverUrl).then((palette) => {
+      if (!cancelled) {
+        setArtworkPalette(palette);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTrack?.id, currentTrack?.cover_url]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const stops =
+      resolvedTheme === "light" ? artworkPalette.light : artworkPalette.dark;
+    root.style.setProperty("--ambient-dominant", stops.dominant);
+    root.style.setProperty("--ambient-accent", stops.accent);
+    root.style.setProperty("--ambient-deep", stops.deep);
+  }, [artworkPalette, resolvedTheme]);
 
   const registerController = useCallback((controller: AudioController | null) => {
     controllerRef.current = controller;
   }, []);
 
-  const resetABLoop = useCallback(() => {
-    setAbLoop({ start: null, end: null, active: false });
+  const getPreciseAudioTime = useCallback(() => {
+    return controllerRef.current?.getCurrentTime() ?? currentTimeRef.current;
   }, []);
 
+  const setChordOffsetMs = useCallback((ms: number) => {
+    const clamped = Math.max(-1000, Math.min(1000, Math.round(ms / 50) * 50));
+    setChordOffsetMsState(clamped);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(CHORD_OFFSET_STORAGE_KEY, String(clamped));
+      } catch {
+        // Non-blocking storage write
+      }
+    }
+  }, []);
+
+  const stepChordOffset = useCallback((deltaMs: number) => {
+    setChordOffsetMsState((prev) => {
+      const next = Math.max(-1000, Math.min(1000, Math.round((prev + deltaMs) / 50) * 50));
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem(CHORD_OFFSET_STORAGE_KEY, String(next));
+        } catch {
+          // Non-blocking
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const resetChordOffset = useCallback(() => {
+    setChordOffsetMs(0);
+  }, [setChordOffsetMs]);
+
+  const resetABLoop = useCallback(() => {
+    const cleared: ABLoopState = { start: null, end: null, active: false };
+    abLoopRef.current = cleared;
+    setAbLoop(cleared);
+  }, []);
+
+  const toggleWaveform = useCallback(() => {
+    setIsWaveformOpen((prev) => !prev);
+  }, []);
+
+  const toggleLyrics = useCallback(() => {
+    setIsLyricsOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsStemsOpen(false);
+        setIsSheetOpen(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleChords = useCallback(() => {
+    setIsChordsOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsStemsOpen(false);
+        setIsSheetOpen(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleStems = useCallback(() => {
+    setIsStemsOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsChordsOpen(false);
+        setIsLyricsOpen(false);
+        setIsSheetOpen(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleSheet = useCallback(() => {
+    setIsSheetOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setIsChordsOpen(false);
+        setIsLyricsOpen(false);
+        setIsStemsOpen(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const prepareStemReseparation = useCallback(() => {
+    const active = currentTrackRef.current;
+    if (active && stemMixerEnabledRef.current) {
+      reEnableMixerAfterResepRef.current = {
+        trackId: active.id,
+        prevUpdatedAt: currentStemsRef.current?.updated_at ?? null,
+      };
+    } else {
+      reEnableMixerAfterResepRef.current = null;
+    }
+    // Immediately disengage multi-stem playback and free all 6 stem connections
+    setStemMixerEnabled(false);
+  }, []);
+
+  const setStemVolume = useCallback(
+    (stem: StemName, vol: number, commitPrev = true) => {
+      const clamped = Math.max(0, Math.min(1, vol));
+      setStemMixerEnabled(true);
+      if (commitPrev && clamped >= 0.05) {
+        prevStemVolumesRef.current[stem] = clamped;
+      }
+      setStemMixerState((prev) => ({
+        ...prev,
+        volumes: { ...prev.volumes, [stem]: clamped <= 0.001 ? 0 : clamped },
+        muted: { ...prev.muted, [stem]: clamped <= 0.001 },
+      }));
+    },
+    []
+  );
+
+  const toggleStemMute = useCallback((stem: StemName) => {
+    setStemMixerEnabled(true);
+    setStemMixerState((prev) => {
+      const currentVol = prev.volumes[stem] ?? 1;
+      const isCurrentlyMuted = prev.muted[stem] || currentVol <= 0.001;
+      if (isCurrentlyMuted) {
+        const saved = prevStemVolumesRef.current[stem];
+        const restoredVol =
+          currentVol > 0.001
+            ? currentVol
+            : saved && saved >= 0.1
+              ? saved
+              : 1;
+        return {
+          ...prev,
+          volumes: { ...prev.volumes, [stem]: restoredVol },
+          muted: { ...prev.muted, [stem]: false },
+        };
+      }
+      if (currentVol > 0.001) {
+        prevStemVolumesRef.current[stem] = currentVol;
+      }
+      return {
+        ...prev,
+        muted: { ...prev.muted, [stem]: true },
+      };
+    });
+  }, []);
+
+  const toggleStemSolo = useCallback((stem: StemName) => {
+    setStemMixerEnabled(true);
+    setStemMixerState((prev) => ({
+      ...prev,
+      soloed: { ...prev.soloed, [stem]: !prev.soloed[stem] },
+    }));
+  }, []);
+
+  const applyStemPreset = useCallback((preset: StemPresetName) => {
+    setStemMixerEnabled(true);
+    prevStemVolumesRef.current = {
+      vocals: 1,
+      drums: 1,
+      bass: 1,
+      piano: 1,
+      guitar: 1,
+      other: 1,
+    };
+    const base = createDefaultStemMixerState();
+    if (preset === "no_vocals" || preset === "instrumental") {
+      base.muted.vocals = true;
+    } else if (preset === "no_piano") {
+      base.muted.piano = true;
+    } else if (preset === "no_guitar") {
+      base.muted.guitar = true;
+    } else if (preset === "no_drums") {
+      base.muted.drums = true;
+    }
+    setStemMixerState(base);
+  }, []);
+
+  const setTransposeSemitones = useCallback((semitones: number) => {
+    const clamped = Math.max(-12, Math.min(12, Math.round(semitones)));
+    setTransposeSemitonesState(clamped);
+  }, []);
+
+  const stepTranspose = useCallback((delta: number) => {
+    setTransposeSemitonesState((prev) =>
+      Math.max(-12, Math.min(12, Math.round(prev + delta)))
+    );
+  }, []);
+
+  const resetTranspose = useCallback(() => {
+    setTransposeSemitonesState(0);
+  }, []);
+
+  const setPlaybackSpeed = useCallback((speed: number) => {
+    const clamped = Math.max(0.5, Math.min(1.5, Math.round(speed * 20) / 20));
+    setPlaybackSpeedState(clamped);
+  }, []);
+
+  const stepPlaybackSpeed = useCallback((delta: number) => {
+    setPlaybackSpeedState((prev) =>
+      Math.max(0.5, Math.min(1.5, Math.round((prev + delta) * 20) / 20))
+    );
+  }, []);
+
+  const resetPlaybackSpeed = useCallback(() => {
+    setPlaybackSpeedState(1.0);
+  }, []);
+
+  const setEnharmonicPref = useCallback((pref: EnharmonicPreference) => {
+    setEnharmonicPrefState(pref);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem("studioflow-enharmonic", pref);
+    }
+  }, []);
+
+  const toggleEnharmonicPref = useCallback(() => {
+    setEnharmonicPrefState((prev) => {
+      const next: EnharmonicPreference = prev === "sharps" ? "flats" : "sharps";
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem("studioflow-enharmonic", next);
+      }
+      return next;
+    });
+  }, []);
+
+  const saveOnlineLyrics = useCallback(
+    async (candidate: LyricsSearchCandidate) => {
+      const active = currentTrackRef.current;
+      if (!active) return;
+      try {
+        const saved = await api.saveTrackLyrics(active.id, {
+          synced_lyrics: candidate.synced_lyrics,
+          plain_lyrics: candidate.plain_lyrics,
+          lyrics_source: "online",
+          lyrics_offset_ms: 0,
+        });
+        if (currentTrackRef.current?.id === active.id) {
+          setCurrentLyrics(saved);
+        }
+        showToast(
+          saved.has_synced
+            ? `Saved synced lyrics (${saved.lines.length} lines) for offline playback.`
+            : `Saved plain lyrics (${saved.lines.length} lines) for offline playback.`,
+          "success"
+        );
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Failed to save lyrics.",
+          "error"
+        );
+        throw err;
+      }
+    },
+    [showToast]
+  );
+
+  const updateLyricsOffset = useCallback(
+    async (nextOffsetMs: number) => {
+      const active = currentTrackRef.current;
+      if (!active) return;
+      const clamped = Math.max(-30000, Math.min(30000, Math.round(nextOffsetMs)));
+      // Optimistic live shift so highlight reacts immediately
+      setCurrentLyrics((prev) =>
+        prev && prev.track_id === active.id
+          ? { ...prev, lyrics_offset_ms: clamped }
+          : prev
+      );
+      try {
+        const updated = await api.updateTrackLyricsOffset(active.id, clamped);
+        if (currentTrackRef.current?.id === active.id) {
+          setCurrentLyrics(updated);
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Failed to save sync offset.",
+          "error"
+        );
+      }
+    },
+    [showToast]
+  );
+
+  const clearCurrentLyrics = useCallback(async () => {
+    const active = currentTrackRef.current;
+    if (!active) return;
+    try {
+      await api.deleteTrackLyrics(active.id);
+      if (currentTrackRef.current?.id === active.id) {
+        setCurrentLyrics(null);
+      }
+      showToast("Lyrics removed.", "info");
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to clear lyrics.",
+        "error"
+      );
+    }
+  }, [showToast]);
+
+  const activateTrack = useCallback(
+    (track: Track, pushCurrentToHistory = true) => {
+      const prevTrack = currentTrackRef.current;
+      if (pushCurrentToHistory && prevTrack && prevTrack.id !== track.id) {
+        historyRef.current = [...historyRef.current.slice(-49), prevTrack];
+      }
+
+      // If activating the same track ID already loaded in <audio>, explicitly restart it!
+      if (prevTrack && prevTrack.id === track.id) {
+        resetABLoop();
+        setCurrentTime(0);
+        setIsPlaying(true);
+        controllerRef.current?.restart();
+        return;
+      }
+
+      resetABLoop();
+      setPeaks(null);
+      setCurrentTime(0);
+      setDuration(track.duration_sec || 0);
+      currentTrackRef.current = track;
+      setCurrentTrack(track);
+      setIsPlaying(true);
+    },
+    [resetABLoop]
+  );
+
   const playTrack = useCallback(
-    (track: Track, contextQueue?: Track[]) => {
-      if (currentTrack?.id === track.id && (!contextQueue || contextQueue.length === 0)) {
+    (track: Track, newContextQueue?: Track[], sourceLabel?: string) => {
+      const active = currentTrackRef.current;
+
+      const applyContextList = (list: Track[]) => {
+        const natural = [...list];
+        naturalContextQueueRef.current = natural;
+        if (sourceLabel && sourceLabel.trim()) {
+          setContextSourceLabel(sourceLabel.trim());
+        } else if (natural.length > 0 && !sourceLabel) {
+          // Keep existing label unless explicitly replaced
+        }
+
+        if (shuffleRef.current && natural.length > 1) {
+          const others = natural.filter((t) => t.id !== track.id);
+          const ordered = [track, ...shuffleTracks(others)];
+          contextQueueRef.current = ordered;
+          contextIndexRef.current = 0;
+          setContextQueue(ordered);
+          setContextIndex(0);
+        } else {
+          const idx = natural.findIndex((t) => t.id === track.id);
+          const resolvedIdx = idx >= 0 ? idx : 0;
+          contextQueueRef.current = natural;
+          contextIndexRef.current = resolvedIdx;
+          setContextQueue(natural);
+          setContextIndex(resolvedIdx);
+        }
+      };
+
+      if (active?.id === track.id && !newContextQueue) {
         if (isPlaying) {
           controllerRef.current?.pause();
         } else {
@@ -111,187 +842,304 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      resetABLoop();
-      setCurrentTime(0);
-      setDuration(track.duration_sec || 0);
-
-      if (contextQueue && contextQueue.length > 0) {
-        const idx = contextQueue.findIndex((t) => t.id === track.id);
-        if (idx >= 0) {
-          setQueue(contextQueue);
-          setQueueIndex(idx);
-          setIsPlaying(true);
-          return;
+      if (active?.id === track.id && newContextQueue && newContextQueue.length > 0) {
+        applyContextList(newContextQueue);
+        if (isPlaying) {
+          controllerRef.current?.pause();
+        } else {
+          controllerRef.current?.play();
         }
+        return;
       }
 
-      setQueue([track]);
-      setQueueIndex(0);
-      setIsPlaying(true);
+      if (newContextQueue && newContextQueue.length > 0) {
+        applyContextList(newContextQueue);
+      } else {
+        // Preserve existing queue context if target track already lives inside it!
+        const existingIdx = contextQueueRef.current.findIndex(
+          (t) => t.id === track.id
+        );
+        if (existingIdx >= 0) {
+          contextIndexRef.current = existingIdx;
+          setContextIndex(existingIdx);
+        } else {
+          naturalContextQueueRef.current = [track];
+          contextQueueRef.current = [track];
+          contextIndexRef.current = 0;
+          setContextQueue([track]);
+          setContextIndex(0);
+          if (sourceLabel && sourceLabel.trim()) {
+            setContextSourceLabel(sourceLabel.trim());
+          }
+        }
+      }
+      activateTrack(track, true);
     },
-    [currentTrack?.id, isPlaying, resetABLoop]
+    [activateTrack, isPlaying]
   );
 
-  const playFromQueue = useCallback(
-    (index: number) => {
-      if (index < 0 || index >= queue.length) return;
-      resetABLoop();
-      setCurrentTime(0);
-      setDuration(queue[index].duration_sec || 0);
-      setQueueIndex(index);
-      setIsPlaying(true);
+  const playNextInQueue = useCallback(
+    (track: Track) => {
+      if (!currentTrackRef.current) {
+        contextQueueRef.current = [track];
+        contextIndexRef.current = 0;
+        setContextQueue([track]);
+        setContextIndex(0);
+        activateTrack(track, false);
+        return;
+      }
+      setUserQueue((prev) => {
+        const next = [track, ...prev];
+        userQueueRef.current = next;
+        return next;
+      });
+      showToast(`"${track.title}" will play next.`, "info");
     },
-    [queue, resetABLoop]
+    [activateTrack, showToast]
   );
 
   const addToQueue = useCallback(
     (track: Track) => {
-      setQueue((prev) => {
-        if (prev.length === 0) {
-          setQueueIndex(0);
-          setDuration(track.duration_sec || 0);
-          return [track];
-        }
-        return [...prev, track];
+      if (!currentTrackRef.current) {
+        contextQueueRef.current = [track];
+        contextIndexRef.current = 0;
+        setContextQueue([track]);
+        setContextIndex(0);
+        activateTrack(track, false);
+        return;
+      }
+      setUserQueue((prev) => {
+        const next = [...prev, track];
+        userQueueRef.current = next;
+        return next;
       });
       showToast(`Added "${track.title}" to queue.`, "info");
     },
-    [showToast]
+    [activateTrack, showToast]
   );
 
-  const removeFromQueue = useCallback(
+  const playFromUserQueue = useCallback(
     (index: number) => {
-      setQueue((prev) => {
-        if (index < 0 || index >= prev.length) return prev;
-        const next = prev.filter((_, i) => i !== index);
-        if (next.length === 0) {
-          setQueueIndex(-1);
-          setIsPlaying(false);
-          setCurrentTime(0);
-          setDuration(0);
-          resetABLoop();
-        } else if (index < queueIndex) {
-          setQueueIndex((q) => Math.max(0, q - 1));
-        } else if (index === queueIndex) {
-          const clamped = Math.min(index, next.length - 1);
-          setQueueIndex(clamped);
-          setCurrentTime(0);
-          resetABLoop();
-        }
-        return next;
-      });
+      const uQueue = userQueueRef.current;
+      if (index < 0 || index >= uQueue.length) return;
+      const target = uQueue[index];
+      const remaining = uQueue.slice(index + 1);
+      userQueueRef.current = remaining;
+      setUserQueue(remaining);
+      activateTrack(target, true);
     },
-    [queueIndex, resetABLoop]
+    [activateTrack]
   );
 
-  const clearQueue = useCallback(() => {
-    controllerRef.current?.pause();
-    setQueue([]);
-    setQueueIndex(-1);
-    setIsPlaying(false);
-    setCurrentTime(0);
-    setDuration(0);
-    resetABLoop();
-  }, [resetABLoop]);
+  const removeFromUserQueue = useCallback((index: number) => {
+    setUserQueue((prev) => {
+      const next = prev.filter((_, i) => i !== index);
+      userQueueRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const reorderUserQueue = useCallback((fromIndex: number, toIndex: number) => {
+    setUserQueue((prev) => {
+      if (
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= prev.length ||
+        toIndex >= prev.length ||
+        fromIndex === toIndex
+      ) {
+        return prev;
+      }
+      const next = [...prev];
+      const [moved] = next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, moved);
+      userQueueRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const clearUserQueue = useCallback(() => {
+    userQueueRef.current = [];
+    setUserQueue([]);
+    showToast("Cleared Next in Queue.", "info");
+  }, [showToast]);
+
+  const playFromContextQueue = useCallback(
+    (absoluteIndex: number) => {
+      const cQueue = contextQueueRef.current;
+      if (absoluteIndex < 0 || absoluteIndex >= cQueue.length) return;
+      const target = cQueue[absoluteIndex];
+      contextIndexRef.current = absoluteIndex;
+      setContextIndex(absoluteIndex);
+      activateTrack(target, true);
+    },
+    [activateTrack]
+  );
+
+  const removeFromContextQueue = useCallback((absoluteIndex: number) => {
+    const targetTrack = contextQueueRef.current[absoluteIndex];
+    setContextQueue((prev) => {
+      if (absoluteIndex < 0 || absoluteIndex >= prev.length) return prev;
+      const next = prev.filter((_, i) => i !== absoluteIndex);
+      contextQueueRef.current = next;
+      return next;
+    });
+    if (targetTrack) {
+      naturalContextQueueRef.current = naturalContextQueueRef.current.filter(
+        (t) => t.id !== targetTrack.id
+      );
+    }
+    setContextIndex((prevIdx) => {
+      const nextIdx = absoluteIndex < prevIdx ? prevIdx - 1 : prevIdx;
+      contextIndexRef.current = nextIdx;
+      return nextIdx;
+    });
+  }, []);
+
+  const clearAllQueues = useCallback(() => {
+    const active = currentTrackRef.current;
+    userQueueRef.current = [];
+    setUserQueue([]);
+    const nextCtx = active ? [active] : [];
+    const nextIdx = active ? 0 : -1;
+    naturalContextQueueRef.current = nextCtx;
+    contextQueueRef.current = nextCtx;
+    contextIndexRef.current = nextIdx;
+    setContextQueue(nextCtx);
+    setContextIndex(nextIdx);
+    showToast("Queue cleared.", "info");
+  }, [showToast]);
 
   const togglePlay = useCallback(() => {
-    if (!currentTrack) return;
+    if (!currentTrackRef.current) return;
     if (isPlaying) {
       controllerRef.current?.pause();
     } else {
       controllerRef.current?.play();
     }
-  }, [currentTrack, isPlaying]);
+  }, [isPlaying]);
 
   const seekTo = useCallback(
     (seconds: number) => {
-      if (!currentTrack) return;
-      const maxDur = duration > 0 ? duration : currentTrack.duration_sec || 0;
+      const active = currentTrackRef.current;
+      if (!active) return;
+      const maxDur = duration > 0 ? duration : active.duration_sec || 0;
       const clamped = Math.max(0, maxDur > 0 ? Math.min(seconds, maxDur) : seconds);
       controllerRef.current?.seekTo(clamped);
       setCurrentTime(clamped);
     },
-    [currentTrack, duration]
+    [duration]
   );
 
   const seekBy = useCallback(
     (deltaSeconds: number) => {
-      if (!currentTrack) return;
+      if (!currentTrackRef.current) return;
       const now = controllerRef.current?.getCurrentTime() ?? currentTime;
       seekTo(now + deltaSeconds);
     },
-    [currentTrack, currentTime, seekTo]
+    [currentTime, seekTo]
   );
 
   const playNext = useCallback(
     (autoAdvance = false) => {
-      if (queue.length === 0) return;
+      const active = currentTrackRef.current;
+      const repeatMode = repeatRef.current;
+      const uQueue = userQueueRef.current;
+      const cQueue = contextQueueRef.current;
+      const cIdx = contextIndexRef.current;
 
-      if (autoAdvance && repeat === "one") {
-        seekTo(0);
-        controllerRef.current?.play();
+      // 1. Repeat One on natural track end: cleanly restart from 0:00 and keep playing
+      if (autoAdvance && repeatMode === "one" && active) {
+        setCurrentTime(0);
+        setIsPlaying(true);
+        controllerRef.current?.restart();
         return;
       }
 
-      if (shuffle && queue.length > 1) {
-        let nextIdx = queueIndex;
-        while (nextIdx === queueIndex) {
-          nextIdx = Math.floor(Math.random() * queue.length);
+      // 2. Prioritize explicit user queue ("Next in Queue")
+      if (uQueue.length > 0) {
+        const [nextItem, ...rest] = uQueue;
+        userQueueRef.current = rest;
+        setUserQueue(rest);
+        activateTrack(nextItem, true);
+        return;
+      }
+
+      // 3. Context queue ("Next Up" — already deterministically ordered for Shuffle when enabled)
+      if (cQueue.length === 0) {
+        if (repeatMode === "all" && active) {
+          setCurrentTime(0);
+          setIsPlaying(true);
+          controllerRef.current?.restart();
+        } else {
+          setIsPlaying(false);
         }
-        resetABLoop();
-        setCurrentTime(0);
-        setDuration(queue[nextIdx].duration_sec || 0);
-        setQueueIndex(nextIdx);
-        setIsPlaying(true);
         return;
       }
 
-      const nextIdx = queueIndex + 1;
-      if (nextIdx < queue.length) {
-        resetABLoop();
-        setCurrentTime(0);
-        setDuration(queue[nextIdx].duration_sec || 0);
-        setQueueIndex(nextIdx);
-        setIsPlaying(true);
-      } else if (repeat === "all") {
-        resetABLoop();
-        setCurrentTime(0);
-        setDuration(queue[0].duration_sec || 0);
-        setQueueIndex(0);
-        setIsPlaying(true);
+      const nextIdx = cIdx + 1;
+      if (nextIdx < cQueue.length) {
+        contextIndexRef.current = nextIdx;
+        setContextIndex(nextIdx);
+        activateTrack(cQueue[nextIdx], true);
+      } else if (repeatMode === "all") {
+        // Wrap cleanly to first track — matching the wrapped Next Up list shown in Queue
+        const wrapTarget = cQueue[0];
+        contextIndexRef.current = 0;
+        setContextIndex(0);
+        if (active && wrapTarget.id === active.id) {
+          setCurrentTime(0);
+          setIsPlaying(true);
+          controllerRef.current?.restart();
+        } else {
+          activateTrack(wrapTarget, true);
+        }
       } else {
         setIsPlaying(false);
       }
     },
-    [queue, queueIndex, repeat, shuffle, resetABLoop, seekTo]
+    [activateTrack]
   );
 
   const playPrevious = useCallback(() => {
-    if (queue.length === 0) return;
+    const active = currentTrackRef.current;
+    if (!active) return;
     const now = controllerRef.current?.getCurrentTime() ?? currentTime;
     if (now > 3) {
       seekTo(0);
       return;
     }
 
-    const prevIdx = queueIndex - 1;
-    if (prevIdx >= 0) {
-      resetABLoop();
-      setCurrentTime(0);
-      setDuration(queue[prevIdx].duration_sec || 0);
-      setQueueIndex(prevIdx);
-      setIsPlaying(true);
-    } else if (repeat === "all") {
-      const last = queue.length - 1;
-      resetABLoop();
-      setCurrentTime(0);
-      setDuration(queue[last].duration_sec || 0);
-      setQueueIndex(last);
-      setIsPlaying(true);
+    const cQueue = contextQueueRef.current;
+    const cIdx = contextIndexRef.current;
+    const repeatMode = repeatRef.current;
+
+    if (historyRef.current.length > 0) {
+      const prevTrack = historyRef.current[historyRef.current.length - 1];
+      historyRef.current = historyRef.current.slice(0, -1);
+      const foundInContext = cQueue.findIndex((t) => t.id === prevTrack.id);
+      if (foundInContext >= 0) {
+        contextIndexRef.current = foundInContext;
+        setContextIndex(foundInContext);
+      }
+      activateTrack(prevTrack, false);
+      return;
+    }
+
+    const prevIdx = cIdx - 1;
+    if (prevIdx >= 0 && cQueue[prevIdx]) {
+      contextIndexRef.current = prevIdx;
+      setContextIndex(prevIdx);
+      activateTrack(cQueue[prevIdx], false);
+    } else if (repeatMode === "all" && cQueue.length > 0) {
+      const last = cQueue.length - 1;
+      contextIndexRef.current = last;
+      setContextIndex(last);
+      activateTrack(cQueue[last], false);
     } else {
       seekTo(0);
     }
-  }, [queue, queueIndex, currentTime, repeat, resetABLoop, seekTo]);
+  }, [activateTrack, currentTime, seekTo]);
 
   const setVolume = useCallback((vol: number) => {
     const clamped = Math.max(0, Math.min(1, vol));
@@ -305,26 +1153,74 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const toggleShuffle = useCallback(() => {
-    setShuffle((prev) => !prev);
+    setShuffle((prev) => {
+      const next = !prev;
+      shuffleRef.current = next;
+
+      const currentList = contextQueueRef.current;
+      const active = currentTrackRef.current;
+
+      if (next) {
+        // Snapshot natural order before shuffling so turning Shuffle OFF restores it cleanly
+        if (naturalContextQueueRef.current.length === 0 && currentList.length > 0) {
+          naturalContextQueueRef.current = [...currentList];
+        }
+        if (currentList.length > 1) {
+          const anchor = active ?? currentList[Math.max(0, contextIndexRef.current)];
+          const others = currentList.filter((t) => t.id !== anchor?.id);
+          const shuffled = anchor
+            ? [anchor, ...shuffleTracks(others)]
+            : shuffleTracks(currentList);
+          contextQueueRef.current = shuffled;
+          contextIndexRef.current = 0;
+          setContextQueue(shuffled);
+          setContextIndex(0);
+        }
+      } else {
+        const currentIds = new Set(currentList.map((t) => t.id));
+        const restored = naturalContextQueueRef.current.filter((t) =>
+          currentIds.has(t.id)
+        );
+        if (restored.length > 0) {
+          const anchorIdx = active
+            ? restored.findIndex((t) => t.id === active.id)
+            : 0;
+          const resolvedIdx = anchorIdx >= 0 ? anchorIdx : 0;
+          contextQueueRef.current = restored;
+          contextIndexRef.current = resolvedIdx;
+          setContextQueue(restored);
+          setContextIndex(resolvedIdx);
+        }
+      }
+
+      return next;
+    });
   }, []);
 
   const cycleRepeat = useCallback(() => {
-    setRepeat((prev) => (prev === "off" ? "all" : prev === "all" ? "one" : "off"));
+    setRepeat((prev) => {
+      const next: RepeatMode =
+        prev === "off" ? "all" : prev === "all" ? "one" : "off";
+      repeatRef.current = next;
+      return next;
+    });
   }, []);
 
   const setLoopPointA = useCallback(() => {
-    if (!currentTrack) return;
+    if (!currentTrackRef.current) return;
     const now = Number((controllerRef.current?.getCurrentTime() ?? currentTime).toFixed(2));
     setAbLoop((prev) => {
-      if (prev.end !== null && prev.end > now + 0.1) {
-        return { start: now, end: prev.end, active: prev.active };
-      }
-      return { start: now, end: null, active: false };
+      const next: ABLoopState =
+        prev.end !== null && prev.end > now + 0.1
+          ? { start: now, end: prev.end, active: prev.active }
+          : { start: now, end: null, active: false };
+      abLoopRef.current = next;
+      return next;
     });
-  }, [currentTrack, currentTime]);
+  }, [currentTime]);
 
   const setLoopPointB = useCallback(() => {
-    if (!currentTrack) return;
+    if (!currentTrackRef.current) return;
     const now = Number((controllerRef.current?.getCurrentTime() ?? currentTime).toFixed(2));
     setAbLoop((prev) => {
       const startPoint = prev.start ?? 0;
@@ -334,86 +1230,182 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       }
       const start = Math.min(startPoint, now);
       const end = Math.max(startPoint, now);
-      return { start, end, active: true };
+      const next: ABLoopState = { start, end, active: true };
+      abLoopRef.current = next;
+      return next;
     });
-  }, [currentTrack, currentTime, showToast]);
+  }, [currentTime, showToast]);
 
   const toggleABLoop = useCallback(() => {
-    if (!currentTrack) return;
+    if (!currentTrackRef.current) return;
     const now = Number((controllerRef.current?.getCurrentTime() ?? currentTime).toFixed(2));
+    const loop = abLoopRef.current;
 
-    if (abLoop.start !== null && abLoop.end !== null && abLoop.end > abLoop.start) {
-      const nextActive = !abLoop.active;
-      setAbLoop((prev) => ({ ...prev, active: nextActive }));
-      if (nextActive && (now < abLoop.start || now >= abLoop.end)) {
-        seekTo(abLoop.start);
+    if (loop.start !== null && loop.end !== null && loop.end > loop.start) {
+      const nextActive = !loop.active;
+      const next: ABLoopState = { ...loop, active: nextActive };
+      abLoopRef.current = next;
+      setAbLoop(next);
+      if (nextActive && (now < loop.start || now >= loop.end)) {
+        seekTo(loop.start);
       }
       return;
     }
 
-    if (abLoop.start === null) {
-      setAbLoop({ start: now, end: null, active: false });
+    if (loop.start === null) {
+      const next: ABLoopState = { start: now, end: null, active: false };
+      abLoopRef.current = next;
+      setAbLoop(next);
       showToast("Loop point A set. Press L again or click Set B to start looping.", "info");
       return;
     }
 
-    if (now > abLoop.start + 0.15) {
-      setAbLoop({ start: abLoop.start, end: now, active: true });
+    if (now > loop.start + 0.15) {
+      const next: ABLoopState = { start: loop.start, end: now, active: true };
+      abLoopRef.current = next;
+      setAbLoop(next);
       showToast("A-B Loop enabled.", "success");
     } else {
       showToast("Seek past point A before setting point B.", "info");
     }
-  }, [abLoop, currentTrack, currentTime, seekTo, showToast]);
+  }, [currentTime, seekTo, showToast]);
 
   const clearABLoop = useCallback(() => {
-    setAbLoop({ start: null, end: null, active: false });
-  }, []);
+    resetABLoop();
+  }, [resetABLoop]);
 
   const setABLoopBounds = useCallback((start: number, end: number) => {
     const cleanStart = Math.max(0, Number(start.toFixed(2)));
     const cleanEnd = Math.max(cleanStart + 0.15, Number(end.toFixed(2)));
-    setAbLoop((prev) => ({
-      start: cleanStart,
-      end: cleanEnd,
-      active: prev.active,
-    }));
+    setAbLoop((prev) => {
+      const next: ABLoopState = {
+        start: cleanStart,
+        end: cleanEnd,
+        active: prev.active,
+      };
+      abLoopRef.current = next;
+      return next;
+    });
   }, []);
 
   const syncTrackUpdate = useCallback((updated: Track) => {
-    setQueue((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    setCurrentTrack((prev) => {
+      const next = prev?.id === updated.id ? updated : prev;
+      currentTrackRef.current = next;
+      return next;
+    });
+    setUserQueue((prev) => {
+      const next = prev.map((t) => (t.id === updated.id ? updated : t));
+      userQueueRef.current = next;
+      return next;
+    });
+    setContextQueue((prev) => {
+      const next = prev.map((t) => (t.id === updated.id ? updated : t));
+      contextQueueRef.current = next;
+      return next;
+    });
+    naturalContextQueueRef.current = naturalContextQueueRef.current.map((t) =>
+      t.id === updated.id ? updated : t
+    );
+    historyRef.current = historyRef.current.map((t) => (t.id === updated.id ? updated : t));
   }, []);
 
   const removeTrackFromPlayer = useCallback(
     (trackId: string) => {
-      setQueue((prev) => {
-        const idxToRemove = prev.findIndex((t) => t.id === trackId);
-        if (idxToRemove === -1) return prev;
+      setUserQueue((prev) => {
         const next = prev.filter((t) => t.id !== trackId);
-        if (next.length === 0) {
-          controllerRef.current?.pause();
-          setQueueIndex(-1);
-          setIsPlaying(false);
-          setCurrentTime(0);
-          setDuration(0);
-          resetABLoop();
-        } else if (currentTrack?.id === trackId) {
-          controllerRef.current?.pause();
-          setQueueIndex(Math.min(queueIndex, next.length - 1));
-          setIsPlaying(false);
-          setCurrentTime(0);
-          resetABLoop();
-        } else if (idxToRemove < queueIndex) {
-          setQueueIndex((q) => Math.max(0, q - 1));
-        }
+        userQueueRef.current = next;
         return next;
       });
+      setContextQueue((prev) => {
+        const idx = prev.findIndex((t) => t.id === trackId);
+        if (idx >= 0 && idx < contextIndexRef.current) {
+          const nextIdx = Math.max(0, contextIndexRef.current - 1);
+          contextIndexRef.current = nextIdx;
+          setContextIndex(nextIdx);
+        }
+        const next = prev.filter((t) => t.id !== trackId);
+        contextQueueRef.current = next;
+        return next;
+      });
+      naturalContextQueueRef.current = naturalContextQueueRef.current.filter(
+        (t) => t.id !== trackId
+      );
+      historyRef.current = historyRef.current.filter((t) => t.id !== trackId);
+
+      if (currentTrackRef.current?.id === trackId) {
+        controllerRef.current?.pause();
+        currentTrackRef.current = null;
+        setCurrentTrack(null);
+        setIsPlaying(false);
+        setCurrentTime(0);
+        setDuration(0);
+        setPeaks(null);
+        setIsFullscreenOpen(false);
+        setIsLyricsOpen(false);
+        resetABLoop();
+      }
     },
-    [currentTrack?.id, queueIndex, resetABLoop]
+    [resetABLoop]
   );
 
-  // Global keyboard shortcuts (Space, Left/Right Arrow, L, M)
+  const upcomingContextTracks = useMemo<UpcomingContextItem[]>(() => {
+    if (contextQueue.length === 0 || contextIndex < 0) return [];
+    const list: UpcomingContextItem[] = [];
+    for (let i = contextIndex + 1; i < contextQueue.length; i++) {
+      list.push({ track: contextQueue[i], absoluteIndex: i, wrapped: false });
+    }
+    if (repeat === "all" && contextQueue.length > 1) {
+      for (let i = 0; i < contextIndex; i++) {
+        list.push({ track: contextQueue[i], absoluteIndex: i, wrapped: true });
+      }
+    }
+    return list;
+  }, [contextIndex, contextQueue, repeat]);
+
+  const upcomingPreviewTracks = useMemo<UpcomingPreviewItem[]>(() => {
+    const combined: UpcomingPreviewItem[] = [
+      ...userQueue.map((track, idx) => ({
+        track,
+        source: "user" as const,
+        index: idx,
+      })),
+      ...upcomingContextTracks.map(({ track, absoluteIndex, wrapped }) => ({
+        track,
+        source: "context" as const,
+        index: absoluteIndex,
+        wrapped,
+      })),
+    ];
+    return combined.slice(0, 3);
+  }, [userQueue, upcomingContextTracks]);
+
+  const totalUpcomingCount = userQueue.length + upcomingContextTracks.length;
+
+  const nextTrack = useMemo(() => {
+    if (userQueue.length > 0) return userQueue[0];
+    if (upcomingContextTracks.length > 0) return upcomingContextTracks[0].track;
+    if (repeat === "all" && contextQueue.length > 0) return contextQueue[0];
+    return null;
+  }, [contextQueue, repeat, upcomingContextTracks, userQueue]);
+
+  const activeStemMixerPlayback = Boolean(
+    currentTrack &&
+      currentStems?.status === "completed" &&
+      currentStems.stems.length > 0 &&
+      stemMixerEnabled &&
+      transposeSemitones === 0
+  );
+
+  // Global keyboard shortcuts (Space, Left/Right Arrow, L, M, Escape)
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.code === "Escape" && isFullscreenOpen) {
+        event.preventDefault();
+        setIsFullscreenOpen(false);
+        return;
+      }
+
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -427,19 +1419,19 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
 
       if (event.code === "Space") {
-        if (!currentTrack) return;
+        if (!currentTrackRef.current) return;
         event.preventDefault();
         togglePlay();
       } else if (event.code === "ArrowRight") {
-        if (!currentTrack) return;
+        if (!currentTrackRef.current) return;
         event.preventDefault();
         seekBy(5);
       } else if (event.code === "ArrowLeft") {
-        if (!currentTrack) return;
+        if (!currentTrackRef.current) return;
         event.preventDefault();
         seekBy(-5);
       } else if (event.key.toLowerCase() === "l") {
-        if (!currentTrack) return;
+        if (!currentTrackRef.current) return;
         event.preventDefault();
         toggleABLoop();
       } else if (event.key.toLowerCase() === "m") {
@@ -450,14 +1442,20 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [currentTrack, togglePlay, seekBy, toggleABLoop, toggleMute]);
+  }, [isFullscreenOpen, togglePlay, seekBy, toggleABLoop, toggleMute]);
 
   return (
     <PlayerContext.Provider
       value={{
-        queue,
-        queueIndex,
         currentTrack,
+        userQueue,
+        contextQueue,
+        contextIndex,
+        contextSourceLabel,
+        upcomingContextTracks,
+        upcomingPreviewTracks,
+        totalUpcomingCount,
+        nextTrack,
         isPlaying,
         currentTime,
         duration,
@@ -466,17 +1464,82 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
         shuffle,
         repeat,
         abLoop,
-        isQueueOpen,
-        setIsQueueOpen,
+        peaks,
+        artworkPalette,
+        isWaveformOpen,
+        isFullscreenOpen,
+        isLyricsOpen,
+        isChordsOpen,
+        isStemsOpen,
+        isSheetOpen,
+        currentLyrics,
+        lyricsLoading,
+        currentAnalysis,
+        analysisLoading,
+        currentStems,
+        stemsLoading,
+        currentSheets,
+        sheetsLoading,
+        stemMixerEnabled,
+        stemMixerState,
+        activeStemMixerPlayback,
+        transposeSemitones,
+        isTransposing,
+        playbackSpeed,
+        enharmonicPref,
+        chordOffsetMs,
+        getPreciseAudioTime,
+        setChordOffsetMs,
+        stepChordOffset,
+        resetChordOffset,
+        setIsWaveformOpen,
+        toggleWaveform,
+        setIsFullscreenOpen,
+        setIsLyricsOpen,
+        toggleLyrics,
+        setIsChordsOpen,
+        toggleChords,
+        setIsStemsOpen,
+        toggleStems,
+        setIsSheetOpen,
+        toggleSheet,
+        setStemMixerEnabled,
+        prepareStemReseparation,
+        setStemVolume,
+        toggleStemMute,
+        toggleStemSolo,
+        applyStemPreset,
+        setTransposeSemitones,
+        setIsTransposingState: setIsTransposing,
+        stepTranspose,
+        resetTranspose,
+        setPlaybackSpeed,
+        stepPlaybackSpeed,
+        resetPlaybackSpeed,
+        setEnharmonicPref,
+        toggleEnharmonicPref,
+        saveOnlineLyrics,
+        updateLyricsOffset,
+        clearCurrentLyrics,
+        refreshCurrentLyrics,
+        refreshCurrentAnalysis,
+        refreshCurrentStems,
+        refreshCurrentSheets,
+        setPeaks,
         registerController,
         setIsPlayingState: setIsPlaying,
         setCurrentTimeState: setCurrentTime,
         setDurationState: setDuration,
         playTrack,
-        playFromQueue,
+        playNextInQueue,
         addToQueue,
-        removeFromQueue,
-        clearQueue,
+        playFromUserQueue,
+        removeFromUserQueue,
+        reorderUserQueue,
+        clearUserQueue,
+        playFromContextQueue,
+        removeFromContextQueue,
+        clearAllQueues,
         togglePlay,
         playNext,
         playPrevious,

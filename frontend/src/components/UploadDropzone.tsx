@@ -8,13 +8,11 @@ import { useToast } from "@/context/ToastContext";
 interface UploadDropzoneProps {
   uploading: boolean;
   onUploadFiles: (files: File[]) => Promise<void>;
-  compact?: boolean;
 }
 
 export function UploadDropzone({
   uploading,
   onUploadFiles,
-  compact = false,
 }: UploadDropzoneProps) {
   const { showToast } = useToast();
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -37,33 +35,6 @@ export function UploadDropzone({
     }
   };
 
-  if (compact) {
-    return (
-      <>
-        <input
-          ref={inputRef}
-          type="file"
-          multiple
-          accept={SUPPORTED_AUDIO_EXTENSIONS.join(",")}
-          className="hidden"
-          onChange={(e) => {
-            void handleFiles(e.target.files);
-            e.target.value = "";
-          }}
-        />
-        <button
-          type="button"
-          disabled={uploading}
-          onClick={() => inputRef.current?.click()}
-          className="inline-flex items-center gap-1.5 rounded-md bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
-        >
-          <UploadCloud className="h-3.5 w-3.5" />
-          {uploading ? "Uploading..." : "Upload Audio"}
-        </button>
-      </>
-    );
-  }
-
   return (
     <div
       onDragOver={(e) => {
@@ -76,10 +47,10 @@ export function UploadDropzone({
         setIsDragging(false);
         void handleFiles(e.dataTransfer.files);
       }}
-      className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-10 text-center transition-colors ${
+      className={`flex flex-col items-center justify-center rounded-2xl border border-dashed p-10 text-center backdrop-blur-md transition-colors ${
         isDragging
-          ? "border-blue-500 bg-blue-50/50 dark:border-blue-400 dark:bg-blue-950/20"
-          : "border-zinc-300 bg-zinc-50/60 dark:border-zinc-800 dark:bg-zinc-900/30"
+          ? "border-[var(--accent-text)] bg-[#1A2751]/15"
+          : "border-[var(--border-strong)] bg-[var(--bg-glass)] hover:border-[var(--accent-text)]/60"
       }`}
     >
       <input
@@ -93,20 +64,22 @@ export function UploadDropzone({
           e.target.value = "";
         }}
       />
-      <UploadCloud className="mb-3 h-8 w-8 text-zinc-400 dark:text-zinc-500" />
-      <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100">
-        {uploading ? "Uploading and extracting metadata..." : "Drop your audio files here"}
+      <UploadCloud className="mb-3 h-9 w-9 text-[var(--accent-text)]" />
+      <p className="text-base font-bold text-[var(--text-primary)]">
+        {uploading
+          ? "Uploading and extracting metadata..."
+          : "Drop your local audio files here"}
       </p>
-      <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-        Supports MP3, WAV, M4A, FLAC, and OGG. Stored 100% locally.
+      <p className="mt-1 text-xs text-[var(--text-secondary)]">
+        Supports MP3, WAV, M4A, FLAC, and OGG. Stored 100% locally for offline playback.
       </p>
       <button
         type="button"
         disabled={uploading}
         onClick={() => inputRef.current?.click()}
-        className="mt-4 rounded-md bg-zinc-900 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-zinc-800 disabled:opacity-50 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+        className="mt-5 rounded-full bg-[var(--pill-primary-bg)] px-6 py-2.5 text-xs font-bold text-[var(--pill-primary-fg)] transition-transform hover:scale-105 hover:opacity-90 disabled:opacity-50"
       >
-        Choose Files
+        Choose Audio Files
       </button>
     </div>
   );

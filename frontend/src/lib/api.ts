@@ -1,4 +1,26 @@
-import type { HealthResponse, Playlist, Track, UploadResponse } from "@/types/studioflow";
+import type {
+  AnalysisJobResponse,
+  ArtistSummary,
+  CacheClearResponse,
+  CacheStats,
+  ChordMode,
+  DownloadCreateResponse,
+  HealthResponse,
+  Job,
+  LyricsSearchResponse,
+  MixerStemsClearResponse,
+  Playlist,
+  SheetInstrument,
+  StemName,
+  StemSeparationQuality,
+  Track,
+  TrackAnalysis,
+  TrackLyrics,
+  TrackSheetsList,
+  TrackStems,
+  TransposeResponse,
+  UploadResponse,
+} from "@/types/studioflow";
 
 export function getApiBaseUrl(): string {
   if (process.env.NEXT_PUBLIC_API_URL) {
@@ -14,9 +36,34 @@ export function getStreamUrl(trackId: string): string {
   return `${getApiBaseUrl()}/api/tracks/${encodeURIComponent(trackId)}/stream`;
 }
 
-export function getCoverUrl(track: Track): string | null {
+export function getTransposedStreamUrl(trackId: string, semitones: number): string {
+  const clamped = Math.max(-12, Math.min(12, Math.round(semitones)));
+  if (clamped === 0) return getStreamUrl(trackId);
+  return `${getApiBaseUrl()}/api/tracks/${encodeURIComponent(trackId)}/transposed/${clamped}`;
+}
+
+export function getCoverUrl(track: Pick<Track, "cover_url">): string | null {
   if (!track.cover_url) return null;
   return `${getApiBaseUrl()}${track.cover_url}`;
+}
+
+export function resolveApiUrl(path: string | null | undefined): string | null {
+  if (!path) return null;
+  if (path.startsWith("http://") || path.startsWith("https://")) return path;
+  return `${getApiBaseUrl()}${path}`;
+}
+
+export function getTransposedReleaseBeaconUrl(params?: {
+  trackId?: string;
+  keepSemitones?: number;
+}): string {
+  const search = new URLSearchParams();
+  if (params?.trackId) search.set("track_id", params.trackId);
+  if (typeof params?.keepSemitones === "number") {
+    search.set("keep_semitones", String(Math.max(-12, Math.min(12, Math.round(params.keepSemitones)))));
+  }
+  const qs = search.toString();
+  return `${getApiBaseUrl()}/api/cache/transposed/release${qs ? `?${qs}` : ""}`;
 }
 
 async function parseError(response: Response): Promise<string> {
@@ -53,13 +100,125 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   getHealth: () => requestJson<HealthResponse>("/api/health"),
 
-  listTracks: (params?: { q?: string; playlistId?: string }) => {
+  listTracks: (params?: { q?: string; playlistId?: string; artist?: string }) => {
     const search = new URLSearchParams();
     if (params?.q?.trim()) search.set("q", params.q.trim());
     if (params?.playlistId) search.set("playlist_id", params.playlistId);
+    if (params?.artist?.trim()) search.set("artist", params.artist.trim());
     const qs = search.toString();
     return requestJson<Track[]>(`/api/tracks${qs ? `?${qs}` : ""}`);
   },
+
+  listArtists: () => requestJson<ArtistSummary[]>("/api/artists"),
+
+  searchOnlineLyrics: (params: {
+    q?: string;
+    trackName?: string;
+    artistName?: string;
+    duration?: number;
+  }) => {
+    const search = new URLSearchParams();
+    if (params.q?.trim()) search.set("q", params.q.trim());
+    if (params.trackName?.trim()) search.set("track_name", params.trackName.trim());
+    if (params.artistName?.trim()) search.set("artist_name", params.artistName.trim());
+    if (params.duration && params.duration > 0) {
+      search.set("duration", String(Math.round(params.duration)));
+    }
+    const qs = search.toString();
+    return requestJson<LyricsSearchResponse>(`/api/lyrics/search${qs ? `?${qs}` : ""}`);
+  },
+
+  getTrackLyrics: async (trackId: string): Promise<TrackLyrics | null> => {
+    const response = await fetch(
+      `${getApiBaseUrl()}/api/tracks/${encodeURIComponent(trackId)}/lyrics`,
+      { headers: { "Content-Type": "application/json" } }
+    );
+    if (response.status === 404) {
+      return null;
+    }
+    if (!response.ok) {
+      throw new Error(await parseError(response));
+    }
+    return (await response.json()) as TrackLyrics;
+  },
+
+  saveTrackLyrics: (
+    trackId: string,
+    payload: {
+      synced_lyrics?: string | null;
+      plain_lyrics?: string | null;
+      lyrics_source?: "online" | "ai" | "manual";
+      lyrics_offset_ms?: number;
+    }
+  ) =>
+    requestJson<TrackLyrics>(`/api/tracks/${encodeURIComponent(trackId)}/lyrics`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteTrackLyrics: (trackId: string) =>
+    requestJson<void>(`/api/tracks/${encodeURIComponent(trackId)}/lyrics`, {
+      method: "DELETE",
+    }),
+
+  updateTrackLyricsOffset: (trackId: string, lyricsOffsetMs: number) =>
+    requestJson<TrackLyrics>(
+      `/api/tracks/${encodeURIComponent(trackId)}/lyrics/offset`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ lyrics_offset_ms: lyricsOffsetMs }),
+      }
+    ),
+
+  getTrackAnalysis: (trackId: string) =>
+    requestJson<TrackAnalysis>(
+      `/api/tracks/${encodeURIComponent(trackId)}/analysis`
+    ),
+
+  startChordAnalysis: (
+    trackId: string,
+    options?: { mode?: ChordMode; force?: boolean } | boolean
+  ) => {
+    const mode: ChordMode =
+      typeof options === "object" && options?.mode ? options.mode : "normal";
+    const force =
+      typeof options === "boolean" ? options : Boolean(options?.force);
+    const params = new URLSearchParams();
+    params.set("mode", mode);
+    if (force) params.set("force", "true");
+    return requestJson<AnalysisJobResponse>(
+      `/api/tracks/${encodeURIComponent(trackId)}/analyze-chords?${params.toString()}`,
+      { method: "POST" }
+    );
+  },
+
+  prepareTransposedAudio: (trackId: string, semitones: number) =>
+    requestJson<TransposeResponse>(
+      `/api/tracks/${encodeURIComponent(trackId)}/transpose`,
+      {
+        method: "POST",
+        body: JSON.stringify({ semitones: Math.max(-12, Math.min(12, Math.round(semitones))) }),
+      }
+    ),
+
+  startLyricsTranscription: (
+    trackId: string,
+    payload?: {
+      model_size?: string;
+      language?: string;
+      reference_lyrics?: string | null;
+    }
+  ) =>
+    requestJson<AnalysisJobResponse>(
+      `/api/tracks/${encodeURIComponent(trackId)}/transcribe-lyrics`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload ?? {}),
+      }
+    ),
+
+  getTrack: (trackId: string) =>
+    requestJson<Track>(`/api/tracks/${encodeURIComponent(trackId)}`),
 
   uploadTracks: async (files: File[]): Promise<UploadResponse> => {
     const formData = new FormData();
@@ -119,4 +278,165 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ track_ids: trackIds }),
     }),
+
+  startDownload: (url: string) =>
+    requestJson<DownloadCreateResponse>("/api/downloads", {
+      method: "POST",
+      body: JSON.stringify({ url }),
+    }),
+
+  listJobs: () => requestJson<Job[]>("/api/jobs"),
+
+  getJob: (jobId: string) =>
+    requestJson<Job>(`/api/jobs/${encodeURIComponent(jobId)}`),
+
+  clearFinishedJobs: () =>
+    requestJson<{ deleted: number }>("/api/jobs/finished", {
+      method: "DELETE",
+    }),
+
+  deleteJob: (jobId: string) =>
+    requestJson<void>(`/api/jobs/${encodeURIComponent(jobId)}`, {
+      method: "DELETE",
+    }),
+
+  getStorageCache: () => requestJson<CacheStats>("/api/storage/cache"),
+
+  clearStorageCache: () =>
+    requestJson<CacheClearResponse>("/api/storage/cache/clear", {
+      method: "POST",
+    }),
+
+  clearSavedMixerStems: () =>
+    requestJson<MixerStemsClearResponse>("/api/storage/mixer-stems/clear", {
+      method: "POST",
+    }),
+
+  releaseTransposedCache: (params?: { trackId?: string; keepSemitones?: number }) => {
+    const search = new URLSearchParams();
+    if (params?.trackId) search.set("track_id", params.trackId);
+    if (typeof params?.keepSemitones === "number") {
+      search.set(
+        "keep_semitones",
+        String(Math.max(-12, Math.min(12, Math.round(params.keepSemitones))))
+      );
+    }
+    const qs = search.toString();
+    return requestJson<CacheClearResponse>(
+      `/api/cache/transposed${qs ? `?${qs}` : ""}`,
+      { method: "DELETE" }
+    );
+  },
+
+  // Phase 4: 6-Stem Separation & Selective Stem Download
+  getTrackStems: (trackId: string) =>
+    requestJson<TrackStems>(
+      `/api/tracks/${encodeURIComponent(trackId)}/stems`
+    ),
+
+  startStemSeparation: (
+    trackId: string,
+    options?: { quality?: StemSeparationQuality; force?: boolean } | boolean
+  ) => {
+    const quality: StemSeparationQuality =
+      typeof options === "object" && options?.quality === "fast"
+        ? "fast"
+        : "clean";
+    const force =
+      typeof options === "boolean" ? options : Boolean(options?.force);
+    const params = new URLSearchParams();
+    params.set("quality", quality);
+    if (force) params.set("force", "true");
+    return requestJson<AnalysisJobResponse>(
+      `/api/tracks/${encodeURIComponent(trackId)}/stems/separate?${params.toString()}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ quality, force }),
+      }
+    );
+  },
+
+  deleteTrackStems: (trackId: string) =>
+    requestJson<CacheClearResponse>(
+      `/api/tracks/${encodeURIComponent(trackId)}/stems`,
+      { method: "DELETE" }
+    ),
+
+  downloadSelectedStems: async (
+    trackId: string,
+    payload: {
+      stems: StemName[];
+      mode: "separate" | "merged";
+      format: "mp3" | "wav";
+    }
+  ): Promise<{ blob: Blob; filename: string }> => {
+    const response = await fetch(
+      `${getApiBaseUrl()}/api/tracks/${encodeURIComponent(trackId)}/stems/download`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }
+    );
+    if (!response.ok) {
+      throw new Error(await parseError(response));
+    }
+    const blob = await response.blob();
+    const disp = response.headers.get("Content-Disposition") ?? "";
+    const match =
+      disp.match(/filename\*=UTF-8''([^;]+)/i) ??
+      disp.match(/filename="?([^";]+)"?/i);
+    const filename = match?.[1]
+      ? decodeURIComponent(match[1])
+      : payload.stems.length > 1 && payload.mode === "separate"
+        ? "Selected Stems.zip"
+        : `Custom Mix.${payload.format}`;
+    return { blob, filename };
+  },
+
+  // Phase 4: On-Demand Instrument Sheet Music (.musicxml & .mid)
+  listTrackSheets: (trackId: string) =>
+    requestJson<TrackSheetsList>(
+      `/api/tracks/${encodeURIComponent(trackId)}/sheets`
+    ),
+
+  generateTrackSheet: (
+    trackId: string,
+    payload: { instrument: SheetInstrument; force?: boolean }
+  ) =>
+    requestJson<AnalysisJobResponse>(
+      `/api/tracks/${encodeURIComponent(trackId)}/sheets/generate`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          instrument: payload.instrument,
+          force: Boolean(payload.force),
+        }),
+      }
+    ),
+
+  fetchSheetMusicXml: async (
+    trackId: string,
+    instrument: SheetInstrument
+  ): Promise<string> => {
+    const response = await fetch(
+      `${getApiBaseUrl()}/api/tracks/${encodeURIComponent(trackId)}/sheets/${encodeURIComponent(instrument)}/musicxml`
+    );
+    if (!response.ok) {
+      throw new Error(await parseError(response));
+    }
+    return await response.text();
+  },
+
+  getSheetMusicXmlDownloadUrl: (trackId: string, instrument: SheetInstrument) =>
+    `${getApiBaseUrl()}/api/tracks/${encodeURIComponent(trackId)}/sheets/${encodeURIComponent(instrument)}/musicxml?download=true`,
+
+  getSheetMidiDownloadUrl: (trackId: string, instrument: SheetInstrument) =>
+    `${getApiBaseUrl()}/api/tracks/${encodeURIComponent(trackId)}/sheets/${encodeURIComponent(instrument)}/midi`,
+
+  deleteTrackSheet: (trackId: string, instrument: SheetInstrument) =>
+    requestJson<void>(
+      `/api/tracks/${encodeURIComponent(trackId)}/sheets/${encodeURIComponent(instrument)}`,
+      { method: "DELETE" }
+    ),
 };

@@ -1,36 +1,320 @@
 @import "tailwindcss";
 
-@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
+@property --ambient-dominant {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #121212;
+}
+
+@property --ambient-accent {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #1f1f1f;
+}
+
+@property --ambient-deep {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #000000;
+}
+
+:root,
+[data-theme="dark"] {
+  /* Dark Mode — Neutral Obsidian Charcoal Surfaces */
+  --bg-base: #000000;
+  --bg-panel: #121212;
+  --bg-elevated: #1f1f1f;
+  --bg-card: #242424;
+  --bg-hover: #2a2a2a;
+  --bg-glass: rgba(18, 18, 18, 0.68);
+  --bg-glass-strong: rgba(18, 18, 18, 0.88);
+  --bg-overlay: rgba(0, 0, 0, 0.78);
+  --bg-tooltip: #282828;
+  --bg-badge-neutral: rgba(255, 255, 255, 0.1);
+
+  --text-primary: #ffffff;
+  --text-secondary: #b3b3b3;
+  --text-subdued: #6a6a6a;
+
+  --border-panel: rgba(255, 255, 255, 0.08);
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --progress-track: #4d4d4d;
+
+  --pill-primary-bg: #ffffff;
+  --pill-primary-fg: #000000;
+  --pill-primary-hover: #ececec;
+
+  /* Deep Navy / Steel-Blue Accent System */
+  --accent-navy-deep: #0a1024;
+  --accent-navy: #1a2751;
+  --accent-navy-mid: #28427b;
+  --accent-navy-hover: #344879;
+  --accent-text: #5c7db3;
+  --accent-text-soft: #7185a8;
+  --accent-silver: #b7c4d9;
+  --accent-ring: rgba(113, 133, 168, 0.45);
+
+  --scroll-thumb: rgba(255, 255, 255, 0.16);
+  --scroll-thumb-hover: rgba(255, 255, 255, 0.36);
+  --panel-shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+
+  /* Adaptive Artwork Gradient Defaults (Dark) */
+  --ambient-dominant: #121212;
+  --ambient-accent: #1f1f1f;
+  --ambient-deep: #000000;
+}
+
+[data-theme="light"] {
+  /* Light Mode — Alabaster Marble Studio */
+  --bg-base: #e8edf4;
+  --bg-panel: #ffffff;
+  --bg-elevated: #f1f4f9;
+  --bg-card: #f6f8fb;
+  --bg-hover: #e2e8f0;
+  --bg-glass: rgba(255, 255, 255, 0.78);
+  --bg-glass-strong: rgba(255, 255, 255, 0.92);
+  --bg-overlay: rgba(15, 23, 42, 0.48);
+  --bg-tooltip: #ffffff;
+  --bg-badge-neutral: rgba(15, 23, 42, 0.07);
+
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-subdued: #64748b;
+
+  --border-panel: rgba(15, 23, 42, 0.08);
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --progress-track: #cbd5e1;
+
+  --pill-primary-bg: #0f172a;
+  --pill-primary-fg: #ffffff;
+  --pill-primary-hover: #1e293b;
+
+  /* Signature Deep Navy Blue Accents (high contrast on light surfaces) */
+  --accent-navy-deep: #0a1024;
+  --accent-navy: #1a2751;
+  --accent-navy-mid: #28427b;
+  --accent-navy-hover: #344879;
+  --accent-text: #1a2751;
+  --accent-text-soft: #28427b;
+  --accent-silver: #94a3b8;
+  --accent-ring: rgba(26, 39, 81, 0.35);
+
+  --scroll-thumb: rgba(15, 23, 42, 0.18);
+  --scroll-thumb-hover: rgba(15, 23, 42, 0.38);
+  --panel-shadow: 0 8px 26px rgba(15, 23, 42, 0.07);
+
+  /* Adaptive Artwork Gradient Defaults (Light) */
+  --ambient-dominant: #f6f8fb;
+  --ambient-accent: #eaf0f8;
+  --ambient-deep: #e8edf4;
+}
+
+@theme inline {
+  --font-sans: var(--font-figtree), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
 
 @layer base {
   html,
   body {
     height: 100%;
+    max-width: 100vw;
+    overflow-x: hidden;
+    background-color: var(--bg-base);
+    color: var(--text-primary);
     font-family:
+      var(--font-figtree),
       ui-sans-serif,
       system-ui,
       -apple-system,
       BlinkMacSystemFont,
       "Segoe UI",
       Roboto,
-      "Helvetica Neue",
-      Arial,
       sans-serif;
+    font-variant-numeric: lining-nums;
+    font-feature-settings: "zero" 0, "lnum" 1;
     -webkit-font-smoothing: antialiased;
+    user-select: none;
+    -webkit-user-select: none;
+    transition: background-color 220ms ease, color 220ms ease;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums lining-nums;
+    font-feature-settings: "zero" 0, "tnum" 1, "lnum" 1;
+  }
+
+  input,
+  textarea,
+  [contenteditable="true"],
+  .select-text {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  ::selection {
+    background-color: #344879;
+    color: #f2f4f8;
+  }
+
+  img,
+  svg {
+    -webkit-user-drag: none;
   }
 
   code,
   kbd,
-  pre,
-  .font-mono {
-    font-family:
-      ui-monospace,
-      SFMono-Regular,
-      Menlo,
-      Monaco,
-      Consolas,
-      "Liberation Mono",
-      "Courier New",
-      monospace;
+  pre {
+    font-family: inherit;
+    font-feature-settings: "zero" 0;
   }
+}
+
+@layer components {
+  /* Smooth 600ms adaptive artwork gradient transitions */
+  .adaptive-surface {
+    transition:
+      --ambient-dominant 600ms ease,
+      --ambient-accent 600ms ease,
+      --ambient-deep 600ms ease,
+      background 600ms ease,
+      background-color 220ms ease;
+  }
+
+  /* 100% Offline Subtle Marble Panel Texture (Obsidian in Dark / Alabaster in Light) */
+  .marble-panel,
+  .marble-dark-panel {
+    position: relative;
+    isolation: isolate;
+  }
+
+  .marble-panel::before,
+  .marble-dark-panel::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0.085;
+    mix-blend-mode: screen;
+    background-size: 620px 620px, 100% 100%;
+    background-repeat: repeat, no-repeat;
+    background-image:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600' viewBox='0 0 600 600'%3E%3Cdefs%3E%3Cfilter id='m' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.012 0.022' numOctaves='4' seed='7' result='n'/%3E%3CfeColorMatrix type='matrix' values='0.7 0 0 0 0  0 0.78 0 0 0  0 0 0.9 0 0  0 0 0 0.55 0' in='n' result='c'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='600' height='600' filter='url(%23m)' opacity='0.55'/%3E%3Cg fill='none' stroke='%23B7C4D9' stroke-linecap='round'%3E%3Cpath d='M-40 120 C 90 150, 170 65, 290 140 S 470 230, 640 185' stroke-width='1.4' opacity='0.55'/%3E%3Cpath d='M-20 340 C 120 290, 220 390, 360 320 S 510 260, 640 315' stroke-width='1.1' opacity='0.42'/%3E%3Cpath d='M40 -30 C 110 95, 195 190, 260 310 S 410 510, 520 630' stroke-width='1.6' opacity='0.48'/%3E%3Cpath d='M220 -20 C 260 110, 345 170, 415 290 S 520 450, 610 590' stroke-width='0.9' opacity='0.38'/%3E%3Cpath d='M-30 510 C 115 470, 210 545, 340 480 S 490 420, 630 475' stroke-width='1.2' opacity='0.4'/%3E%3C/g%3E%3C/svg%3E"),
+      radial-gradient(circle at 18% 12%, rgba(183, 196, 217, 0.22), transparent 55%);
+  }
+
+  [data-theme="light"] .marble-panel::before,
+  [data-theme="light"] .marble-dark-panel::before {
+    opacity: 0.085;
+    mix-blend-mode: multiply;
+    background-image:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600' viewBox='0 0 600 600'%3E%3Cdefs%3E%3Cfilter id='ml' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.011 0.021' numOctaves='4' seed='9' result='n'/%3E%3CfeColorMatrix type='matrix' values='0.52 0 0 0 0  0 0.6 0 0 0  0 0 0.72 0 0  0 0 0 0.45 0' in='n' result='c'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='600' height='600' filter='url(%23ml)' opacity='0.45'/%3E%3Cg fill='none' stroke='%2394A3B8' stroke-linecap='round'%3E%3Cpath d='M-40 120 C 90 150, 170 65, 290 140 S 470 230, 640 185' stroke-width='1.6' opacity='0.65'/%3E%3Cpath d='M-20 340 C 120 290, 220 390, 360 320 S 510 260, 640 315' stroke-width='1.2' opacity='0.52'/%3E%3Cpath d='M40 -30 C 110 95, 195 190, 260 310 S 410 510, 520 630' stroke-width='1.7' opacity='0.55'/%3E%3Cpath d='M220 -20 C 260 110, 345 170, 415 290 S 520 450, 610 590' stroke-width='1.0' opacity='0.45'/%3E%3Cpath d='M-30 510 C 115 470, 210 545, 340 480 S 490 420, 630 475' stroke-width='1.3' opacity='0.48'/%3E%3C/g%3E%3C/svg%3E"),
+      radial-gradient(circle at 82% 8%, rgba(148, 163, 184, 0.2), transparent 55%);
+  }
+
+  .marble-panel > *,
+  .marble-dark-panel > * {
+    position: relative;
+    z-index: 1;
+  }
+
+  /* 100% Offline Deep Navy Blue Marble Finish for Hero Play Pill, Logo & Solid Blue Accents */
+  .marble-blue-accent {
+    background-color: #1a2751;
+    background-image:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220' viewBox='0 0 220 220'%3E%3Cdefs%3E%3Cfilter id='bm'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.025 0.04' numOctaves='3' seed='11'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='220' height='220' filter='url(%23bm)' opacity='0.16'/%3E%3Cg fill='none' stroke='%23B7C4D9' stroke-linecap='round'%3E%3Cpath d='M-15 65 C 45 45, 90 105, 155 70 S 210 40, 240 60' stroke-width='1.5' opacity='0.34'/%3E%3Cpath d='M-10 155 C 55 130, 110 185, 175 140 S 215 120, 235 135' stroke-width='1.1' opacity='0.28'/%3E%3Cpath d='M35 -10 C 70 55, 125 110, 180 230' stroke-width='1.2' opacity='0.25'/%3E%3C/g%3E%3C/svg%3E"),
+      linear-gradient(135deg, #0a1024 0%, #1a2751 34%, #28427b 72%, #344879 100%);
+    background-size: cover, 100% 100%;
+    transition:
+      filter 180ms ease,
+      transform 180ms ease,
+      box-shadow 180ms ease;
+  }
+
+  .marble-blue-accent:hover:not(:disabled) {
+    filter: brightness(1.16);
+  }
+}
+
+/* Sleek per-panel translucent scrollbars (theme-aware) */
+.mb-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+  scrollbar-gutter: stable;
+}
+
+.mb-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.mb-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.mb-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--scroll-thumb);
+  border-radius: 9999px;
+  transition: background-color 150ms ease;
+}
+
+.mb-scroll:hover::-webkit-scrollbar-thumb {
+  background-color: var(--scroll-thumb-hover);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Soft top & bottom fade mask for Synced Lyrics scroller */
+.lyrics-mask {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    black 10%,
+    black 86%,
+    transparent 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    black 10%,
+    black 86%,
+    transparent 100%
+  );
+}
+
+/* Animated playing equalizer bars */
+@keyframes mb-eq-1 {
+  0%, 100% { height: 25%; }
+  50% { height: 100%; }
+}
+@keyframes mb-eq-2 {
+  0%, 100% { height: 85%; }
+  45% { height: 30%; }
+  75% { height: 100%; }
+}
+@keyframes mb-eq-3 {
+  0%, 100% { height: 45%; }
+  35% { height: 100%; }
+  70% { height: 20%; }
+}
+
+.mb-eq-bar-1 {
+  animation: mb-eq-1 0.85s ease-in-out infinite;
+}
+.mb-eq-bar-2 {
+  animation: mb-eq-2 0.72s ease-in-out infinite;
+}
+.mb-eq-bar-3 {
+  animation: mb-eq-3 0.94s ease-in-out infinite;
 }

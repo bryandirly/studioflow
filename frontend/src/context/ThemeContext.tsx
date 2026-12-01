@@ -1,43 +1,109 @@
 "use client";
 
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from "react";
 
-type Theme = "light" | "dark";
+export type ThemeMode = "light" | "dark" | "system";
+export type ResolvedTheme = "light" | "dark";
 
 interface ThemeContextValue {
-  theme: Theme;
+  mode: ThemeMode;
+  resolvedTheme: ResolvedTheme;
+  theme: ResolvedTheme;
+  setThemeMode: (mode: ThemeMode) => void;
+  cycleThemeMode: () => void;
   toggleTheme: () => void;
 }
 
+const STORAGE_KEY = "studioflow-theme";
+
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
-export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setTheme] = useState<Theme>("dark");
+function resolveSystemTheme(): ResolvedTheme {
+  if (typeof window === "undefined") return "dark";
+  return window.matchMedia("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light";
+}
 
+function applyResolvedTheme(resolved: ResolvedTheme) {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  root.dataset.theme = resolved;
+  root.classList.toggle("dark", resolved === "dark");
+  root.style.colorScheme = resolved;
+}
+
+export function ThemeProvider({ children }: { children: React.ReactNode }) {
+  const [mode, setMode] = useState<ThemeMode>("system");
+  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>("dark");
+
+  // Hydrate saved theme preference on mount
   useEffect(() => {
-    const saved = window.localStorage.getItem("studioflow-theme");
-    if (saved === "light" || saved === "dark") {
-      setTheme(saved);
-      document.documentElement.classList.toggle("dark", saved === "dark");
-    } else {
-      const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-      const initial: Theme = prefersDark ? "dark" : "light";
-      setTheme(initial);
-      document.documentElement.classList.toggle("dark", initial === "dark");
-    }
+    const saved = window.localStorage.getItem(STORAGE_KEY);
+    const initialMode: ThemeMode =
+      saved === "light" || saved === "dark" || saved === "system"
+        ? saved
+        : "system";
+    setMode(initialMode);
+    const resolved: ResolvedTheme =
+      initialMode === "system" ? resolveSystemTheme() : initialMode;
+    setResolvedTheme(resolved);
+    applyResolvedTheme(resolved);
   }, []);
 
-  const toggleTheme = () => {
-    setTheme((prev) => {
-      const next: Theme = prev === "dark" ? "light" : "dark";
-      window.localStorage.setItem("studioflow-theme", next);
-      document.documentElement.classList.toggle("dark", next === "dark");
-      return next;
-    });
-  };
+  // Listen live to OS color-scheme changes while in "system" mode
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const sync = () => {
+      const nextResolved: ResolvedTheme =
+        mode === "system" ? (mq.matches ? "dark" : "light") : mode;
+      setResolvedTheme(nextResolved);
+      applyResolvedTheme(nextResolved);
+    };
+
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, [mode]);
+
+  const setThemeMode = useCallback((nextMode: ThemeMode) => {
+    setMode(nextMode);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(STORAGE_KEY, nextMode);
+    }
+    const nextResolved: ResolvedTheme =
+      nextMode === "system" ? resolveSystemTheme() : nextMode;
+    setResolvedTheme(nextResolved);
+    applyResolvedTheme(nextResolved);
+  }, []);
+
+  const cycleThemeMode = useCallback(() => {
+    const order: ThemeMode[] = ["dark", "light", "system"];
+    const next = order[(order.indexOf(mode) + 1) % order.length];
+    setThemeMode(next);
+  }, [mode, setThemeMode]);
+
+  const toggleTheme = useCallback(() => {
+    setThemeMode(resolvedTheme === "dark" ? "light" : "dark");
+  }, [resolvedTheme, setThemeMode]);
 
   return (
-    <ThemeContext.Provider value={{ theme, toggleTheme }}>
+    <ThemeContext.Provider
+      value={{
+        mode,
+        resolvedTheme,
+        theme: resolvedTheme,
+        setThemeMode,
+        cycleThemeMode,
+        toggleTheme,
+      }}
+    >
       {children}
     </ThemeContext.Provider>
   );

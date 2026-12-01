@@ -4,25 +4,61 @@ import React, { useEffect, useRef, useState } from "react";
 import WaveSurfer from "wavesurfer.js";
 import RegionsPlugin from "wavesurfer.js/dist/plugins/regions.esm.js";
 import {
-  ListOrdered,
+  AudioWaveform,
+  ChevronDown,
+  Download,
+  FileMusic,
+  Gauge,
+  LayoutGrid,
+  ListMusic,
+  Loader2,
+  Maximize2,
+  Mic2,
+  Minus,
   Music,
   Pause,
   Play,
+  Plus,
   Repeat,
   Repeat1,
   RotateCcw,
   Shuffle,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
+  SquarePlay,
   Volume2,
   VolumeX,
 } from "lucide-react";
 import { usePlayer } from "@/context/PlayerContext";
 import { useTheme } from "@/context/ThemeContext";
-import { getCoverUrl, getStreamUrl } from "@/lib/api";
+import { useToast } from "@/context/ToastContext";
+import {
+  api,
+  getCoverUrl,
+  getStreamUrl,
+  getTransposedReleaseBeaconUrl,
+  getTransposedStreamUrl,
+  resolveApiUrl,
+} from "@/lib/api";
+import { StemAudioEngine } from "@/lib/stemAudioEngine";
 import { formatPreciseTime, formatTime } from "@/lib/format";
+import type { RightPanelTab } from "@/components/RightPanel";
+import { Tooltip } from "@/components/Tooltip";
 
-export function PlayerBar() {
+interface PlayerBarProps {
+  rightPanelOpen: boolean;
+  rightPanelTab: RightPanelTab;
+  activeJobsCount: number;
+  onToggleRightTab: (tab: RightPanelTab) => void;
+}
+
+export function PlayerBar({
+  rightPanelOpen,
+  rightPanelTab,
+  activeJobsCount,
+  onToggleRightTab,
+}: PlayerBarProps) {
   const {
     currentTrack,
     isPlaying,
@@ -33,8 +69,29 @@ export function PlayerBar() {
     shuffle,
     repeat,
     abLoop,
-    isQueueOpen,
-    setIsQueueOpen,
+    isWaveformOpen,
+    isLyricsOpen,
+    isChordsOpen,
+    isStemsOpen,
+    isSheetOpen,
+    currentStems,
+    stemMixerState,
+    activeStemMixerPlayback,
+    transposeSemitones,
+    isTransposing,
+    playbackSpeed,
+    toggleWaveform,
+    toggleLyrics,
+    toggleChords,
+    toggleStems,
+    toggleSheet,
+    setIsTransposingState,
+    stepTranspose,
+    resetTranspose,
+    stepPlaybackSpeed,
+    resetPlaybackSpeed,
+    setIsFullscreenOpen,
+    setPeaks,
     registerController,
     setIsPlayingState,
     setCurrentTimeState,
@@ -42,6 +99,7 @@ export function PlayerBar() {
     togglePlay,
     playNext,
     playPrevious,
+    seekTo,
     setVolume,
     toggleMute,
     toggleShuffle,
@@ -52,7 +110,8 @@ export function PlayerBar() {
     clearABLoop,
     setABLoopBounds,
   } = usePlayer();
-  const { theme } = useTheme();
+  const { resolvedTheme } = useTheme();
+  const { showToast } = useToast();
 
   const waveformContainerRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -61,13 +120,31 @@ export function PlayerBar() {
   const abLoopRef = useRef(abLoop);
   const playNextRef = useRef(playNext);
   const setABLoopBoundsRef = useRef(setABLoopBounds);
+  const playbackSpeedRef = useRef(playbackSpeed);
+  const transposeSemitonesRef = useRef(transposeSemitones);
+  const isPlayingRef = useRef(isPlaying);
+  const volumeRef = useRef(volume);
+  const isMutedRef = useRef(isMuted);
+  const loadedSourceKeyRef = useRef<string>("");
+  const isSwappingSourceRef = useRef<boolean>(false);
+  const transposeSeqRef = useRef<number>(0);
+  const prevTrackIdRef = useRef<string | null>(null);
+  const transposedTrackIdsRef = useRef<Set<string>>(new Set());
+  const stemEngineRef = useRef<StemAudioEngine | null>(null);
+  const activeStemMixerPlaybackRef = useRef<boolean>(activeStemMixerPlayback);
   const [waveformReady, setWaveformReady] = useState(false);
 
   abLoopRef.current = abLoop;
   playNextRef.current = playNext;
   setABLoopBoundsRef.current = setABLoopBounds;
+  playbackSpeedRef.current = playbackSpeed;
+  transposeSemitonesRef.current = transposeSemitones;
+  isPlayingRef.current = isPlaying;
+  volumeRef.current = volume;
+  isMutedRef.current = isMuted;
+  activeStemMixerPlaybackRef.current = activeStemMixerPlayback;
 
-  // Initialize WaveSurfer bound to the real <audio> element (preserves HTTP Range seeking)
+  // Initialize WaveSurfer bound to persistent <audio> (HTTP Range + Repeat/Loop logic intact)
   useEffect(() => {
     const container = waveformContainerRef.current;
     const audioEl = audioRef.current;
@@ -83,9 +160,9 @@ export function PlayerBar() {
       barRadius: 2,
       cursorWidth: 2,
       normalize: true,
-      waveColor: theme === "dark" ? "#3f3f46" : "#d4d4d8",
-      progressColor: theme === "dark" ? "#60a5fa" : "#2563eb",
-      cursorColor: theme === "dark" ? "#e4e4e7" : "#18181b",
+      waveColor: "#4D4D4D",
+      progressColor: "#5C7DB3",
+      cursorColor: "#FFFFFF",
       plugins: [regions],
     });
 
@@ -96,6 +173,14 @@ export function PlayerBar() {
       setWaveformReady(true);
       if (Number.isFinite(dur) && dur > 0) {
         setDurationState(dur);
+      }
+      try {
+        const exported = ws.exportPeaks({ maxLength: 180 });
+        if (exported && exported[0] && exported[0].length > 0) {
+          setPeaks(Array.from(exported[0]));
+        }
+      } catch {
+        // Non-blocking peak export
       }
     });
 
@@ -111,8 +196,31 @@ export function PlayerBar() {
       }
     });
 
-    const onPlay = () => setIsPlayingState(true);
-    const onPause = () => setIsPlayingState(false);
+    // ResizeObserver for crisp redraws on window resize or panel collapse/expand
+    let resizeRaf = 0;
+    const observer = new ResizeObserver(() => {
+      if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
+      resizeRaf = window.requestAnimationFrame(() => {
+        if (wsRef.current && container.clientWidth > 0) {
+          wsRef.current.setOptions({ height: 44 });
+        }
+      });
+    });
+    observer.observe(container);
+
+    const onPlay = () => {
+      setIsPlayingState(true);
+      if (activeStemMixerPlaybackRef.current) {
+        audioEl.muted = true;
+        audioEl.volume = 0;
+        stemEngineRef.current?.playAt(audioEl.currentTime || 0);
+      }
+    };
+    const onPause = () => {
+      if (audioEl.ended || isSwappingSourceRef.current) return;
+      setIsPlayingState(false);
+      stemEngineRef.current?.pause();
+    };
     const onLoadedMeta = () => {
       if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
         setDurationState(audioEl.duration);
@@ -121,21 +229,61 @@ export function PlayerBar() {
     const onTimeUpdate = () => {
       const now = audioEl.currentTime;
       const loop = abLoopRef.current;
-      if (loop.active && loop.start !== null && loop.end !== null && now >= loop.end) {
+      if (
+        loop.active &&
+        loop.start !== null &&
+        loop.end !== null &&
+        loop.start < loop.end &&
+        now >= loop.end
+      ) {
         audioEl.currentTime = loop.start;
+        if (activeStemMixerPlaybackRef.current) {
+          stemEngineRef.current?.seekTo(loop.start);
+        }
+        try {
+          wsRef.current?.setTime(loop.start);
+        } catch {
+          // Ignore if waveform not decoded yet
+        }
         setCurrentTimeState(loop.start);
+        if (audioEl.paused) {
+          setIsPlayingState(true);
+          void audioEl.play().catch(() => {});
+        }
         return;
       }
       setCurrentTimeState(now);
     };
     const onEnded = () => {
+      stemEngineRef.current?.pause();
       const loop = abLoopRef.current;
-      if (loop.active && loop.start !== null && loop.end !== null) {
+      if (
+        loop.active &&
+        loop.start !== null &&
+        loop.end !== null &&
+        loop.start < loop.end
+      ) {
         audioEl.currentTime = loop.start;
+        if (activeStemMixerPlaybackRef.current) {
+          stemEngineRef.current?.seekTo(loop.start);
+        }
+        try {
+          wsRef.current?.setTime(loop.start);
+        } catch {
+          // Ignore if waveform not decoded yet
+        }
+        setCurrentTimeState(loop.start);
+        setIsPlayingState(true);
         void audioEl.play().catch(() => {});
         return;
       }
       playNextRef.current(true);
+    };
+
+    const onSeeked = () => {
+      if (activeStemMixerPlaybackRef.current) {
+        stemEngineRef.current?.seekTo(audioEl.currentTime || 0);
+      }
     };
 
     audioEl.addEventListener("play", onPlay);
@@ -143,6 +291,7 @@ export function PlayerBar() {
     audioEl.addEventListener("loadedmetadata", onLoadedMeta);
     audioEl.addEventListener("timeupdate", onTimeUpdate);
     audioEl.addEventListener("ended", onEnded);
+    audioEl.addEventListener("seeked", onSeeked);
 
     registerController({
       play: () => {
@@ -150,20 +299,46 @@ export function PlayerBar() {
       },
       pause: () => {
         audioEl.pause();
+        stemEngineRef.current?.pause();
       },
       seekTo: (seconds: number) => {
         audioEl.currentTime = seconds;
+        if (activeStemMixerPlaybackRef.current) {
+          stemEngineRef.current?.seekTo(seconds);
+        }
+        try {
+          wsRef.current?.setTime(seconds);
+        } catch {
+          // Non-blocking cursor sync
+        }
+      },
+      restart: () => {
+        audioEl.currentTime = 0;
+        if (activeStemMixerPlaybackRef.current) {
+          stemEngineRef.current?.seekTo(0);
+        }
+        try {
+          wsRef.current?.setTime(0);
+        } catch {
+          // Non-blocking cursor sync
+        }
+        setCurrentTimeState(0);
+        setIsPlayingState(true);
+        void audioEl.play().catch(() => {});
       },
       getCurrentTime: () => audioEl.currentTime || 0,
     });
 
     return () => {
+      if (resizeRaf) window.cancelAnimationFrame(resizeRaf);
+      observer.disconnect();
       registerController(null);
       audioEl.removeEventListener("play", onPlay);
       audioEl.removeEventListener("pause", onPause);
       audioEl.removeEventListener("loadedmetadata", onLoadedMeta);
       audioEl.removeEventListener("timeupdate", onTimeUpdate);
       audioEl.removeEventListener("ended", onEnded);
+      audioEl.removeEventListener("seeked", onSeeked);
       ws.destroy();
       wsRef.current = null;
       regionsRef.current = null;
@@ -171,37 +346,63 @@ export function PlayerBar() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // High-precision A-B loop check while playing (smoother than 250ms timeupdate)
+  // Re-measure waveform smoothly whenever the expandable drawer opens
   useEffect(() => {
-    if (!isPlaying || !abLoop.active || abLoop.start === null || abLoop.end === null) {
+    if (!isWaveformOpen) return;
+    const id = window.requestAnimationFrame(() => {
+      if (wsRef.current && waveformContainerRef.current?.clientWidth) {
+        wsRef.current.setOptions({ height: 44 });
+      }
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [isWaveformOpen]);
+
+  // High-precision A-B loop check while playing
+  useEffect(() => {
+    if (
+      !isPlaying ||
+      !abLoop.active ||
+      abLoop.start === null ||
+      abLoop.end === null ||
+      abLoop.start >= abLoop.end
+    ) {
       return;
     }
     let rafId = 0;
     const tick = () => {
       const audioEl = audioRef.current;
       const loop = abLoopRef.current;
-      if (audioEl && loop.active && loop.start !== null && loop.end !== null) {
+      if (
+        audioEl &&
+        loop.active &&
+        loop.start !== null &&
+        loop.end !== null &&
+        loop.start < loop.end
+      ) {
         if (audioEl.currentTime >= loop.end) {
           audioEl.currentTime = loop.start;
+          if (activeStemMixerPlaybackRef.current) {
+            stemEngineRef.current?.seekTo(loop.start);
+          }
+          try {
+            wsRef.current?.setTime(loop.start);
+          } catch {
+            // Non-blocking
+          }
           setCurrentTimeState(loop.start);
+          if (audioEl.paused) {
+            setIsPlayingState(true);
+            void audioEl.play().catch(() => {});
+          }
         }
       }
       rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isPlaying, abLoop.active, abLoop.start, abLoop.end, setCurrentTimeState]);
+  }, [isPlaying, abLoop.active, abLoop.start, abLoop.end, setCurrentTimeState, setIsPlayingState]);
 
-  // Update WaveSurfer palette on Light/Dark theme switch
-  useEffect(() => {
-    wsRef.current?.setOptions({
-      waveColor: theme === "dark" ? "#3f3f46" : "#d4d4d8",
-      progressColor: theme === "dark" ? "#60a5fa" : "#2563eb",
-      cursorColor: theme === "dark" ? "#e4e4e7" : "#18181b",
-    });
-  }, [theme]);
-
-  // Load new track when currentTrack changes
+  // Load new track when currentTrack changes (always direct native <audio>, zero Web Audio double routing)
   useEffect(() => {
     const audioEl = audioRef.current;
     const ws = wsRef.current;
@@ -209,8 +410,11 @@ export function PlayerBar() {
 
     regionsRef.current?.clearRegions();
     setWaveformReady(false);
+    isSwappingSourceRef.current = false;
 
     if (!currentTrack) {
+      loadedSourceKeyRef.current = "";
+      setIsTransposingState(false);
       audioEl.pause();
       audioEl.removeAttribute("src");
       audioEl.load();
@@ -218,23 +422,299 @@ export function PlayerBar() {
       return;
     }
 
-    const url = getStreamUrl(currentTrack.id);
-    audioEl.src = url;
-    audioEl.volume = isMuted ? 0 : volume;
-    void ws.load(url).catch(() => {});
-    if (isPlaying) {
+    const originalUrl = getStreamUrl(currentTrack.id);
+    loadedSourceKeyRef.current = `${currentTrack.id}:0`;
+    audioEl.src = originalUrl;
+    if (activeStemMixerPlaybackRef.current) {
+      audioEl.volume = 0;
+      audioEl.muted = true;
+    } else {
+      audioEl.volume = isMutedRef.current ? 0 : volumeRef.current;
+      audioEl.muted = isMutedRef.current;
+    }
+    audioEl.preservesPitch = true;
+    (audioEl as unknown as { webkitPreservesPitch?: boolean }).webkitPreservesPitch = true;
+    (audioEl as unknown as { mozPreservesPitch?: boolean }).mozPreservesPitch = true;
+    audioEl.playbackRate = playbackSpeedRef.current;
+    void ws.load(originalUrl).catch(() => {});
+
+    // If no pitch transposition is active, start playing immediately
+    if (isPlayingRef.current && transposeSemitonesRef.current === 0) {
       void audioEl.play().catch(() => {});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentTrack?.id]);
 
-  // Sync volume & mute to audio element
+  // Native pitch-preserving speed control (0.50x to 1.50x) synced 100% with WaveSurfer
   useEffect(() => {
     const audioEl = audioRef.current;
     if (!audioEl) return;
-    audioEl.volume = isMuted ? 0 : volume;
-    audioEl.muted = isMuted;
-  }, [volume, isMuted]);
+    audioEl.preservesPitch = true;
+    (audioEl as unknown as { webkitPreservesPitch?: boolean }).webkitPreservesPitch = true;
+    (audioEl as unknown as { mozPreservesPitch?: boolean }).mozPreservesPitch = true;
+    audioEl.playbackRate = playbackSpeed;
+  }, [playbackSpeed, currentTrack?.id]);
+
+  // Release temporary transposed .wav files automatically on track switch & browser tab close
+  useEffect(() => {
+    const prevId = prevTrackIdRef.current;
+    const nextId = currentTrack?.id ?? null;
+    if (prevId && prevId !== nextId && transposedTrackIdsRef.current.has(prevId)) {
+      transposedTrackIdsRef.current.delete(prevId);
+      void api.releaseTransposedCache({ trackId: prevId }).catch(() => {});
+    }
+    prevTrackIdRef.current = nextId;
+  }, [currentTrack?.id]);
+
+  useEffect(() => {
+    let beaconSent = false;
+    const releaseOnLeave = () => {
+      if (beaconSent || transposedTrackIdsRef.current.size === 0) return;
+      beaconSent = true;
+      transposedTrackIdsRef.current.clear();
+      try {
+        if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+          navigator.sendBeacon(getTransposedReleaseBeaconUrl());
+        }
+      } catch {
+        // Non-blocking unload cleanup
+      }
+    };
+    window.addEventListener("pagehide", releaseOnLeave);
+    window.addEventListener("beforeunload", releaseOnLeave);
+    return () => {
+      window.removeEventListener("pagehide", releaseOnLeave);
+      window.removeEventListener("beforeunload", releaseOnLeave);
+    };
+  }, []);
+
+  // Studio-quality backend Rubber Band pitch transposition (-12..+12 semitones) with seamless source swap
+  useEffect(() => {
+    const audioEl = audioRef.current;
+    if (!audioEl || !currentTrack) {
+      setIsTransposingState(false);
+      return;
+    }
+
+    const trackId = currentTrack.id;
+    const targetKey = `${trackId}:${transposeSemitones}`;
+    if (loadedSourceKeyRef.current === targetKey) {
+      setIsTransposingState(false);
+      return;
+    }
+
+    let cancelled = false;
+    const seq = ++transposeSeqRef.current;
+
+    const swapSourceSeamless = (nextUrl: string, keyVal: string) => {
+      if (cancelled || transposeSeqRef.current !== seq) return;
+      const savedTime = Number.isFinite(audioEl.currentTime) ? audioEl.currentTime : 0;
+      const shouldResume = !audioEl.paused || isPlayingRef.current;
+
+      isSwappingSourceRef.current = true;
+
+      const onReady = () => {
+        audioEl.removeEventListener("loadedmetadata", onReady);
+        audioEl.removeEventListener("canplay", onReady);
+        audioEl.removeEventListener("error", onErr);
+        if (cancelled || transposeSeqRef.current !== seq) {
+          isSwappingSourceRef.current = false;
+          return;
+        }
+        const dur = Number.isFinite(audioEl.duration) ? audioEl.duration : 0;
+        const clampedTime = dur > 0 ? Math.min(savedTime, Math.max(0, dur - 0.05)) : savedTime;
+        audioEl.preservesPitch = true;
+        (audioEl as unknown as { webkitPreservesPitch?: boolean }).webkitPreservesPitch = true;
+        (audioEl as unknown as { mozPreservesPitch?: boolean }).mozPreservesPitch = true;
+        audioEl.playbackRate = playbackSpeedRef.current;
+        if (activeStemMixerPlaybackRef.current) {
+          audioEl.volume = 0;
+          audioEl.muted = true;
+        } else {
+          audioEl.volume = isMutedRef.current ? 0 : volumeRef.current;
+          audioEl.muted = isMutedRef.current;
+        }
+        audioEl.currentTime = clampedTime;
+        try {
+          wsRef.current?.setTime(clampedTime);
+        } catch {
+          // Non-blocking cursor sync
+        }
+        loadedSourceKeyRef.current = keyVal;
+        isSwappingSourceRef.current = false;
+        if (shouldResume) {
+          setIsPlayingState(true);
+          void audioEl.play().catch(() => {});
+          if (activeStemMixerPlaybackRef.current) {
+            stemEngineRef.current?.playAt(clampedTime);
+          }
+        } else if (activeStemMixerPlaybackRef.current) {
+          stemEngineRef.current?.seekTo(clampedTime);
+        }
+        // Session-only temporary .wav cache cleanup once <audio> has switched cleanly
+        if (keyVal.endsWith(":0")) {
+          if (transposedTrackIdsRef.current.has(trackId)) {
+            transposedTrackIdsRef.current.delete(trackId);
+            void api.releaseTransposedCache({ trackId }).catch(() => {});
+          }
+        } else {
+          void api
+            .releaseTransposedCache({ trackId, keepSemitones: transposeSemitones })
+            .catch(() => {});
+        }
+      };
+
+      const onErr = () => {
+        audioEl.removeEventListener("loadedmetadata", onReady);
+        audioEl.removeEventListener("canplay", onReady);
+        audioEl.removeEventListener("error", onErr);
+        isSwappingSourceRef.current = false;
+      };
+
+      audioEl.addEventListener("loadedmetadata", onReady);
+      audioEl.addEventListener("canplay", onReady);
+      audioEl.addEventListener("error", onErr);
+      audioEl.src = nextUrl;
+      audioEl.load();
+    };
+
+    if (transposeSemitones === 0) {
+      setIsTransposingState(false);
+      swapSourceSeamless(getStreamUrl(trackId), targetKey);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setIsTransposingState(true);
+    const debounceId = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const res = await api.prepareTransposedAudio(trackId, transposeSemitones);
+          if (cancelled || transposeSeqRef.current !== seq) return;
+          transposedTrackIdsRef.current.add(trackId);
+          const nextUrl =
+            resolveApiUrl(res.stream_url) ??
+            getTransposedStreamUrl(trackId, transposeSemitones);
+          swapSourceSeamless(nextUrl, targetKey);
+        } catch (err) {
+          if (!cancelled && transposeSeqRef.current === seq) {
+            showToast(
+              err instanceof Error
+                ? err.message
+                : "Could not render transposed audio.",
+              "error"
+            );
+          }
+        } finally {
+          if (!cancelled && transposeSeqRef.current === seq) {
+            setIsTransposingState(false);
+          }
+        }
+      })();
+    }, 260);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(debounceId);
+    };
+  }, [currentTrack?.id, transposeSemitones, setIsPlayingState, setIsTransposingState, showToast]);
+
+  // Initialize & dispose synchronized 6-Stem Web Audio Engine
+  useEffect(() => {
+    const engine = new StemAudioEngine();
+    stemEngineRef.current = engine;
+    return () => {
+      engine.dispose();
+      stemEngineRef.current = null;
+    };
+  }, []);
+
+  // Lazy 6-stem Web Audio handoff: only attach stem streams while Mixer is active,
+  // and immediately unload/abort all 6 streams when disengaged (eliminates socket starvation on Re-separate)
+  useEffect(() => {
+    const audioEl = audioRef.current;
+    const engine = stemEngineRef.current;
+    if (!audioEl || !engine) return;
+
+    const canRunMixer = Boolean(
+      activeStemMixerPlayback &&
+        currentTrack &&
+        currentStems &&
+        currentStems.track_id === currentTrack.id &&
+        currentStems.status === "completed" &&
+        currentStems.stems.length > 0
+    );
+
+    if (canRunMixer && currentTrack && currentStems) {
+      audioEl.muted = true;
+      audioEl.volume = 0;
+      const versionTag = currentStems.updated_at ?? currentStems.created_at ?? "";
+      engine.loadStems(currentTrack.id, currentStems.stems, versionTag);
+      engine.setPlaybackRate(playbackSpeedRef.current);
+      engine.applyMix(stemMixerState, volumeRef.current, isMutedRef.current);
+      if (!audioEl.paused || isPlayingRef.current) {
+        engine.playAt(audioEl.currentTime || 0);
+      } else {
+        engine.seekTo(audioEl.currentTime || 0);
+      }
+    } else {
+      engine.unload();
+      audioEl.muted = isMutedRef.current;
+      audioEl.volume = isMutedRef.current ? 0 : volumeRef.current;
+      if (isPlayingRef.current && audioEl.paused && audioEl.src) {
+        void audioEl.play().catch(() => {});
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    activeStemMixerPlayback,
+    currentTrack?.id,
+    currentStems?.status,
+    currentStems?.stems.length,
+    currentStems?.updated_at,
+  ]);
+
+  // Apply zero-click per-stem Volume / Mute / Solo and Master Volume to StemAudioEngine
+  useEffect(() => {
+    stemEngineRef.current?.applyMix(stemMixerState, volume, isMuted);
+  }, [stemMixerState, volume, isMuted]);
+
+  // Keep all 6 stems locked to native pitch-preserving playbackSpeed
+  useEffect(() => {
+    stemEngineRef.current?.setPlaybackRate(playbackSpeed);
+  }, [playbackSpeed]);
+
+  // Periodic < 25ms drift & dry-audio mute guard while 6-stem mixer playback is active
+  useEffect(() => {
+    if (!activeStemMixerPlayback || !isPlaying) return;
+    const id = window.setInterval(() => {
+      const audioEl = audioRef.current;
+      if (audioEl) {
+        if (!audioEl.muted || audioEl.volume !== 0) {
+          audioEl.muted = true;
+          audioEl.volume = 0;
+        }
+        if (!audioEl.paused) {
+          stemEngineRef.current?.syncDrift(audioEl.currentTime || 0);
+        }
+      }
+    }, 400);
+    return () => window.clearInterval(id);
+  }, [activeStemMixerPlayback, isPlaying]);
+
+  // Sync volume & mute to master audio element (kept muted when 6-stem mixer is producing audio)
+  useEffect(() => {
+    const audioEl = audioRef.current;
+    if (!audioEl) return;
+    if (activeStemMixerPlayback) {
+      audioEl.volume = 0;
+      audioEl.muted = true;
+    } else {
+      audioEl.volume = isMuted ? 0 : volume;
+      audioEl.muted = isMuted;
+    }
+  }, [volume, isMuted, activeStemMixerPlayback]);
 
   // Render A-B Loop region & marker on WaveSurfer
   useEffect(() => {
@@ -250,8 +730,8 @@ export function PlayerBar() {
         start: abLoop.start,
         end: abLoop.end,
         color: abLoop.active
-          ? "rgba(59, 130, 246, 0.28)"
-          : "rgba(148, 163, 184, 0.22)",
+          ? "rgba(40, 66, 123, 0.44)"
+          : "rgba(179, 179, 179, 0.22)",
         drag: true,
         resize: true,
       });
@@ -259,7 +739,7 @@ export function PlayerBar() {
       regions.addRegion({
         id: "ab-start-marker",
         start: abLoop.start,
-        color: "rgba(59, 130, 246, 0.9)",
+        color: "rgba(92, 125, 179, 0.9)",
         drag: false,
         resize: false,
       });
@@ -267,229 +747,698 @@ export function PlayerBar() {
   }, [abLoop.start, abLoop.end, abLoop.active, currentTrack, waveformReady]);
 
   const cover = currentTrack ? getCoverUrl(currentTrack) : null;
+  const totalDuration = duration || currentTrack?.duration_sec || 0;
+  const progressPct =
+    totalDuration > 0 ? Math.min(100, Math.max(0, (currentTime / totalDuration) * 100)) : 0;
   const hasLoopBounds = abLoop.start !== null && abLoop.end !== null;
+  const loopStartPct =
+    totalDuration > 0 && abLoop.start !== null ? (abLoop.start / totalDuration) * 100 : 0;
+  const loopWidthPct =
+    totalDuration > 0 && abLoop.start !== null && abLoop.end !== null
+      ? Math.max(0.5, ((abLoop.end - abLoop.start) / totalDuration) * 100)
+      : 0;
+  const effectiveVolume = isMuted ? 0 : volume;
+
+  const repeatTooltip =
+    repeat === "off"
+      ? "Enable repeat"
+      : repeat === "all"
+        ? "Enable repeat one"
+        : "Disable repeat";
+
+  const handleSeekBarClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!currentTrack || totalDuration <= 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    seekTo(ratio * totalDuration);
+  };
+
+  // Keep WaveSurfer waveform bar contrast aligned with active Light/Dark theme
+  useEffect(() => {
+    const ws = wsRef.current;
+    if (!ws) return;
+    if (resolvedTheme === "light") {
+      ws.setOptions({
+        waveColor: "#CBD5E1",
+        progressColor: "#1A2751",
+        cursorColor: "#0F172A",
+      });
+    } else {
+      ws.setOptions({
+        waveColor: "#4D4D4D",
+        progressColor: "#5C7DB3",
+        cursorColor: "#FFFFFF",
+      });
+    }
+  }, [resolvedTheme]);
 
   return (
-    <footer className="shrink-0 border-t border-zinc-200 bg-white/95 px-4 py-3 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/95">
+    <footer className="shrink-0 bg-[var(--bg-base)] px-2 pb-2 pt-0.5">
       <audio ref={audioRef} crossOrigin="anonymous" preload="metadata" className="hidden" />
 
-      <div className="mx-auto flex max-w-screen-2xl flex-col gap-2.5">
-        {/* Top row: Interactive Waveform + Time */}
-        <div className="flex items-center gap-3">
-          <span className="w-10 text-right font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
-            {formatTime(currentTime)}
-          </span>
+      {/* Expandable Practice Drawer: WaveSurfer + A-B Loop + Pitch Transpose + Speed */}
+      <div
+        className={`overflow-hidden transition-[max-height,opacity,margin] duration-200 ${
+          isWaveformOpen
+            ? "mb-1.5 max-h-[240px] opacity-100"
+            : "pointer-events-none mb-0 max-h-0 opacity-0"
+        }`}
+      >
+        <div className="marble-panel rounded-2xl border border-[var(--border-panel)] bg-[var(--bg-panel)] px-4 py-2.5 shadow-[var(--panel-shadow)]">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <AudioWaveform className="h-4 w-4 text-[var(--accent-text)]" />
+              <span className="text-xs font-bold text-[var(--text-primary)]">
+                Practice Deck
+              </span>
+              {isTransposing && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#7185A8]/40 bg-[#1A2751]/85 px-2.5 py-0.5 text-[11px] font-semibold text-[#F2F4F8]">
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  Tuning pitch...
+                </span>
+              )}
+              {(abLoop.start !== null || abLoop.end !== null) && (
+                <span className="marble-blue-accent rounded-full border border-[#7185A8]/40 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-[#F2F4F8]">
+                  A: {formatPreciseTime(abLoop.start)}
+                  {hasLoopBounds ? ` – B: ${formatPreciseTime(abLoop.end)}` : " – ..."}
+                </span>
+              )}
+            </div>
 
-          <div className="relative flex-1 overflow-hidden rounded-md bg-zinc-100/80 px-2 py-1 dark:bg-zinc-900">
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Real-Time Pitch Transpose (-12 to +12 semitones) */}
+              <div className="inline-flex items-center gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5">
+                <span className="hidden items-center gap-1 pl-2 pr-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-subdued)] sm:inline-flex">
+                  <SlidersHorizontal className="h-3 w-3 text-[var(--accent-text)]" />
+                  Pitch
+                </span>
+                <Tooltip content="Transpose down (-1 semitone)">
+                  <button
+                    type="button"
+                    disabled={transposeSemitones <= -12}
+                    onClick={() => stepTranspose(-1)}
+                    aria-label="Transpose down"
+                    className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-35"
+                  >
+                    <Minus className="h-3 w-3" />
+                  </button>
+                </Tooltip>
+                <Tooltip content="Reset pitch (0 semitones)">
+                  <button
+                    type="button"
+                    onClick={resetTranspose}
+                    aria-label="Reset pitch"
+                    className={`min-w-[44px] rounded-full px-1.5 py-0.5 text-center text-[11px] font-semibold tabular-nums transition-colors ${
+                      transposeSemitones !== 0
+                        ? "bg-[#28427B] text-white"
+                        : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    {transposeSemitones > 0
+                      ? `+${transposeSemitones}`
+                      : transposeSemitones}{" "}
+                    st
+                  </button>
+                </Tooltip>
+                <Tooltip content="Transpose up (+1 semitone)">
+                  <button
+                    type="button"
+                    disabled={transposeSemitones >= 12}
+                    onClick={() => stepTranspose(1)}
+                    aria-label="Transpose up"
+                    className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-35"
+                  >
+                    <Plus className="h-3 w-3" />
+                  </button>
+                </Tooltip>
+              </div>
+
+              {/* Real-Time Pitch-Preserving Speed (0.50x to 1.50x) */}
+              <div className="inline-flex items-center gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-0.5">
+                <span className="hidden items-center gap-1 pl-2 pr-1 text-[10px] font-bold uppercase tracking-wider text-[var(--text-subdued)] sm:inline-flex">
+                  <Gauge className="h-3 w-3 text-[var(--accent-text)]" />
+                  Speed
+                </span>
+                <Tooltip content="Playback speed slower (-0.05x)">
+                  <button
+                    type="button"
+                    disabled={playbackSpeed <= 0.5}
+                    onClick={() => stepPlaybackSpeed(-0.05)}
+                    aria-label="Decrease playback speed"
+                    className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-35"
+                  >
+                    <Minus className="h-3 w-3" />
+                  </button>
+                </Tooltip>
+                <Tooltip content="Playback speed (click to reset to 1.00x)">
+                  <button
+                    type="button"
+                    onClick={resetPlaybackSpeed}
+                    aria-label="Reset playback speed"
+                    className={`min-w-[46px] rounded-full px-1.5 py-0.5 text-center text-[11px] font-semibold tabular-nums transition-colors ${
+                      Math.abs(playbackSpeed - 1) > 0.001
+                        ? "bg-[#28427B] text-white"
+                        : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    {playbackSpeed.toFixed(2)}x
+                  </button>
+                </Tooltip>
+                <Tooltip content="Playback speed faster (+0.05x)">
+                  <button
+                    type="button"
+                    disabled={playbackSpeed >= 1.5}
+                    onClick={() => stepPlaybackSpeed(0.05)}
+                    aria-label="Increase playback speed"
+                    className="flex h-6 w-6 items-center justify-center rounded-full text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-35"
+                  >
+                    <Plus className="h-3 w-3" />
+                  </button>
+                </Tooltip>
+              </div>
+
+              {/* A-B Loop Controls */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Tooltip content="Set loop start point (A)">
+                  <button
+                    type="button"
+                    disabled={!currentTrack}
+                    onClick={setLoopPointA}
+                    className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                  >
+                    Set A
+                  </button>
+                </Tooltip>
+                <Tooltip content="Set loop end point (B)">
+                  <button
+                    type="button"
+                    disabled={!currentTrack}
+                    onClick={setLoopPointB}
+                    className="rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                  >
+                    Set B
+                  </button>
+                </Tooltip>
+                <Tooltip
+                  content={abLoop.active ? "Disable A-B loop" : "Enable A-B loop"}
+                  shortcut="L"
+                >
+                  <button
+                    type="button"
+                    disabled={!currentTrack}
+                    onClick={toggleABLoop}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition-colors disabled:opacity-40 ${
+                      abLoop.active
+                        ? "marble-blue-accent border border-[#7185A8]/45 text-[#F2F4F8]"
+                        : "bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    Loop A-B
+                  </button>
+                </Tooltip>
+                {(abLoop.start !== null || abLoop.end !== null) && (
+                  <Tooltip content="Clear A-B loop">
+                    <button
+                      type="button"
+                      onClick={clearABLoop}
+                      aria-label="Clear A-B Loop"
+                      className="rounded-full p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </button>
+                  </Tooltip>
+                )}
+                <Tooltip content="Hide Practice Deck">
+                  <button
+                    type="button"
+                    onClick={toggleWaveform}
+                    aria-label="Hide waveform drawer"
+                    className="ml-0.5 rounded-full p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <ChevronDown className="h-4 w-4" />
+                  </button>
+                </Tooltip>
+              </div>
+            </div>
+          </div>
+
+          <div className="relative overflow-hidden rounded-xl border border-[var(--border-panel)] bg-[var(--bg-elevated)] px-2.5 py-1">
             <div ref={waveformContainerRef} className="w-full cursor-pointer" />
             {!currentTrack && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-zinc-400 dark:text-zinc-500">
-                Select a track to display waveform
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-[var(--text-subdued)]">
+                Select a track to display interactive waveform
               </div>
             )}
           </div>
+        </div>
+      </div>
 
-          <span className="w-10 font-mono text-[11px] tabular-nums text-zinc-500 dark:text-zinc-400">
-            {formatTime(duration || currentTrack?.duration_sec || 0)}
-          </span>
+      {/* StudioFlow Floating Docked Playback Capsule */}
+      <div className="marble-panel rounded-2xl border border-[var(--border-panel)] bg-[var(--bg-panel)] px-3 py-2.5 shadow-[var(--panel-shadow)] sm:px-4">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3 md:grid-cols-[minmax(180px,28%)_minmax(280px,42%)_minmax(190px,30%)]">
+          {/* LEFT: 52x52 Cover Art + Title/Artist */}
+          <div className="flex min-w-0 items-center gap-3">
+            <Tooltip content="Now Playing view">
+              <button
+                type="button"
+                onClick={() => onToggleRightTab("now_playing")}
+                aria-label="Open Now Playing view"
+                className="group relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[var(--border-panel)] bg-[var(--bg-card)] sm:h-13 sm:w-13"
+              >
+                {cover ? (
+                  <img
+                    src={cover}
+                    alt={currentTrack?.title ?? "Cover"}
+                    className="h-full w-full object-cover transition-transform group-hover:scale-105"
+                  />
+                ) : (
+                  <Music className="h-5 w-5 text-[var(--text-subdued)]" />
+                )}
+              </button>
+            </Tooltip>
+
+            <div className="min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => onToggleRightTab("now_playing")}
+                className="block max-w-full truncate text-left text-sm font-semibold text-[var(--text-primary)] hover:underline"
+              >
+                {currentTrack ? currentTrack.title : "No track playing"}
+              </button>
+              <p className="truncate text-xs text-[var(--text-secondary)]">
+                {currentTrack
+                  ? currentTrack.artist
+                  : "Upload or import audio to start"}
+              </p>
+            </div>
+          </div>
+
+          {/* CENTER (Desktop/Tablet): Transport + Slim Pill Seekbar */}
+          <div className="hidden min-w-0 flex-col items-center gap-1.5 md:flex">
+            {/* Transport Buttons */}
+            <div className="flex items-center gap-3">
+              <Tooltip content={shuffle ? "Disable shuffle" : "Enable shuffle"}>
+                <button
+                  type="button"
+                  onClick={toggleShuffle}
+                  aria-label="Toggle shuffle"
+                  className={`relative rounded-full p-1.5 transition-colors ${
+                    shuffle
+                      ? "text-[var(--accent-text)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Shuffle className="h-4 w-4" />
+                  {shuffle && (
+                    <span className="absolute bottom-0 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[var(--accent-text)]" />
+                  )}
+                </button>
+              </Tooltip>
+
+              <Tooltip content="Previous">
+                <button
+                  type="button"
+                  disabled={!currentTrack}
+                  onClick={playPrevious}
+                  aria-label="Previous track"
+                  className="rounded-full p-1.5 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-35"
+                >
+                  <SkipBack className="h-4 w-4 fill-current" />
+                </button>
+              </Tooltip>
+
+              <Tooltip content={isPlaying ? "Pause" : "Play"} shortcut="Space">
+                <button
+                  type="button"
+                  disabled={!currentTrack}
+                  onClick={togglePlay}
+                  aria-label={isPlaying ? "Pause" : "Play"}
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--pill-primary-bg)] text-[var(--pill-primary-fg)] shadow-md transition-transform hover:scale-105 disabled:opacity-40"
+                >
+                  {isPlaying ? (
+                    <Pause className="h-4 w-4 fill-current" />
+                  ) : (
+                    <Play className="h-4 w-4 translate-x-[1px] fill-current" />
+                  )}
+                </button>
+              </Tooltip>
+
+              <Tooltip content="Next">
+                <button
+                  type="button"
+                  disabled={!currentTrack}
+                  onClick={() => playNext(false)}
+                  aria-label="Next track"
+                  className="rounded-full p-1.5 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)] disabled:opacity-35"
+                >
+                  <SkipForward className="h-4 w-4 fill-current" />
+                </button>
+              </Tooltip>
+
+              <Tooltip content={repeatTooltip}>
+                <button
+                  type="button"
+                  onClick={cycleRepeat}
+                  aria-label={repeatTooltip}
+                  className={`relative rounded-full p-1.5 transition-colors ${
+                    repeat !== "off"
+                      ? "text-[var(--accent-text)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {repeat === "one" ? (
+                    <Repeat1 className="h-4 w-4" />
+                  ) : (
+                    <Repeat className="h-4 w-4" />
+                  )}
+                  {repeat !== "off" && (
+                    <span className="absolute bottom-0 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[var(--accent-text)]" />
+                  )}
+                </button>
+              </Tooltip>
+            </div>
+
+            {/* Slim Pill Seekbar */}
+            <div className="flex w-full max-w-[540px] items-center gap-2.5">
+              <span className="w-9 text-right text-[11px] tabular-nums text-[var(--text-secondary)]">
+                {formatTime(currentTime)}
+              </span>
+
+              <div
+                onClick={handleSeekBarClick}
+                role="slider"
+                aria-label="Seek audio position"
+                aria-valuemin={0}
+                aria-valuemax={Math.round(totalDuration)}
+                aria-valuenow={Math.round(currentTime)}
+                tabIndex={0}
+                className="group relative flex h-4 flex-1 cursor-pointer items-center"
+              >
+                <div className="relative h-1 w-full overflow-hidden rounded-full bg-[var(--progress-track)]">
+                  {hasLoopBounds && (
+                    <div
+                      className="absolute inset-y-0 bg-[#5C7DB3]/55"
+                      style={{
+                        left: `${loopStartPct}%`,
+                        width: `${loopWidthPct}%`,
+                      }}
+                    />
+                  )}
+                  <div
+                    className="h-full rounded-full bg-[var(--text-primary)] transition-colors group-hover:bg-[var(--accent-text)]"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+                <div
+                  className="pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--text-primary)] opacity-0 shadow transition-opacity group-hover:opacity-100"
+                  style={{ left: `${progressPct}%` }}
+                />
+              </div>
+
+              <span className="w-9 text-[11px] tabular-nums text-[var(--text-secondary)]">
+                {formatTime(totalDuration)}
+              </span>
+            </div>
+          </div>
+
+          {/* RIGHT: Segmented Studio Tool Dock Cluster + Volume + Fullscreen */}
+          <div className="flex items-center justify-end gap-1.5">
+            {/* Mobile Inline Play + Next */}
+            <div className="flex items-center gap-1 md:hidden">
+              <Tooltip content={isPlaying ? "Pause" : "Play"} shortcut="Space">
+                <button
+                  type="button"
+                  disabled={!currentTrack}
+                  onClick={togglePlay}
+                  aria-label={isPlaying ? "Pause" : "Play"}
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--pill-primary-bg)] text-[var(--pill-primary-fg)] disabled:opacity-40"
+                >
+                  {isPlaying ? (
+                    <Pause className="h-4 w-4 fill-current" />
+                  ) : (
+                    <Play className="h-4 w-4 translate-x-[1px] fill-current" />
+                  )}
+                </button>
+              </Tooltip>
+              <Tooltip content="Next">
+                <button
+                  type="button"
+                  disabled={!currentTrack}
+                  onClick={() => playNext(false)}
+                  aria-label="Next track"
+                  className="rounded-full p-2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                >
+                  <SkipForward className="h-4 w-4 fill-current" />
+                </button>
+              </Tooltip>
+            </div>
+
+            {/* Active Transpose / Speed Modifier Pills */}
+            {(transposeSemitones !== 0 || Math.abs(playbackSpeed - 1) > 0.001) && (
+              <div className="hidden items-center gap-1 md:flex">
+                {transposeSemitones !== 0 && (
+                  <Tooltip
+                    content={
+                      isTransposing
+                        ? "Tuning pitch via Rubber Band..."
+                        : "Active pitch transpose (click to reset to 0)"
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={resetTranspose}
+                      className="inline-flex items-center gap-1 rounded-full bg-[#28427B] px-2 py-0.5 text-[11px] font-medium tabular-nums text-white"
+                    >
+                      {isTransposing && (
+                        <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                      )}
+                      {transposeSemitones > 0
+                        ? `+${transposeSemitones}`
+                        : transposeSemitones}
+                      st
+                    </button>
+                  </Tooltip>
+                )}
+                {Math.abs(playbackSpeed - 1) > 0.001 && (
+                  <Tooltip content="Active playback speed (click to reset to 1.00x)">
+                    <button
+                      type="button"
+                      onClick={resetPlaybackSpeed}
+                      className="rounded-full bg-[#28427B] px-2 py-0.5 text-[11px] font-medium tabular-nums text-white"
+                    >
+                      {playbackSpeed.toFixed(2)}x
+                    </button>
+                  </Tooltip>
+                )}
+              </div>
+            )}
+
+            {/* Segmented Musician Tool Cluster */}
+            <div className="flex items-center gap-0.5 rounded-full border border-[var(--border-panel)] bg-[var(--bg-elevated)] p-0.5">
+              <Tooltip content={isChordsOpen ? "Hide Chords" : "Show Chords"}>
+                <button
+                  type="button"
+                  onClick={toggleChords}
+                  aria-label={isChordsOpen ? "Hide Chords" : "Show Chords"}
+                  className={`relative rounded-full p-1.5 transition-colors ${
+                    isChordsOpen
+                      ? "marble-blue-accent text-[#F2F4F8]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+
+              <Tooltip content={isLyricsOpen ? "Hide lyrics" : "Show lyrics"}>
+                <button
+                  type="button"
+                  onClick={toggleLyrics}
+                  aria-label={isLyricsOpen ? "Hide lyrics" : "Show lyrics"}
+                  className={`relative rounded-full p-1.5 transition-colors ${
+                    isLyricsOpen
+                      ? "marble-blue-accent text-[#F2F4F8]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Mic2 className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+
+              <Tooltip content="Stem Mixer">
+                <button
+                  type="button"
+                  onClick={toggleStems}
+                  aria-label={isStemsOpen ? "Hide Stem Mixer" : "Show Stem Mixer"}
+                  className={`relative rounded-full p-1.5 transition-colors ${
+                    isStemsOpen
+                      ? "marble-blue-accent text-[#F2F4F8]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  {activeStemMixerPlayback && !isStemsOpen && (
+                    <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-[var(--accent-text)]" />
+                  )}
+                </button>
+              </Tooltip>
+
+              <Tooltip content="Sheet Music">
+                <button
+                  type="button"
+                  onClick={toggleSheet}
+                  aria-label={isSheetOpen ? "Hide Sheet Music" : "Show Sheet Music"}
+                  className={`relative rounded-full p-1.5 transition-colors ${
+                    isSheetOpen
+                      ? "marble-blue-accent text-[#F2F4F8]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <FileMusic className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+
+              <Tooltip content={isWaveformOpen ? "Hide Practice Deck" : "Show Waveform, Pitch & Speed"}>
+                <button
+                  type="button"
+                  onClick={toggleWaveform}
+                  aria-label={isWaveformOpen ? "Hide Waveform" : "Show Waveform"}
+                  className={`relative rounded-full p-1.5 transition-colors ${
+                    isWaveformOpen ||
+                    abLoop.active ||
+                    transposeSemitones !== 0 ||
+                    Math.abs(playbackSpeed - 1) > 0.001
+                      ? "marble-blue-accent text-[#F2F4F8]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <AudioWaveform className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+
+              <Tooltip content="Now Playing view" className="hidden sm:inline-flex">
+                <button
+                  type="button"
+                  onClick={() => onToggleRightTab("now_playing")}
+                  aria-label="Now Playing view"
+                  className={`relative rounded-full p-1.5 transition-colors ${
+                    rightPanelOpen && rightPanelTab === "now_playing"
+                      ? "marble-blue-accent text-[#F2F4F8]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <SquarePlay className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+
+              <Tooltip content="Queue">
+                <button
+                  type="button"
+                  onClick={() => onToggleRightTab("queue")}
+                  aria-label="Queue"
+                  className={`relative rounded-full p-1.5 transition-colors ${
+                    rightPanelOpen && rightPanelTab === "queue"
+                      ? "marble-blue-accent text-[#F2F4F8]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <ListMusic className="h-3.5 w-3.5" />
+                </button>
+              </Tooltip>
+
+              <Tooltip content="Downloads & Jobs" className="hidden lg:inline-flex">
+                <button
+                  type="button"
+                  onClick={() => onToggleRightTab("downloads")}
+                  aria-label="Downloads and Jobs"
+                  className={`relative rounded-full p-1.5 transition-colors ${
+                    rightPanelOpen && rightPanelTab === "downloads"
+                      ? "marble-blue-accent text-[#F2F4F8]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  {activeJobsCount > 0 && (
+                    <span className="absolute right-0.5 top-0.5 h-2 w-2 rounded-full bg-[var(--accent-text)]" />
+                  )}
+                </button>
+              </Tooltip>
+            </div>
+
+            {/* Volume Control (Desktop) */}
+            <div className="hidden items-center gap-1.5 xl:flex">
+              <Tooltip
+                content={isMuted || effectiveVolume === 0 ? "Unmute" : "Mute"}
+                shortcut="M"
+              >
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  aria-label={isMuted ? "Unmute" : "Mute"}
+                  className="rounded-full p-1.5 text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                >
+                  {effectiveVolume === 0 ? (
+                    <VolumeX className="h-4 w-4" />
+                  ) : (
+                    <Volume2 className="h-4 w-4" />
+                  )}
+                </button>
+              </Tooltip>
+
+              <div className="group relative flex h-4 w-20 items-center">
+                <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--progress-track)]">
+                  <div
+                    className="h-full rounded-full bg-[var(--text-primary)] transition-colors group-hover:bg-[var(--accent-text)]"
+                    style={{ width: `${effectiveVolume * 100}%` }}
+                  />
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={effectiveVolume}
+                  onChange={(e) => setVolume(Number(e.target.value))}
+                  aria-label="Volume"
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                />
+              </div>
+            </div>
+
+            {/* Full-Screen Expand Button */}
+            <Tooltip content="Expand Now Playing">
+              <button
+                type="button"
+                disabled={!currentTrack}
+                onClick={() => setIsFullscreenOpen(true)}
+                aria-label="Expand Now Playing"
+                className="rounded-full p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+              >
+                <Maximize2 className="h-4 w-4" />
+              </button>
+            </Tooltip>
+          </div>
         </div>
 
-        {/* Bottom row: Track Info | Transport + A-B Loop | Volume + Queue */}
-        <div className="grid grid-cols-1 items-center gap-3 md:grid-cols-[240px_1fr_220px]">
-          {/* Left: Current Track */}
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-900">
-              {cover ? (
-                <img
-                  src={cover}
-                  alt={currentTrack?.title ?? "Cover"}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <Music className="h-4 w-4 text-zinc-400" />
-              )}
-            </div>
-            <div className="min-w-0">
-              <p className="truncate text-sm font-medium text-zinc-900 dark:text-zinc-100">
-                {currentTrack ? currentTrack.title : "No track playing"}
-              </p>
-              <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">
-                {currentTrack ? currentTrack.artist : "Upload or select audio to play"}
-              </p>
+        {/* Mobile Compact Slim Seekbar (< 768px) */}
+        <div className="mt-2 flex items-center gap-2 md:hidden">
+          <span className="w-8 text-right text-[10px] tabular-nums text-[var(--text-secondary)]">
+            {formatTime(currentTime)}
+          </span>
+          <div
+            onClick={handleSeekBarClick}
+            className="relative flex h-3 flex-1 cursor-pointer items-center"
+          >
+            <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--progress-track)]">
+              <div
+                className="h-full rounded-full bg-[var(--accent-text)]"
+                style={{ width: `${progressPct}%` }}
+              />
             </div>
           </div>
-
-          {/* Center: Transport & A-B Loop */}
-          <div className="flex flex-wrap items-center justify-center gap-4">
-            {/* Transport */}
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={toggleShuffle}
-                title={shuffle ? "Shuffle On" : "Shuffle Off"}
-                aria-label="Toggle shuffle"
-                className={`rounded-md p-1.5 transition-colors ${
-                  shuffle
-                    ? "bg-blue-100 text-blue-700 dark:bg-blue-950/70 dark:text-blue-400"
-                    : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                }`}
-              >
-                <Shuffle className="h-4 w-4" />
-              </button>
-
-              <button
-                type="button"
-                disabled={!currentTrack}
-                onClick={playPrevious}
-                title="Previous track"
-                aria-label="Previous track"
-                className="rounded-md p-1.5 text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-zinc-800"
-              >
-                <SkipBack className="h-4 w-4 fill-current" />
-              </button>
-
-              <button
-                type="button"
-                disabled={!currentTrack}
-                onClick={togglePlay}
-                title={isPlaying ? "Pause (Space)" : "Play (Space)"}
-                aria-label={isPlaying ? "Pause" : "Play"}
-                className="flex h-9 w-9 items-center justify-center rounded-full bg-zinc-900 text-white transition-transform hover:scale-105 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900"
-              >
-                {isPlaying ? (
-                  <Pause className="h-4 w-4 fill-current" />
-                ) : (
-                  <Play className="h-4 w-4 translate-x-[1px] fill-current" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                disabled={!currentTrack}
-                onClick={() => playNext(false)}
-                title="Next track"
-                aria-label="Next track"
-                className="rounded-md p-1.5 text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 dark:text-zinc-300 dark:hover:bg-zinc-800"
-              >
-                <SkipForward className="h-4 w-4 fill-current" />
-              </button>
-
-              <button
-                type="button"
-                onClick={cycleRepeat}
-                title={`Repeat: ${repeat}`}
-                aria-label={`Repeat mode ${repeat}`}
-                className={`rounded-md p-1.5 transition-colors ${
-                  repeat !== "off"
-                    ? "bg-blue-100 text-blue-700 dark:bg-blue-950/70 dark:text-blue-400"
-                    : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                }`}
-              >
-                {repeat === "one" ? (
-                  <Repeat1 className="h-4 w-4" />
-                ) : (
-                  <Repeat className="h-4 w-4" />
-                )}
-              </button>
-            </div>
-
-            {/* Divider */}
-            <div className="hidden h-5 w-px bg-zinc-200 sm:block dark:bg-zinc-800" />
-
-            {/* A-B Loop Practice Controls */}
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={!currentTrack}
-                onClick={setLoopPointA}
-                title="Set loop start (A) at current time"
-                className="rounded border border-zinc-300 px-2 py-1 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-              >
-                Set A
-              </button>
-              <button
-                type="button"
-                disabled={!currentTrack}
-                onClick={setLoopPointB}
-                title="Set loop end (B) at current time"
-                className="rounded border border-zinc-300 px-2 py-1 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-              >
-                Set B
-              </button>
-              <button
-                type="button"
-                disabled={!currentTrack}
-                onClick={toggleABLoop}
-                title="Toggle A-B Loop (L)"
-                className={`rounded px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-40 ${
-                  abLoop.active
-                    ? "bg-blue-600 text-white hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600"
-                    : "border border-zinc-300 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-                }`}
-              >
-                Loop A-B
-              </button>
-              {(abLoop.start !== null || abLoop.end !== null) && (
-                <>
-                  <button
-                    type="button"
-                    onClick={clearABLoop}
-                    title="Clear A-B Loop markers"
-                    aria-label="Clear A-B Loop"
-                    className="rounded p-1 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                  </button>
-                  <span className="hidden font-mono text-[11px] tabular-nums text-zinc-500 lg:inline dark:text-zinc-400">
-                    {formatPreciseTime(abLoop.start)}
-                    {hasLoopBounds ? ` – ${formatPreciseTime(abLoop.end)}` : " – ..."}
-                  </span>
-                </>
-              )}
-            </div>
-          </div>
-
-          {/* Right: Queue & Volume */}
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setIsQueueOpen((prev) => !prev)}
-              title="Toggle Play Queue"
-              aria-label="Toggle play queue"
-              className={`rounded-md p-1.5 transition-colors ${
-                isQueueOpen
-                  ? "bg-zinc-200 text-zinc-900 dark:bg-zinc-800 dark:text-zinc-100"
-                  : "text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-              }`}
-            >
-              <ListOrdered className="h-4 w-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleMute}
-              title={isMuted ? "Unmute (M)" : "Mute (M)"}
-              aria-label={isMuted ? "Unmute" : "Mute"}
-              className="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-            >
-              {isMuted || volume === 0 ? (
-                <VolumeX className="h-4 w-4" />
-              ) : (
-                <Volume2 className="h-4 w-4" />
-              )}
-            </button>
-
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.01}
-              value={isMuted ? 0 : volume}
-              onChange={(e) => setVolume(Number(e.target.value))}
-              aria-label="Volume"
-              className="h-1.5 w-24 cursor-pointer accent-zinc-900 dark:accent-zinc-100"
-            />
-          </div>
+          <span className="w-8 text-[10px] tabular-nums text-[var(--text-secondary)]">
+            {formatTime(totalDuration)}
+          </span>
         </div>
       </div>
     </footer>
