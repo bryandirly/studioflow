@@ -7,6 +7,11 @@ const path = require("path");
 const { BackendManager, findFreePort } = require("./backendManager");
 const { StudioFlowUpdater } = require("./updater");
 
+// Pin canonical userData folder to %APPDATA%\StudioFlow (never %APPDATA%\studioflow-desktop)
+app.setName("StudioFlow");
+const CANONICAL_USER_DATA = path.join(app.getPath("appData"), "StudioFlow");
+app.setPath("userData", CANONICAL_USER_DATA);
+
 // Ensure single instance across Windows
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -70,26 +75,33 @@ function writeDesktopConfig(patch) {
 /**
  * Smart Library Folder Resolution Priority:
  * 1. Valid user-configured `dataDir` in `%APPDATA%\StudioFlow\desktop-config.json`
- * 2. Existing `%APPDATA%\StudioFlow\storage` (contains `studioflow.db` or `audio/`) -> auto-adopted
+ * 2. Existing `%APPDATA%\StudioFlow\storage` (contains `studioflow.db`, `audio/`, or `tracks/`) -> auto-adopted
  * 3. Clean empty `%APPDATA%\StudioFlow\storage` initialized on brand-new installs
  */
 function resolveDataDir() {
+  const defaultDir = path.join(CANONICAL_USER_DATA, "storage");
+  const defaultHasLibrary =
+    fs.existsSync(path.join(defaultDir, "studioflow.db")) ||
+    fs.existsSync(path.join(defaultDir, "audio")) ||
+    fs.existsSync(path.join(defaultDir, "tracks"));
+
   const cfg = readDesktopConfig();
   if (cfg.dataDir && typeof cfg.dataDir === "string") {
     const candidate = path.resolve(cfg.dataDir);
     if (fs.existsSync(candidate)) {
-      return candidate;
+      // Guard against stale accidental studioflow-desktop empty folder if canonical StudioFlow library exists
+      const isLegacyEmptyDir =
+        candidate.toLowerCase().includes("studioflow-desktop") &&
+        defaultHasLibrary;
+      if (!isLegacyEmptyDir) {
+        return candidate;
+      }
     }
   }
 
-  const defaultDir = path.join(app.getPath("userData"), "storage");
-  const hasExisting =
-    fs.existsSync(path.join(defaultDir, "studioflow.db")) ||
-    fs.existsSync(path.join(defaultDir, "audio"));
-
   fs.mkdirSync(defaultDir, { recursive: true });
   writeDesktopConfig({ dataDir: defaultDir });
-  if (hasExisting) {
+  if (defaultHasLibrary) {
     console.log(`[StudioFlow] Adopted existing library folder: ${defaultDir}`);
   } else {
     console.log(`[StudioFlow] Initialized clean library folder: ${defaultDir}`);

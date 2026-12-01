@@ -250,7 +250,20 @@ class BackendManager {
       if (runtime.distro) wslArgs.push("-d", runtime.distro);
       wslArgs.push("--", "bash", "-lc", bashCmd);
 
+      // Forward STUDIOFLOW_DATA_DIR via BOTH WSLENV (/up = Windows->WSL path translation)
+      // AND explicit bash export above so FastAPI never falls back to a blank default DB.
+      const existingWslEnv = (process.env.WSLENV || "").trim();
+      const wslEnvEntries = existingWslEnv
+        ? existingWslEnv.split(":").filter((e) => e && !/^STUDIOFLOW_DATA_DIR(\/|$)/i.test(e))
+        : [];
+      wslEnvEntries.push("STUDIOFLOW_DATA_DIR/up");
+
       this.proc = spawn("wsl.exe", wslArgs, {
+        env: {
+          ...process.env,
+          STUDIOFLOW_DATA_DIR: dataDir,
+          WSLENV: wslEnvEntries.join(":"),
+        },
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
