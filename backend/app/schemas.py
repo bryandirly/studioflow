@@ -198,6 +198,14 @@ class GenreSummary(BaseModel):
     is_curated: bool = True
 
 
+class GenresListResponse(BaseModel):
+    genres: list[GenreSummary] = Field(default_factory=list)
+    manual_correction_count: int = 0
+    learned_genres_count: int = 0
+    ai_classified_count: int = 0
+    embedded_manual_count: int = 0
+
+
 class GenreClassifyResponse(BaseModel):
     track_id: str
     genre: str
@@ -208,6 +216,7 @@ class GenreClassifyResponse(BaseModel):
 
 class LibraryClassifyGenresRequest(BaseModel):
     force: bool = False
+    reclassify_ai: bool = False
 
 
 class ChordSegmentResponse(BaseModel):

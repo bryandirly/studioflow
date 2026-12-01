@@ -1,9 +1,8 @@
 "use client";
 
 import React, { useMemo } from "react";
-import { Loader2, Play, Sparkles, Tag } from "lucide-react";
+import { Loader2, Play, RefreshCw, Sparkles, Tag } from "lucide-react";
 import type { GenreSummary, Job } from "@/types/studioflow";
-import { resolveApiUrl } from "@/lib/api";
 import { formatTime } from "@/lib/format";
 import { Tooltip } from "@/components/Tooltip";
 
@@ -11,6 +10,8 @@ interface GenresViewProps {
   genres: GenreSummary[];
   loading: boolean;
   searchQuery?: string;
+  manualCorrectionCount?: number;
+  aiClassifiedCount?: number;
   activeGenreJob?: Job | null;
   triggeringClassify?: boolean;
   onSelectGenre: (genreName: string) => void;
@@ -22,6 +23,8 @@ export function GenresView({
   genres,
   loading,
   searchQuery = "",
+  manualCorrectionCount = 0,
+  aiClassifiedCount = 0,
   activeGenreJob,
   triggeringClassify = false,
   onSelectGenre,
@@ -48,11 +51,32 @@ export function GenresView({
           </h1>
           <p className="mt-1.5 text-sm tabular-nums text-[var(--text-secondary)]">
             {genres.length}{" "}
-            {genres.length === 1 ? "category" : "categories"} • 100% offline AI classification
+            {genres.length === 1 ? "category" : "categories"} · 100% offline AI
+            {manualCorrectionCount > 0 ? (
+              <span className="text-[var(--text-subdued)]">
+                {" "}
+                · Learning from {manualCorrectionCount} manual{" "}
+                {manualCorrectionCount === 1 ? "edit" : "edits"}
+              </span>
+            ) : null}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {aiClassifiedCount > 0 && (
+            <Tooltip content="Re-evaluate AI-tagged tracks using your manual corrections. Manually edited genres stay locked.">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => onAutoClassify(true)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>Re-classify AI</span>
+              </button>
+            </Tooltip>
+          )}
+
           <Tooltip content="Classify untagged tracks offline using local AI audio & context analysis (preserves manual edits)">
             <button
               type="button"
@@ -129,64 +153,52 @@ export function GenresView({
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-4">
-          {filtered.map((genre) => {
-            const cover = resolveApiUrl(genre.cover_url);
-            return (
-              <div
-                key={genre.name}
-                onClick={() => onSelectGenre(genre.name)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onSelectGenre(genre.name);
-                  }
-                }}
-                className="group relative flex cursor-pointer items-center gap-3.5 rounded-2xl border border-[var(--border-panel)] bg-[var(--bg-card)]/75 p-3.5 transition-all hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]/80"
-              >
-                <div className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
-                  {cover ? (
-                    <img
-                      src={cover}
-                      alt={genre.name}
-                      loading="lazy"
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <Tag className="h-5 w-5 text-[var(--text-subdued)]" />
-                  )}
-                  <Tooltip content={`Play ${genre.name}`}>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onPlayGenre(genre.name);
-                      }}
-                      aria-label={`Play ${genre.name}`}
-                      className="marble-blue-accent absolute inset-0 flex items-center justify-center bg-black/45 text-[#F2F4F8] opacity-0 transition-opacity group-hover:opacity-100"
-                    >
-                      <Play className="h-4 w-4 translate-x-[1px] fill-current" />
-                    </button>
-                  </Tooltip>
-                </div>
-
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
-                    {genre.name}
-                  </p>
-                  <p className="mt-0.5 truncate text-xs tabular-nums text-[var(--text-secondary)]">
-                    {genre.track_count}{" "}
-                    {genre.track_count === 1 ? "song" : "songs"}
-                    {genre.total_duration_sec > 0
-                      ? ` • ${formatTime(genre.total_duration_sec)}`
-                      : ""}
-                  </p>
-                </div>
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
+          {filtered.map((genre) => (
+            <div
+              key={genre.name}
+              onClick={() => onSelectGenre(genre.name)}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onSelectGenre(genre.name);
+                }
+              }}
+              className="group relative flex cursor-pointer items-center gap-3.5 rounded-2xl border border-[var(--border-panel)] bg-[var(--bg-card)]/75 p-3.5 transition-all hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]/80"
+            >
+              <div className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+                <Tag className="h-5 w-5 transition-opacity group-hover:opacity-0" />
+                <Tooltip content={`Play ${genre.name}`}>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onPlayGenre(genre.name);
+                    }}
+                    aria-label={`Play ${genre.name}`}
+                    className="marble-blue-accent absolute inset-0 flex items-center justify-center text-[#F2F4F8] opacity-0 transition-opacity group-hover:opacity-100"
+                  >
+                    <Play className="h-4 w-4 translate-x-[1px] fill-current" />
+                  </button>
+                </Tooltip>
               </div>
-            );
-          })}
+
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                  {genre.name}
+                </p>
+                <p className="mt-0.5 truncate text-xs tabular-nums text-[var(--text-secondary)]">
+                  {genre.track_count}{" "}
+                  {genre.track_count === 1 ? "song" : "songs"}
+                  {genre.total_duration_sec > 0
+                    ? ` • ${formatTime(genre.total_duration_sec)}`
+                    : ""}
+                </p>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </div>

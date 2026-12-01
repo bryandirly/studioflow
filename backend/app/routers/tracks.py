@@ -27,7 +27,10 @@ from app.services.cache_manager import (
     delete_track_peaks,
     touch_transposed_file,
 )
-from app.services.genre_service import auto_classify_genre_background
+from app.services.genre_service import (
+    auto_classify_genre_background,
+    ensure_track_embedding_background,
+)
 from app.services.lyrics import auto_fetch_lyrics_for_track
 from app.services.metadata import extract_audio_metadata
 from app.services.peaks import get_or_generate_peaks
@@ -36,6 +39,31 @@ from app.services.transpose import clear_track_caches, render_transposed_audio
 
 router = APIRouter(prefix="/tracks", tags=["Tracks"])
 logger = logging.getLogger("studioflow.tracks")
+
+# Explicit slim column projections — NEVER select or serialize `audio_embedding` BLOBs
+_TRACK_PUBLIC_FIELDS: tuple[str, ...] = (
+    "id",
+    "title",
+    "artist",
+    "album",
+    "duration_sec",
+    "file_path",
+    "cover_path",
+    "source_type",
+    "source_url",
+    "bpm",
+    "time_signature",
+    "detected_language",
+    "is_liked",
+    "liked_at",
+    "genre",
+    "genre_confidence",
+    "genre_source",
+    "active_chord_mode",
+    "created_at",
+)
+TRACK_PUBLIC_COLUMNS = ", ".join(_TRACK_PUBLIC_FIELDS)
+TRACK_PUBLIC_COLUMNS_T = ", ".join(f"t.{col}" for col in _TRACK_PUBLIC_FIELDS)
 
 
 def _row_get(row: sqlite3.Row, key: str, default: object = None) -> object:
@@ -87,8 +115,8 @@ def list_tracks(
         where_clauses: list[str] = []
 
         if playlist_id:
-            query = """
-                SELECT t.*
+            query = f"""
+                SELECT {TRACK_PUBLIC_COLUMNS_T}
                 FROM tracks t
                 INNER JOIN playlist_tracks pt ON pt.track_id = t.id
             """
@@ -97,7 +125,7 @@ def list_tracks(
             prefix = "t."
             order_sql = " ORDER BY pt.position ASC, t.created_at DESC"
         else:
-            query = "SELECT t.* FROM tracks t"
+            query = f"SELECT {TRACK_PUBLIC_COLUMNS_T} FROM tracks t"
             prefix = "t."
             order_sql = " ORDER BY t.liked_at DESC, t.created_at DESC" if liked else " ORDER BY t.created_at DESC"
 
@@ -132,7 +160,10 @@ def list_tracks(
 @router.get("/{track_id}", response_model=TrackResponse)
 def get_track(track_id: str) -> TrackResponse:
     with db_session() as conn:
-        row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+        row = conn.execute(
+            f"SELECT {TRACK_PUBLIC_COLUMNS} FROM tracks WHERE id = ?",
+            (track_id,),
+        ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Track not found.")
     return row_to_track_response(row)
@@ -245,7 +276,10 @@ async def upload_tracks(
                         created_at,
                     ),
                 )
-                row = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+                row = conn.execute(
+                    f"SELECT {TRACK_PUBLIC_COLUMNS} FROM tracks WHERE id = ?",
+                    (track_id,),
+                ).fetchone()
 
             if row is not None:
                 uploaded_tracks.append(row_to_track_response(row))
@@ -275,9 +309,22 @@ async def upload_tracks(
 
 
 @router.patch("/{track_id}", response_model=TrackResponse)
-def update_track(track_id: str, payload: TrackUpdateRequest) -> TrackResponse:
+def update_track(
+    track_id: str,
+    payload: TrackUpdateRequest,
+    background_tasks: BackgroundTasks,
+) -> TrackResponse:
+    needs_embedding_extract = False
     with db_session() as conn:
-        existing = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+        existing = conn.execute(
+            f"""
+            SELECT {TRACK_PUBLIC_COLUMNS},
+                   (audio_embedding IS NOT NULL AND embedding_model IS NOT NULL) AS has_embedding
+            FROM tracks
+            WHERE id = ?
+            """,
+            (track_id,),
+        ).fetchone()
         if existing is None:
             raise HTTPException(status_code=404, detail="Track not found.")
 
@@ -306,6 +353,8 @@ def update_track(track_id: str, payload: TrackUpdateRequest) -> TrackResponse:
                 new_genre = cleaned_genre
                 new_genre_conf = 1.0
                 new_genre_source = "manual"
+                if not bool(_row_get(existing, "has_embedding", 0)):
+                    needs_embedding_extract = True
             else:
                 new_genre = None
                 new_genre_conf = None
@@ -319,7 +368,15 @@ def update_track(track_id: str, payload: TrackUpdateRequest) -> TrackResponse:
             """,
             (new_title, new_artist, new_album, new_genre, new_genre_conf, new_genre_source, track_id),
         )
-        updated = conn.execute("SELECT * FROM tracks WHERE id = ?", (track_id,)).fetchone()
+        updated = conn.execute(
+            f"SELECT {TRACK_PUBLIC_COLUMNS} FROM tracks WHERE id = ?",
+            (track_id,),
+        ).fetchone()
+
+    if needs_embedding_extract:
+        # Non-blocking background extraction so the user's manual correction enters
+        # Few-Shot Audio Embedding Memory immediately without delaying PATCH.
+        background_tasks.add_task(ensure_track_embedding_background, track_id)
 
     return row_to_track_response(updated)
 

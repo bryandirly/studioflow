@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 
 from app.database import db_session
-from app.routers.tracks import row_to_track_response
+from app.routers.tracks import TRACK_PUBLIC_COLUMNS, row_to_track_response
 from app.schemas import ArtistSummary, TrackResponse
 from app.services.artist_parser import (
     artist_matches,
@@ -73,7 +73,9 @@ def list_artists() -> list[ArtistSummary]:
 def list_artist_tracks(artist_name: str) -> list[TrackResponse]:
     """Return all tracks where the exact parsed individual artist matches `artist_name`."""
     with db_session() as conn:
-        rows = conn.execute("SELECT * FROM tracks ORDER BY created_at DESC").fetchall()
+        rows = conn.execute(
+            f"SELECT {TRACK_PUBLIC_COLUMNS} FROM tracks ORDER BY created_at DESC"
+        ).fetchall()
     matched = [row for row in rows if artist_matches(row["artist"], artist_name)]
     return [row_to_track_response(row) for row in matched]
 

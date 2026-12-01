@@ -107,6 +107,82 @@ function normalizeArtistKeyClient(name: string): string {
   return (cleaned || "Unknown Artist").toLowerCase();
 }
 
+function getViewScopeKey(view: ActiveView): string {
+  switch (view.type) {
+    case "artist":
+      return `artist:${view.artistKey}`;
+    case "playlist":
+      return `playlist:${view.playlistId}`;
+    case "genre":
+      return `genre:${view.genreName.toLowerCase()}`;
+    default:
+      return view.type;
+  }
+}
+
+function resolveHeroCoverUrl(
+  activeView: ActiveView,
+  activeArtistSummary: ArtistSummary | null,
+  displayedTracks: Track[],
+  currentTrack: Track | null
+): string | null {
+  switch (activeView.type) {
+    // Genre & Mood views NEVER display track artwork or currentTrack cover
+    case "genre":
+    case "genres":
+    case "liked":
+    case "playlist":
+    case "playlists":
+    case "artists":
+    case "settings":
+      return null;
+    case "artist": {
+      if (displayedTracks.length === 0) return null;
+      if (activeArtistSummary?.cover_url) {
+        return resolveApiUrl(activeArtistSummary.cover_url);
+      }
+      const firstArtistCover = displayedTracks.find((t) => t.cover_url);
+      return firstArtistCover ? getCoverUrl(firstArtistCover) : null;
+    }
+    case "library": {
+      if (displayedTracks.length === 0) return null;
+      if (
+        currentTrack &&
+        displayedTracks.some((t) => t.id === currentTrack.id)
+      ) {
+        const url = getCoverUrl(currentTrack);
+        if (url) return url;
+      }
+      const withCover = displayedTracks.find((t) => t.cover_url);
+      return withCover ? getCoverUrl(withCover) : null;
+    }
+  }
+}
+
+function shouldUseCenterAmbientBackdrop(
+  activeView: ActiveView,
+  hasToolOverlay: boolean,
+  displayedTracks: Track[],
+  currentTrack: Track | null
+): boolean {
+  if (hasToolOverlay) return false;
+  switch (activeView.type) {
+    // Genre & directory/settings views NEVER inherit currentTrack ambient gradient
+    case "genre":
+    case "genres":
+    case "settings":
+    case "artists":
+    case "playlists":
+      return false;
+    case "liked":
+    case "playlist":
+    case "artist":
+    case "library":
+      if (!currentTrack || displayedTracks.length === 0) return false;
+      return displayedTracks.some((t) => t.id === currentTrack.id);
+  }
+}
+
 export default function StudioFlowApp() {
   const {
     currentTrack,
@@ -139,9 +215,20 @@ export default function StudioFlowApp() {
   const [activeView, setActiveView] = useState<ActiveView>({ type: "library" });
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>("all");
   const [tracks, setTracks] = useState<Track[]>([]);
+  const [tracksScopeKey, setTracksScopeKey] = useState<string>("library");
+  const tracksRequestSeqRef = useRef<number>(0);
   const [artists, setArtists] = useState<ArtistSummary[]>([]);
   const [artistsLoading, setArtistsLoading] = useState<boolean>(true);
   const [genres, setGenres] = useState<GenreSummary[]>([]);
+  const [genreLearningStats, setGenreLearningStats] = useState<{
+    manualCorrectionCount: number;
+    learnedGenresCount: number;
+    aiClassifiedCount: number;
+  }>({
+    manualCorrectionCount: 0,
+    learnedGenresCount: 0,
+    aiClassifiedCount: 0,
+  });
   const [genresLoading, setGenresLoading] = useState<boolean>(true);
   const [triggeringGenreClassify, setTriggeringGenreClassify] =
     useState<boolean>(false);
@@ -367,7 +454,15 @@ export default function StudioFlowApp() {
     [jobs]
   );
 
+  const activeViewScopeKey = useMemo(
+    () => getViewScopeKey(activeView),
+    [activeView]
+  );
+
   const displayedTracks = useMemo(() => {
+    if (tracksScopeKey !== activeViewScopeKey) {
+      return [];
+    }
     if (
       activeView.type === "library" &&
       (libraryFilter === "upload" ||
@@ -377,28 +472,37 @@ export default function StudioFlowApp() {
       return tracks.filter((t) => t.source_type === libraryFilter);
     }
     return tracks;
-  }, [activeView.type, libraryFilter, tracks]);
+  }, [activeView.type, activeViewScopeKey, libraryFilter, tracks, tracksScopeKey]);
 
   const totalDisplayedDuration = useMemo(
     () => displayedTracks.reduce((acc, t) => acc + (t.duration_sec || 0), 0),
     [displayedTracks]
   );
 
-  const heroCoverUrl = useMemo(() => {
-    if (activeView.type === "artist") {
-      if (activeArtistSummary?.cover_url) {
-        return resolveApiUrl(activeArtistSummary.cover_url);
-      }
-      const firstCover = displayedTracks.find((t) => t.cover_url);
-      return firstCover ? getCoverUrl(firstCover) : null;
-    }
-    if (currentTrack) {
-      const url = getCoverUrl(currentTrack);
-      if (url) return url;
-    }
-    const withCover = displayedTracks.find((t) => t.cover_url);
-    return withCover ? getCoverUrl(withCover) : null;
-  }, [activeArtistSummary, activeView.type, currentTrack, displayedTracks]);
+  const heroCoverUrl = useMemo(
+    () =>
+      resolveHeroCoverUrl(
+        activeView,
+        activeArtistSummary,
+        displayedTracks,
+        currentTrack
+      ),
+    [activeArtistSummary, activeView, currentTrack, displayedTracks]
+  );
+
+  const hasToolOverlay =
+    isStemsOpen || isSheetOpen || isChordsOpen || isLyricsOpen;
+
+  const useAmbientBackdrop = useMemo(
+    () =>
+      shouldUseCenterAmbientBackdrop(
+        activeView,
+        hasToolOverlay,
+        displayedTracks,
+        currentTrack
+      ),
+    [activeView, currentTrack, displayedTracks, hasToolOverlay]
+  );
 
   const toggleRightTab = useCallback(
     (tab: RightPanelTab) => {
@@ -441,7 +545,12 @@ export default function StudioFlowApp() {
     setGenresLoading(true);
     try {
       const data = await api.listGenres();
-      setGenres(data);
+      setGenres(data.genres);
+      setGenreLearningStats({
+        manualCorrectionCount: data.manual_correction_count,
+        learnedGenresCount: data.learned_genres_count,
+        aiClassifiedCount: data.ai_classified_count,
+      });
     } catch {
       // Non-blocking
     } finally {
@@ -458,6 +567,8 @@ export default function StudioFlowApp() {
     ) {
       return;
     }
+    const scopeKey = getViewScopeKey(activeView);
+    const reqSeq = ++tracksRequestSeqRef.current;
     setLoading(true);
     try {
       const playlistId =
@@ -474,7 +585,9 @@ export default function StudioFlowApp() {
         liked,
         genre,
       });
+      if (reqSeq !== tracksRequestSeqRef.current) return;
       setTracks(data);
+      setTracksScopeKey(scopeKey);
       if (!playlistId && !artist && !liked && !genre && !searchQuery.trim()) {
         setTotalLibraryCount(data.length);
         setLikedCount(data.filter((t) => t.is_liked).length);
@@ -482,12 +595,17 @@ export default function StudioFlowApp() {
         setLikedCount(data.length);
       }
     } catch (err) {
+      if (reqSeq !== tracksRequestSeqRef.current) return;
+      setTracks([]);
+      setTracksScopeKey(scopeKey);
       showToast(
         err instanceof Error ? err.message : "Failed to load tracks.",
         "error"
       );
     } finally {
-      setLoading(false);
+      if (reqSeq === tracksRequestSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [activeView, searchQuery, showToast]);
 
@@ -1160,13 +1278,22 @@ export default function StudioFlowApp() {
           />
         )}
 
-        {/* Center Main Panel (Marble Surface + Light-Safe/Dark Adaptive Album-Art Gradient) */}
+        {/* Center Main Panel (Clean Neutral Studio Surface; Adaptive Gradient ONLY when playing from active collection) */}
         <main
-          className="adaptive-surface marble-panel relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-panel)] bg-[var(--bg-panel)] shadow-[var(--panel-shadow)]"
-          style={{
-            background:
-              "linear-gradient(180deg, var(--ambient-accent) 0%, var(--ambient-dominant) 28%, var(--bg-panel) 62%)",
-          }}
+          className={`${
+            useAmbientBackdrop ? "adaptive-surface " : ""
+          }marble-panel relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-[var(--border-panel)] bg-[var(--bg-panel)] shadow-[var(--panel-shadow)]`}
+          style={
+            useAmbientBackdrop
+              ? {
+                  background:
+                    "linear-gradient(180deg, var(--ambient-accent) 0%, var(--ambient-dominant) 28%, var(--bg-panel) 62%)",
+                }
+              : {
+                  backgroundImage: "none",
+                  backgroundColor: "var(--bg-panel)",
+                }
+          }
           onDragOver={(e) => {
             if (activeView.type === "settings") return;
             if (e.dataTransfer.types.includes("Files")) {
@@ -1275,6 +1402,8 @@ export default function StudioFlowApp() {
                 genres={genres}
                 loading={genresLoading}
                 searchQuery={searchQuery}
+                manualCorrectionCount={genreLearningStats.manualCorrectionCount}
+                aiClassifiedCount={genreLearningStats.aiClassifiedCount}
                 activeGenreJob={activeGenreJob}
                 triggeringClassify={triggeringGenreClassify}
                 onSelectGenre={(genreName) => {
@@ -1297,15 +1426,22 @@ export default function StudioFlowApp() {
               {/* Sticky Compact Scrolled Header (reveals smoothly once Hero scrolls out of view) */}
               <div
                 aria-hidden={!scrolledPastHero}
-                className={`sticky top-0 z-20 -mb-14 flex h-14 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 backdrop-blur-md transition-all duration-200 sm:px-7 ${
+                className={`sticky top-0 z-20 -mb-14 flex h-14 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-glass-strong)] px-5 backdrop-blur-md transition-all duration-200 sm:px-7 ${
                   scrolledPastHero
                     ? "pointer-events-auto opacity-100"
                     : "pointer-events-none opacity-0"
                 }`}
-                style={{
-                  background:
-                    "linear-gradient(90deg, var(--ambient-accent) 0%, var(--ambient-dominant) 55%, var(--bg-glass-strong) 100%)",
-                }}
+                style={
+                  useAmbientBackdrop
+                    ? {
+                        background:
+                          "linear-gradient(90deg, var(--ambient-accent) 0%, var(--ambient-dominant) 55%, var(--bg-glass-strong) 100%)",
+                      }
+                    : {
+                        backgroundImage: "none",
+                        backgroundColor: "var(--bg-glass-strong)",
+                      }
+                }
               >
                 <div className="flex min-w-0 items-center gap-3">
                   <button
@@ -1365,29 +1501,44 @@ export default function StudioFlowApp() {
                 )}
 
                 <div className="flex flex-col gap-5 sm:flex-row sm:items-end">
-                  {/* Framed Artwork / Mosaic / Liked / Circular Artist Avatar */}
-                  {activePlaylist ? (
+                  {/* Framed Artwork / Mosaic / Liked / Restrained Genre Icon / Circular Artist Avatar */}
+                  {activeView.type === "genre" ? (
+                    <div
+                      data-hero-kind="genre"
+                      className="flex h-36 w-36 shrink-0 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] shadow-sm sm:h-44 sm:w-44"
+                    >
+                      <Tag className="h-14 w-14 stroke-[1.75]" />
+                    </div>
+                  ) : activeView.type === "playlist" ? (
                     <PlaylistMosaicCover
-                      coverUrls={activePlaylist.cover_urls ?? []}
-                      playlistId={activePlaylist.id}
-                      name={activePlaylist.name}
-                      trackCount={activePlaylist.track_count}
+                      coverUrls={
+                        displayedTracks.length > 0
+                          ? (activePlaylist?.cover_urls ?? [])
+                          : []
+                      }
+                      playlistId={activePlaylist?.id ?? activeView.playlistId}
+                      name={activePlaylist?.name ?? "Playlist"}
+                      trackCount={displayedTracks.length}
                       className="h-36 w-36 rounded-2xl shadow-[0_16px_38px_rgba(0,0,0,0.28)] sm:h-44 sm:w-44"
                       iconClassName="h-16 w-16"
                     />
+                  ) : activeView.type === "liked" ? (
+                    <div
+                      data-hero-kind="liked"
+                      className="flex h-36 w-36 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-gradient-to-br from-rose-500/85 to-[#28427B] text-white shadow-[0_16px_38px_rgba(0,0,0,0.28)] sm:h-44 sm:w-44"
+                    >
+                      <Heart className="h-16 w-16 fill-current" />
+                    </div>
                   ) : (
                     <div
+                      data-hero-kind={activeView.type}
                       className={`flex h-36 w-36 shrink-0 items-center justify-center overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-[0_16px_38px_rgba(0,0,0,0.28)] sm:h-44 sm:w-44 ${
                         activeView.type === "artist"
                           ? "rounded-full"
                           : "rounded-2xl"
                       }`}
                     >
-                      {activeView.type === "liked" ? (
-                        <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-rose-500/85 to-[#28427B] text-white">
-                          <Heart className="h-16 w-16 fill-current" />
-                        </div>
-                      ) : heroCoverUrl ? (
+                      {heroCoverUrl ? (
                         <img
                           src={heroCoverUrl}
                           alt={currentViewTitle}
@@ -1396,10 +1547,6 @@ export default function StudioFlowApp() {
                       ) : activeView.type === "artist" ? (
                         <div className="marble-blue-accent flex h-full w-full items-center justify-center text-4xl font-bold text-[#F2F4F8]">
                           {getArtistInitials(activeView.artistName)}
-                        </div>
-                      ) : activeView.type === "genre" ? (
-                        <div className="marble-blue-accent flex h-full w-full items-center justify-center text-[#F2F4F8]">
-                          <Tag className="h-14 w-14" />
                         </div>
                       ) : (
                         <div className="marble-blue-accent flex h-full w-full items-center justify-center text-[#F2F4F8]">
@@ -1527,7 +1674,7 @@ export default function StudioFlowApp() {
 
               {/* Track List or Empty State */}
               <div className="px-4 pb-8 sm:px-6">
-                {loading ? (
+                {loading || tracksScopeKey !== activeViewScopeKey ? (
                   <div className="flex h-40 items-center justify-center text-sm text-[var(--text-secondary)]">
                     Loading your local library...
                   </div>

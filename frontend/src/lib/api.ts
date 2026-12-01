@@ -6,6 +6,7 @@ import type {
   ChordMode,
   DownloadCreateResponse,
   GenreClassifyResponse,
+  GenresListResponse,
   GenreSummary,
   HealthResponse,
   Job,
@@ -127,7 +128,19 @@ export const api = {
   listArtistTracks: (artistName: string) =>
     requestJson<Track[]>(`/api/artists/${encodeURIComponent(artistName)}/tracks`),
 
-  listGenres: () => requestJson<GenreSummary[]>("/api/genres"),
+  listGenres: async (): Promise<GenresListResponse> => {
+    const raw = await requestJson<GenresListResponse | GenreSummary[]>("/api/genres");
+    if (Array.isArray(raw)) {
+      return {
+        genres: raw,
+        manual_correction_count: 0,
+        learned_genres_count: 0,
+        ai_classified_count: raw.reduce((acc, item) => acc + item.track_count, 0),
+        embedded_manual_count: 0,
+      };
+    }
+    return raw;
+  },
 
   listGenreTaxonomy: () => requestJson<string[]>("/api/genres/taxonomy"),
 
@@ -138,10 +151,13 @@ export const api = {
     ),
 
   classifyLibraryGenres: (force = false) =>
-    requestJson<AnalysisJobResponse>("/api/library/classify-genres", {
-      method: "POST",
-      body: JSON.stringify({ force }),
-    }),
+    requestJson<AnalysisJobResponse>(
+      `/api/library/classify-genres${force ? "?force=true" : ""}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ force, reclassify_ai: force }),
+      }
+    ),
 
   toggleTrackLike: (trackId: string, isLiked?: boolean) =>
     requestJson<TrackLikeResponse>(`/api/tracks/${encodeURIComponent(trackId)}/like`, {

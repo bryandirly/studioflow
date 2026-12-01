@@ -59,6 +59,8 @@ def init_db() -> None:
                 genre TEXT,
                 genre_confidence REAL,
                 genre_source TEXT,
+                audio_embedding BLOB,
+                embedding_model TEXT,
                 active_chord_mode TEXT NOT NULL DEFAULT 'normal',
                 created_at TEXT NOT NULL
             );
@@ -191,6 +193,8 @@ def init_db() -> None:
             ("genre", "TEXT"),
             ("genre_confidence", "REAL"),
             ("genre_source", "TEXT"),
+            ("audio_embedding", "BLOB"),
+            ("embedding_model", "TEXT"),
             ("active_chord_mode", "TEXT NOT NULL DEFAULT 'normal'"),
         ):
             if col_name not in tracks_cols:
@@ -325,6 +329,8 @@ def init_db() -> None:
                 ON tracks (artist);
             CREATE INDEX IF NOT EXISTS idx_tracks_genre
                 ON tracks (genre);
+            CREATE INDEX IF NOT EXISTS idx_tracks_genre_source
+                ON tracks (genre_source);
             CREATE INDEX IF NOT EXISTS idx_tracks_is_liked
                 ON tracks (is_liked);
             CREATE INDEX IF NOT EXISTS idx_track_chord_analyses_track_mode

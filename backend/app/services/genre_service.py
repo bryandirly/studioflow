@@ -1,20 +1,27 @@
 """
-StudioFlow Phase 5 — 15-Category Offline AI Auto-Genre & Mood Classification Service.
+StudioFlow Phase 5+ — Adaptive Offline AI Auto-Genre & Mood Classification Service.
 
 Architecture:
-- Curated 15-category English taxonomy covering musical genres & listening moods.
+- Curated 15-category English taxonomy covering musical genres & listening moods,
+  plus dynamic support for any custom genre manually entered by the user.
 - Primary audio engine: Lazy-loaded zero-shot CLAP (`laion/clap-htsat-unfused` via
   `transformers`), cached locally inside `/storage/models/clap/` for 100% offline reuse,
   auto-detecting NVIDIA CUDA with safe CPU fallback.
+- Compact Embedding Cache: Stores L2-normalized float16 audio vectors (~1 KB/track) in
+  `tracks.audio_embedding` (`embedding_model`), enabling <5ms similarity lookups and
+  instant re-classification without re-decoding audio.
+- Adaptive Personalization (100% Offline):
+  1. Few-Shot Audio Embedding Memory: blends Centroid + Top-3 Nearest Neighbor cosine
+     similarity across `genre_source == 'manual'` examples, scaled smoothly by count
+     (`alpha = min(0.55, 0.22 + 0.08 * (count - 1))`).
+  2. Individual Artist Affinity Prior: parses collaborators via `split_artists()` and
+     applies a calibrated, bounded boost (capped at +0.18) from the user's manual
+     genre history per individual artist.
 - Resilient offline acoustic fallback: `librosa` spectral/tempo/harmonic profiling +
-  embedded ID3/Vorbis tag mapping when CLAP weights cannot be loaded offline.
-- Local context boost: Combines audio probabilities with local SQLite metadata
-  (`title`, `artist`, `album`, `bpm`, `estimated_key`, saved `plain_lyrics`/`synced_lyrics`,
-  and `detected_language`) for accurate `K-Drama OST`, `Worship / Praise`,
-  `Soundtrack / Cinematic`, `Heartbreak / Sad`, `Romantic / Chill`, and `R&B / Soul`
-  classification with zero external network calls during inference.
-- Manual edit guarantee: Never overwrites tracks where `genre_source == 'manual'`
-  unless the user explicitly requests `force=True`.
+  16-D normalized fallback feature vector (`embedding_model = "librosa_fallback"`)
+  with the exact same Few-Shot Memory + Artist Affinity scoring when CLAP is unavailable.
+- Manual lock guarantee: Batch classification (`force=False` and `force=True` AI
+  re-classification) strictly NEVER overwrites tracks where `genre_source == 'manual'`.
 """
 
 from __future__ import annotations
@@ -22,6 +29,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import threading
 from typing import Any, Optional
@@ -29,11 +37,14 @@ from typing import Any, Optional
 from app.config import MODELS_CLAP_DIR, configure_model_cache_env, ensure_storage_dirs, resolve_storage_path
 from app.database import db_session
 from app.routers.health import find_binary
+from app.services.artist_parser import normalize_artist_key, split_artists
 from app.services.job_queue import update_job
 
 logger = logging.getLogger("studioflow.genre")
 
 CLAP_MODEL_ID = "laion/clap-htsat-unfused"
+LIBROSA_EMBEDDING_MODEL = "librosa_fallback"
+MAX_ARTIST_AFFINITY_BOOST = 0.18
 
 CURATED_GENRES: tuple[str, ...] = (
     "Pop",
@@ -52,6 +63,8 @@ CURATED_GENRES: tuple[str, ...] = (
     "Electronic / Lo-Fi",
     "Upbeat / Energetic",
 )
+
+_CURATED_GENRE_LOOKUP: dict[str, str] = {g.lower(): g for g in CURATED_GENRES}
 
 # Descriptive zero-shot prompts per category (2 prompts averaged for stable CLAP scores)
 _GENRE_CLAP_PROMPTS: dict[str, tuple[str, str]] = {
@@ -189,12 +202,279 @@ _RNB_ARTISTS = (
 
 _clap_lock = threading.Lock()
 _clap_bundle: Optional[tuple[Any, Any, Any, str]] = None
+_clap_custom_text_cache: dict[str, Any] = {}
 _clap_unavailable_reason: Optional[str] = None
 _last_engine_used: str = "pending"
 
 
 def get_last_genre_engine() -> str:
     return _last_engine_used
+
+
+def canonicalize_genre_name(raw_genre: Optional[str]) -> Optional[str]:
+    """Normalize a genre string, aligning curated preset casing while preserving custom names."""
+    cleaned = (raw_genre or "").strip()
+    if not cleaned:
+        return None
+    return _CURATED_GENRE_LOOKUP.get(cleaned.lower(), cleaned)
+
+
+def encode_embedding(vec: Any) -> bytes:
+    """L2-normalize a 1-D vector in float32 and serialize compactly as float16 bytes (~1 KB for CLAP)."""
+    import numpy as np
+
+    arr = np.asarray(vec, dtype=np.float32).reshape(-1)
+    if arr.size == 0:
+        raise ValueError("Cannot encode an empty embedding vector.")
+    arr = np.nan_to_num(arr, nan=0.0, posinf=0.0, neginf=0.0)
+    norm = float(np.linalg.norm(arr))
+    if norm < 1e-8:
+        raise ValueError("Cannot encode a zero-norm embedding vector.")
+    arr = arr / norm
+    return arr.astype(np.float16).tobytes()
+
+
+def decode_embedding(blob: bytes | bytearray | memoryview | None) -> Optional[Any]:
+    """Deserialize float16 embedding bytes back into a unit-normalized 1-D float32 numpy vector."""
+    if not blob:
+        return None
+    raw = bytes(blob)
+    if len(raw) < 4 or (len(raw) % 2) != 0:
+        return None
+    import numpy as np
+
+    try:
+        arr = np.frombuffer(raw, dtype=np.float16).astype(np.float32)
+        if arr.size == 0 or not np.all(np.isfinite(arr)):
+            return None
+        norm = float(np.linalg.norm(arr))
+        if norm < 1e-8:
+            return None
+        return arr / norm
+    except Exception:
+        return None
+
+
+def _save_track_embedding(track_id: str, embedding: Any, model_name: str) -> None:
+    """Persist a compact normalized audio embedding into SQLite without touching genre labels."""
+    blob = encode_embedding(embedding)
+    with db_session() as conn:
+        conn.execute(
+            """
+            UPDATE tracks
+            SET audio_embedding = ?, embedding_model = ?
+            WHERE id = ?
+            """,
+            (sqlite3.Binary(blob), model_name, track_id),
+        )
+
+
+def compute_few_shot_memory_scores(
+    target_embedding: Any,
+    manual_embeddings_by_genre: dict[str, list[Any]],
+) -> dict[str, tuple[float, float]]:
+    """
+    Compute per-genre Few-Shot Audio Embedding Memory weights and similarity scores.
+
+    For each genre with `count >= 1` manual embeddings matching `target_embedding`'s dimension:
+    - `centroid_sim`: cosine similarity to the unit-normalized mean vector of that genre.
+    - `topk_sim`: mean cosine similarity to the top-k (k = min(3, count)) closest manual examples.
+    - `raw_sim = 0.5 * centroid_sim + 0.5 * topk_sim`
+    - `sim_strength = clip((raw_sim - 0.20) / 0.80, 0.0, 1.0)` so unrelated audio receives 0 pull.
+    - `alpha = min(0.55, 0.22 + 0.08 * (count - 1))`
+    Returns `{genre: (alpha, sim_strength)}`.
+    """
+    if target_embedding is None or not manual_embeddings_by_genre:
+        return {}
+
+    import numpy as np
+
+    target = np.asarray(target_embedding, dtype=np.float32).reshape(-1)
+    target_norm = float(np.linalg.norm(target))
+    if target.size == 0 or target_norm < 1e-8:
+        return {}
+    target = target / target_norm
+
+    results: dict[str, tuple[float, float]] = {}
+    for genre, vectors in manual_embeddings_by_genre.items():
+        valid: list[np.ndarray] = []
+        for vec in vectors:
+            arr = np.asarray(vec, dtype=np.float32).reshape(-1)
+            if arr.shape != target.shape:
+                continue
+            nrm = float(np.linalg.norm(arr))
+            if nrm < 1e-8:
+                continue
+            valid.append(arr / nrm)
+
+        count = len(valid)
+        if count == 0:
+            continue
+
+        mat = np.stack(valid, axis=0)  # [N, D]
+        sims = mat @ target  # [N]
+
+        centroid = mat.mean(axis=0)
+        c_norm = float(np.linalg.norm(centroid))
+        centroid_sim = float(np.dot(target, centroid / c_norm)) if c_norm >= 1e-8 else float(np.mean(sims))
+
+        k = min(3, count)
+        if k == count:
+            topk_sim = float(np.mean(sims))
+        else:
+            topk_sim = float(np.mean(np.sort(sims)[-k:]))
+
+        raw_sim = 0.5 * centroid_sim + 0.5 * topk_sim
+        sim_strength = float(max(0.0, min(1.0, (raw_sim - 0.20) / 0.80)))
+        alpha = min(0.55, 0.22 + 0.08 * (count - 1))
+        results[genre] = (alpha, sim_strength)
+
+    return results
+
+
+def compute_artist_affinity_boosts(
+    target_artist_raw: str,
+    manual_artist_rows: list[tuple[str, str]],
+) -> dict[str, float]:
+    """
+    Compute bounded Individual Artist Affinity boosts using `split_artists()`.
+
+    Aggregates manual genre history per individual contributing artist across all
+    `genre_source == 'manual'` tracks (excluding the target track and 'Unknown Artist')
+    and caps total boost per genre at `MAX_ARTIST_AFFINITY_BOOST` (+0.18).
+    """
+    if not manual_artist_rows:
+        return {}
+
+    target_keys: list[str] = []
+    seen_target: set[str] = set()
+    for part in split_artists(target_artist_raw):
+        key = normalize_artist_key(part)
+        if not key or key == "unknown artist" or key in seen_target:
+            continue
+        seen_target.add(key)
+        target_keys.append(key)
+
+    if not target_keys:
+        return {}
+
+    artist_genre_counts: dict[str, dict[str, int]] = {}
+    for raw_artist, canonical_genre in manual_artist_rows:
+        if not canonical_genre:
+            continue
+        for part in split_artists(raw_artist):
+            key = normalize_artist_key(part)
+            if not key or key == "unknown artist":
+                continue
+            counts = artist_genre_counts.setdefault(key, {})
+            counts[canonical_genre] = counts.get(canonical_genre, 0) + 1
+
+    matched_artist_boosts: list[dict[str, float]] = []
+    for key in target_keys:
+        counts = artist_genre_counts.get(key)
+        if not counts:
+            continue
+        total_for_artist = sum(counts.values())
+        if total_for_artist <= 0:
+            continue
+        per_artist: dict[str, float] = {}
+        for genre, cnt in counts.items():
+            share = cnt / total_for_artist
+            count_scale = min(1.0, 0.55 + 0.15 * (cnt - 1))
+            per_artist[genre] = 0.16 * share * count_scale
+        matched_artist_boosts.append(per_artist)
+
+    if not matched_artist_boosts:
+        return {}
+
+    genre_sums: dict[str, float] = {}
+    genre_agree: dict[str, int] = {}
+    for per_artist in matched_artist_boosts:
+        for genre, val in per_artist.items():
+            genre_sums[genre] = genre_sums.get(genre, 0.0) + val
+            genre_agree[genre] = genre_agree.get(genre, 0) + 1
+
+    num_matched = len(matched_artist_boosts)
+    boosts: dict[str, float] = {}
+    for genre, total_val in genre_sums.items():
+        avg_val = total_val / num_matched
+        corroboration = 0.02 if genre_agree.get(genre, 0) >= 2 else 0.0
+        boosts[genre] = round(min(MAX_ARTIST_AFFINITY_BOOST, avg_val + corroboration), 6)
+    return boosts
+
+
+def blend_adaptive_genre_scores(
+    *,
+    candidate_genres: list[str],
+    audio_scores: dict[str, float],
+    audio_weight: float,
+    context_boosts: dict[str, float],
+    target_embedding: Optional[Any] = None,
+    manual_embeddings_by_genre: Optional[dict[str, list[Any]]] = None,
+    artist_boosts: Optional[dict[str, float]] = None,
+) -> tuple[str, float, dict[str, float]]:
+    """
+    Combine base Zero-Shot CLAP/fallback + metadata context scores with Few-Shot
+    Audio Embedding Memory and Individual Artist Affinity into final genre scores.
+    """
+    # Ensure all genres referenced by memory or artist boosts are included as candidates
+    ordered_genres: list[str] = []
+    seen_low: set[str] = set()
+    for g in (
+        list(candidate_genres)
+        + list((manual_embeddings_by_genre or {}).keys())
+        + list((artist_boosts or {}).keys())
+    ):
+        canon = canonicalize_genre_name(g)
+        if not canon:
+            continue
+        low = canon.lower()
+        if low not in seen_low:
+            seen_low.add(low)
+            ordered_genres.append(canon)
+
+    if not ordered_genres:
+        ordered_genres = list(CURATED_GENRES)
+
+    # 1. Normalized base probability distribution (Audio + Local Context)
+    base_raw: dict[str, float] = {}
+    for g in ordered_genres:
+        raw_val = audio_scores.get(g, 0.0) * audio_weight + context_boosts.get(g, 0.0)
+        base_raw[g] = max(0.0, float(raw_val))
+
+    base_total = sum(base_raw.values())
+    if base_total > 0.0:
+        base_probs = {g: val / base_total for g, val in base_raw.items()}
+    else:
+        uniform = 1.0 / len(ordered_genres)
+        base_probs = {g: uniform for g in ordered_genres}
+
+    # 2. Few-Shot Audio Embedding Memory blend (Centroid + Top-3 NN)
+    memory_scores = compute_few_shot_memory_scores(
+        target_embedding,
+        manual_embeddings_by_genre or {},
+    )
+    blended: dict[str, float] = {}
+    for g in ordered_genres:
+        if g in memory_scores:
+            alpha, sim_strength = memory_scores[g]
+            blended[g] = (1.0 - alpha) * base_probs[g] + alpha * sim_strength
+        else:
+            blended[g] = base_probs[g]
+
+    # 3. Bounded Individual Artist Affinity prior
+    for g, boost in (artist_boosts or {}).items():
+        canon = canonicalize_genre_name(g)
+        if not canon:
+            continue
+        clamped = min(MAX_ARTIST_AFFINITY_BOOST, max(0.0, float(boost)))
+        blended[canon] = blended.get(canon, 0.0) + clamped
+
+    total = sum(blended.values()) or 1.0
+    normalized = {g: val / total for g, val in blended.items()}
+    best_genre, best_prob = max(normalized.items(), key=lambda kv: kv[1])
+    confidence = round(min(0.99, max(0.15, float(best_prob))), 3)
+    return best_genre, confidence, normalized
 
 
 def _extract_middle_clip_pcm(audio_path: Path, sample_rate: int = 48000, clip_sec: float = 32.0) -> Optional[Any]:
@@ -352,8 +632,58 @@ def _get_clap_bundle() -> Optional[tuple[Any, Any, Any, str]]:
             return None
 
 
-def _classify_audio_clap(audio_path: Path) -> Optional[tuple[dict[str, float], str]]:
-    """Run zero-shot CLAP over a centered 32s audio clip and return 15-category probabilities."""
+def _get_clap_text_features_for_genres(
+    bundle: tuple[Any, Any, Any, str],
+    candidate_genres: list[str],
+) -> Any:
+    """
+    Assemble a [len(candidate_genres), D] normalized CLAP text embedding matrix.
+    Uses precomputed embeddings for the 15 curated genres and lazily computes + caches
+    embeddings for any custom user-typed genre names.
+    Must be called while holding `_clap_lock`.
+    """
+    import torch
+
+    model, processor, curated_text_feats, device = bundle
+    curated_idx = {g.lower(): i for i, g in enumerate(CURATED_GENRES)}
+
+    rows: list[Any] = []
+    missing_custom: list[str] = []
+    for g in candidate_genres:
+        low = g.lower()
+        if low not in curated_idx and low not in _clap_custom_text_cache:
+            missing_custom.append(g)
+
+    if missing_custom:
+        prompts: list[str] = []
+        for custom in missing_custom:
+            prompts.extend([
+                f"{custom} music song",
+                f"{custom} musical style and mood",
+            ])
+        with torch.no_grad():
+            text_inputs = processor(text=prompts, return_tensors="pt", padding=True)
+            text_inputs = {k: v.to(device) for k, v in text_inputs.items()}
+            text_out = model.get_text_features(**text_inputs)
+            custom_feats = text_out.pooler_output if hasattr(text_out, "pooler_output") else text_out
+            custom_feats = custom_feats / (custom_feats.norm(dim=-1, keepdim=True) + 1e-8)
+            custom_feats = custom_feats.view(len(missing_custom), 2, -1).mean(dim=1)
+            custom_feats = custom_feats / (custom_feats.norm(dim=-1, keepdim=True) + 1e-8)
+            for idx, custom in enumerate(missing_custom):
+                _clap_custom_text_cache[custom.lower()] = custom_feats[idx].detach()
+
+    for g in candidate_genres:
+        low = g.lower()
+        if low in curated_idx:
+            rows.append(curated_text_feats[curated_idx[low]])
+        else:
+            rows.append(_clap_custom_text_cache[low])
+
+    return torch.stack(rows, dim=0)
+
+
+def _extract_clap_audio_embedding(audio_path: Path) -> Optional[tuple[Any, str]]:
+    """Decode audio and extract a unit-normalized 1-D float32 CLAP audio embedding."""
     bundle = _get_clap_bundle()
     if bundle is None:
         return None
@@ -362,9 +692,10 @@ def _classify_audio_clap(audio_path: Path) -> Optional[tuple[dict[str, float], s
     if wav is None:
         return None
 
+    import numpy as np
     import torch
 
-    model, processor, text_feats, device = bundle
+    model, processor, _, device = bundle
     with _clap_lock:
         with torch.no_grad():
             try:
@@ -375,31 +706,87 @@ def _classify_audio_clap(audio_path: Path) -> Optional[tuple[dict[str, float], s
             audio_out = model.get_audio_features(**audio_inputs)
             audio_feats = audio_out.pooler_output if hasattr(audio_out, "pooler_output") else audio_out
             audio_feats = audio_feats / (audio_feats.norm(dim=-1, keepdim=True) + 1e-8)
+            vec = audio_feats.squeeze(0).detach().cpu().numpy().astype(np.float32)
 
-            # Cosine similarities scaled by CLAP logit temperature (~12.0) for crisp distribution
-            sims = (audio_feats @ text_feats.T).squeeze(0) * 12.0
+    norm = float(np.linalg.norm(vec))
+    if norm < 1e-8:
+        return None
+    return vec / norm, device
+
+
+def _score_clap_embedding(
+    audio_embedding: Any,
+    candidate_genres: list[str],
+) -> Optional[tuple[dict[str, float], str]]:
+    """Score a unit-normalized CLAP audio embedding against curated + custom text prompts."""
+    bundle = _get_clap_bundle()
+    if bundle is None:
+        return None
+
+    import numpy as np
+    import torch
+
+    _, _, _, device = bundle
+    vec = np.asarray(audio_embedding, dtype=np.float32).reshape(-1)
+    with _clap_lock:
+        with torch.no_grad():
+            text_matrix = _get_clap_text_features_for_genres(bundle, candidate_genres)
+            audio_tensor = torch.from_numpy(vec).to(device=device, dtype=text_matrix.dtype).unsqueeze(0)
+            audio_tensor = audio_tensor / (audio_tensor.norm(dim=-1, keepdim=True) + 1e-8)
+            sims = (audio_tensor @ text_matrix.T).squeeze(0) * 12.0
             probs = torch.softmax(sims, dim=-1).detach().cpu().tolist()
 
-    scores = {genre: float(prob) for genre, prob in zip(CURATED_GENRES, probs)}
+    scores = {genre: float(prob) for genre, prob in zip(candidate_genres, probs)}
     return scores, f"CLAP ({CLAP_MODEL_ID}, {device})"
 
 
-def _classify_audio_librosa_fallback(
+def _classify_audio_clap(
     audio_path: Path,
     *,
+    candidate_genres: Optional[list[str]] = None,
+    cached_embedding: Optional[Any] = None,
+) -> Optional[tuple[dict[str, float], Any, str]]:
+    """
+    Run zero-shot CLAP over a cached or freshly extracted audio embedding and return
+    `(scores_by_genre, unit_audio_embedding, engine_label)`.
+    """
+    genres = candidate_genres if candidate_genres else list(CURATED_GENRES)
+    vec = cached_embedding
+    if vec is None:
+        extracted = _extract_clap_audio_embedding(audio_path)
+        if extracted is None:
+            return None
+        vec, _ = extracted
+
+    scored = _score_clap_embedding(vec, genres)
+    if scored is None:
+        return None
+    scores, engine_label = scored
+    return scores, vec, engine_label
+
+
+def _extract_librosa_embedding_and_scores(
+    audio_path: Path,
+    *,
+    candidate_genres: Optional[list[str]] = None,
     bpm_hint: Optional[float] = None,
     estimated_key: Optional[str] = None,
-) -> tuple[dict[str, float], str]:
-    """Lightweight 100% offline librosa acoustic feature classifier fallback."""
+) -> tuple[dict[str, float], Optional[Any], str]:
+    """
+    Lightweight 100% offline librosa acoustic feature classifier + 16-D normalized
+    fallback feature vector for Few-Shot Audio Embedding Memory compatibility.
+    """
     import librosa
     import numpy as np
 
-    scores = {g: 0.04 for g in CURATED_GENRES}
+    genres = candidate_genres if candidate_genres else list(CURATED_GENRES)
+    scores = {g: 0.04 for g in genres}
     wav = _extract_middle_clip_pcm(audio_path, sample_rate=22050, clip_sec=30.0)
     if wav is None or wav.size < 4096:
-        scores["Pop"] += 0.20
-        total = sum(scores.values())
-        return {k: v / total for k, v in scores.items()}, "Offline Heuristic Fallback"
+        if "Pop" in scores:
+            scores["Pop"] += 0.20
+        total = sum(scores.values()) or 1.0
+        return {k: v / total for k, v in scores.items()}, None, "Offline Heuristic Fallback"
 
     sr = 22050
     try:
@@ -412,42 +799,70 @@ def _classify_audio_librosa_fallback(
 
     rms = float(np.mean(librosa.feature.rms(y=wav)))
     centroid = float(np.mean(librosa.feature.spectral_centroid(y=wav, sr=sr)))
+    bandwidth = float(np.mean(librosa.feature.spectral_bandwidth(y=wav, sr=sr)))
+    rolloff = float(np.mean(librosa.feature.spectral_rolloff(y=wav, sr=sr)))
     zcr = float(np.mean(librosa.feature.zero_crossing_rate(y=wav)))
     y_harm, y_perc = librosa.effects.hpss(wav)
     harm_ratio = float(np.mean(np.abs(y_harm)) / (np.mean(np.abs(y_harm)) + np.mean(np.abs(y_perc)) + 1e-7))
+    mfcc = librosa.feature.mfcc(y=wav, sr=sr, n_mfcc=9)
+    mfcc_means = np.mean(mfcc, axis=1).astype(np.float32)
+
+    # Compact deterministic 16-D acoustic signature vector for cosine similarity memory
+    feat_vec = np.concatenate([
+        np.array(
+            [
+                min(2.0, tempo_val / 140.0),
+                min(2.0, rms * 5.0),
+                min(2.0, centroid / 3000.0),
+                min(2.0, bandwidth / 2500.0),
+                min(2.0, rolloff / 6000.0),
+                min(2.0, zcr * 5.0),
+                harm_ratio,
+            ],
+            dtype=np.float32,
+        ),
+        np.clip(mfcc_means / 100.0, -3.0, 3.0),
+    ])
+    feat_norm = float(np.linalg.norm(feat_vec))
+    embedding = (feat_vec / feat_norm) if feat_norm >= 1e-8 else None
+
     is_minor = bool(estimated_key and "minor" in estimated_key.lower())
+
+    def _add(name: str, delta: float) -> None:
+        if name in scores:
+            scores[name] += delta
 
     # Tempo & acoustic mapping
     if tempo_val < 86:
-        scores["Heartbreak / Sad"] += 0.24 if is_minor else 0.14
-        scores["Romantic / Chill"] += 0.22 if not is_minor else 0.12
-        scores["R&B / Soul"] += 0.16
-        scores["Acoustic / Folk"] += 0.12 if harm_ratio > 0.65 else 0.04
+        _add("Heartbreak / Sad", 0.24 if is_minor else 0.14)
+        _add("Romantic / Chill", 0.22 if not is_minor else 0.12)
+        _add("R&B / Soul", 0.16)
+        _add("Acoustic / Folk", 0.12 if harm_ratio > 0.65 else 0.04)
     elif tempo_val < 112:
-        scores["R&B / Soul"] += 0.18
-        scores["Pop"] += 0.18
-        scores["Romantic / Chill"] += 0.14
-        scores["Jazz / Neo-Soul"] += 0.12 if harm_ratio > 0.58 else 0.05
-        scores["Indie / Alternative"] += 0.11
+        _add("R&B / Soul", 0.18)
+        _add("Pop", 0.18)
+        _add("Romantic / Chill", 0.14)
+        _add("Jazz / Neo-Soul", 0.12 if harm_ratio > 0.58 else 0.05)
+        _add("Indie / Alternative", 0.11)
     elif tempo_val < 132:
-        scores["Pop"] += 0.22
-        scores["Upbeat / Energetic"] += 0.18
-        scores["Rock"] += 0.16 if centroid > 2400 and rms > 0.12 else 0.07
-        scores["Electronic / Lo-Fi"] += 0.12 if harm_ratio < 0.56 else 0.05
+        _add("Pop", 0.22)
+        _add("Upbeat / Energetic", 0.18)
+        _add("Rock", 0.16 if centroid > 2400 and rms > 0.12 else 0.07)
+        _add("Electronic / Lo-Fi", 0.12 if harm_ratio < 0.56 else 0.05)
     else:
-        scores["Upbeat / Energetic"] += 0.26
-        scores["Rock"] += 0.20 if centroid > 2300 else 0.08
-        scores["Electronic / Lo-Fi"] += 0.16
-        scores["Hip-Hop / Rap"] += 0.14 if harm_ratio < 0.50 else 0.04
+        _add("Upbeat / Energetic", 0.26)
+        _add("Rock", 0.20 if centroid > 2300 else 0.08)
+        _add("Electronic / Lo-Fi", 0.16)
+        _add("Hip-Hop / Rap", 0.14 if harm_ratio < 0.50 else 0.04)
 
     if harm_ratio > 0.78 and centroid < 1850:
-        scores["Classical / Instrumental"] += 0.20
-        scores["Acoustic / Folk"] += 0.14
+        _add("Classical / Instrumental", 0.20)
+        _add("Acoustic / Folk", 0.14)
     if zcr > 0.11 and rms > 0.14:
-        scores["Rock"] += 0.14
+        _add("Rock", 0.14)
 
     total = sum(scores.values()) or 1.0
-    return {k: v / total for k, v in scores.items()}, "librosa Offline Acoustic Classifier"
+    return {k: v / total for k, v in scores.items()}, embedding, "librosa Offline Acoustic Classifier"
 
 
 def _read_embedded_genre_tag(audio_path: Path) -> Optional[str]:
@@ -545,11 +960,123 @@ def _compute_context_boosts(
     return boosts
 
 
-def classify_track_genre(track_id: str, *, force: bool = False) -> dict[str, Any]:
+def _load_manual_learning_memory(
+    conn: sqlite3.Connection,
+    *,
+    exclude_track_id: str,
+) -> tuple[dict[str, list[tuple[str, Any]]], list[tuple[str, str]], list[str]]:
     """
-    Classify a single track into StudioFlow's curated 15-category taxonomy and persist
-    `genre`, `genre_confidence`, and `genre_source` in SQLite.
-    Respects `genre_source == 'manual'` unless `force=True`.
+    Load the user's manual genre corrections from SQLite (excluding `exclude_track_id`):
+    - `embeddings_by_model_and_genre`: `{embedding_model: [(canonical_genre, vec), ...]}`
+    - `manual_artist_rows`: `[(raw_artist, canonical_genre), ...]`
+    - `custom_genres`: ordered list of non-curated custom genre names
+    """
+    rows = conn.execute(
+        """
+        SELECT artist, genre, audio_embedding, embedding_model
+        FROM tracks
+        WHERE genre_source = 'manual'
+          AND genre IS NOT NULL
+          AND TRIM(genre) != ''
+          AND id != ?
+        ORDER BY created_at DESC
+        """,
+        (exclude_track_id,),
+    ).fetchall()
+
+    by_model: dict[str, list[tuple[str, Any]]] = {}
+    artist_rows: list[tuple[str, str]] = []
+    custom_genres: list[str] = []
+    seen_custom_low: set[str] = set()
+
+    for row in rows:
+        canon = canonicalize_genre_name(row["genre"])
+        if not canon:
+            continue
+        low = canon.lower()
+        if low not in _CURATED_GENRE_LOOKUP and low not in seen_custom_low:
+            seen_custom_low.add(low)
+            custom_genres.append(canon)
+
+        artist_rows.append((str(row["artist"] or ""), canon))
+
+        emb_model = (row["embedding_model"] or "").strip()
+        if emb_model and row["audio_embedding"]:
+            vec = decode_embedding(row["audio_embedding"])
+            if vec is not None:
+                by_model.setdefault(emb_model, []).append((canon, vec))
+
+    return by_model, artist_rows, custom_genres
+
+
+def ensure_track_embedding(track_id: str) -> Optional[str]:
+    """
+    Extract and persist a track's audio embedding (`tracks.audio_embedding` + `embedding_model`)
+    if missing, without altering `genre`, `genre_confidence`, or `genre_source`.
+    Returns the `embedding_model` name saved or already present, or `None` if extraction failed.
+    """
+    with db_session() as conn:
+        row = conn.execute(
+            """
+            SELECT id, file_path, bpm, audio_embedding, embedding_model
+            FROM tracks
+            WHERE id = ?
+            """,
+            (track_id,),
+        ).fetchone()
+    if row is None:
+        return None
+
+    existing_model = (row["embedding_model"] or "").strip()
+    if row["audio_embedding"] and existing_model:
+        if decode_embedding(row["audio_embedding"]) is not None:
+            return existing_model
+
+    audio_path = resolve_storage_path(row["file_path"])
+    if not audio_path.exists():
+        return None
+
+    # Prefer CLAP embedding; fall back cleanly to librosa feature vector
+    clap_extracted = _extract_clap_audio_embedding(audio_path)
+    if clap_extracted is not None:
+        vec, _ = clap_extracted
+        _save_track_embedding(track_id, vec, CLAP_MODEL_ID)
+        return CLAP_MODEL_ID
+
+    _, fallback_vec, _ = _extract_librosa_embedding_and_scores(
+        audio_path,
+        bpm_hint=row["bpm"],
+    )
+    if fallback_vec is not None:
+        _save_track_embedding(track_id, fallback_vec, LIBROSA_EMBEDDING_MODEL)
+        return LIBROSA_EMBEDDING_MODEL
+    return None
+
+
+def ensure_track_embedding_background(track_id: str) -> None:
+    """Non-blocking background helper invoked after a manual genre edit in PATCH /api/tracks/{id}."""
+    try:
+        model_used = ensure_track_embedding(track_id)
+        if model_used:
+            logger.info("Cached %s audio embedding for manually tagged track=%s", model_used, track_id)
+    except Exception as exc:
+        logger.warning("Background embedding extraction skipped for track=%s: %s", track_id, exc)
+
+
+def classify_track_genre(
+    track_id: str,
+    *,
+    force: bool = False,
+    protect_manual: bool = False,
+) -> dict[str, Any]:
+    """
+    Classify a single track using Zero-Shot CLAP (or librosa fallback) + local metadata
+    context + Few-Shot Audio Embedding Memory + Individual Artist Affinity, persisting
+    `genre`, `genre_confidence`, `genre_source`, `audio_embedding`, and `embedding_model`.
+
+    - When `protect_manual=True` (used by all batch classification & AI re-classification
+      jobs), tracks with `genre_source == 'manual'` are NEVER overwritten.
+    - When `protect_manual=False` and `force=False`, manual tracks are also preserved.
     """
     global _last_engine_used
 
@@ -557,7 +1084,7 @@ def classify_track_genre(track_id: str, *, force: bool = False) -> dict[str, Any
         row = conn.execute(
             """
             SELECT id, title, artist, album, file_path, bpm, detected_language,
-                   genre, genre_confidence, genre_source
+                   genre, genre_confidence, genre_source, audio_embedding, embedding_model
             FROM tracks
             WHERE id = ?
             """,
@@ -566,7 +1093,7 @@ def classify_track_genre(track_id: str, *, force: bool = False) -> dict[str, Any
         if row is None:
             raise ValueError(f"Track '{track_id}' not found.")
 
-        if row["genre_source"] == "manual" and row["genre"] and not force:
+        if row["genre_source"] == "manual" and row["genre"] and (protect_manual or not force):
             return {
                 "track_id": track_id,
                 "genre": row["genre"],
@@ -595,6 +1122,11 @@ def classify_track_genre(track_id: str, *, force: bool = False) -> dict[str, Any
                 (track_id,),
             ).fetchone()
 
+        manual_by_model, manual_artist_rows, custom_genres = _load_manual_learning_memory(
+            conn,
+            exclude_track_id=track_id,
+        )
+
     audio_path = resolve_storage_path(row["file_path"])
     if not audio_path.exists():
         raise FileNotFoundError(f"Audio file missing on disk for track '{track_id}'.")
@@ -609,23 +1141,51 @@ def classify_track_genre(track_id: str, *, force: bool = False) -> dict[str, Any
             detected_lang = lyrics_row["detected_language"]
 
     embedded_genre = _read_embedded_genre_tag(audio_path)
+    candidate_genres = list(CURATED_GENRES) + custom_genres
 
-    # 1. Audio classification (CLAP primary -> librosa offline fallback)
-    clap_result = _classify_audio_clap(audio_path)
+    # Reuse cached audio embedding if it already matches CLAP (avoids audio re-decode)
+    cached_model = (row["embedding_model"] or "").strip()
+    cached_clap_vec = (
+        decode_embedding(row["audio_embedding"])
+        if cached_model == CLAP_MODEL_ID and row["audio_embedding"]
+        else None
+    )
+
+    # 1. Audio classification + embedding extraction (CLAP primary -> librosa fallback)
+    target_embedding: Optional[Any] = None
+    active_embedding_model: Optional[str] = None
+    embedding_needs_save = False
+
+    clap_result = _classify_audio_clap(
+        audio_path,
+        candidate_genres=candidate_genres,
+        cached_embedding=cached_clap_vec,
+    )
     if clap_result is not None:
-        audio_scores, engine_label = clap_result
+        audio_scores, target_embedding, engine_label = clap_result
         audio_weight = 0.72
+        active_embedding_model = CLAP_MODEL_ID
+        embedding_needs_save = cached_clap_vec is None
     else:
-        audio_scores, engine_label = _classify_audio_librosa_fallback(
+        cached_librosa_vec = (
+            decode_embedding(row["audio_embedding"])
+            if cached_model == LIBROSA_EMBEDDING_MODEL and row["audio_embedding"]
+            else None
+        )
+        audio_scores, fallback_vec, engine_label = _extract_librosa_embedding_and_scores(
             audio_path,
+            candidate_genres=candidate_genres,
             bpm_hint=bpm,
             estimated_key=estimated_key,
         )
         audio_weight = 0.55
+        active_embedding_model = LIBROSA_EMBEDDING_MODEL
+        target_embedding = fallback_vec if fallback_vec is not None else cached_librosa_vec
+        embedding_needs_save = target_embedding is not None and cached_librosa_vec is None
 
     _last_engine_used = engine_label
 
-    # 2. Local context boosts
+    # 2. Local metadata/lyrics context boosts
     context_boosts = _compute_context_boosts(
         title=row["title"] or "",
         artist=row["artist"] or "",
@@ -637,19 +1197,46 @@ def classify_track_genre(track_id: str, *, force: bool = False) -> dict[str, Any
         embedded_genre=embedded_genre,
     )
 
-    combined: dict[str, float] = {}
-    for g in CURATED_GENRES:
-        combined[g] = audio_scores.get(g, 0.0) * audio_weight + context_boosts.get(g, 0.0)
+    # 3. Group matching manual embeddings for the active embedding model
+    manual_embeddings_by_genre: dict[str, list[Any]] = {}
+    if active_embedding_model and active_embedding_model in manual_by_model:
+        for genre_label, vec in manual_by_model[active_embedding_model]:
+            manual_embeddings_by_genre.setdefault(genre_label, []).append(vec)
 
-    total = sum(combined.values()) or 1.0
-    normalized = {g: val / total for g, val in combined.items()}
-    best_genre, best_prob = max(normalized.items(), key=lambda kv: kv[1])
-    confidence = round(min(0.99, max(0.15, float(best_prob))), 3)
+    # 4. Individual Artist Affinity prior (using split_artists)
+    artist_boosts = compute_artist_affinity_boosts(
+        row["artist"] or "",
+        manual_artist_rows,
+    )
+
+    # 5. Adaptive hybrid blend (Zero-Shot + Context + Few-Shot Memory + Artist Affinity)
+    best_genre, confidence, _ = blend_adaptive_genre_scores(
+        candidate_genres=candidate_genres,
+        audio_scores=audio_scores,
+        audio_weight=audio_weight,
+        context_boosts=context_boosts,
+        target_embedding=target_embedding,
+        manual_embeddings_by_genre=manual_embeddings_by_genre,
+        artist_boosts=artist_boosts,
+    )
+
+    embedding_blob: Optional[sqlite3.Binary] = None
+    if embedding_needs_save and target_embedding is not None and active_embedding_model:
+        try:
+            embedding_blob = sqlite3.Binary(encode_embedding(target_embedding))
+        except Exception as exc:
+            logger.warning("Skipping invalid audio embedding for track=%s: %s", track_id, exc)
+            embedding_blob = None
 
     with db_session() as conn:
-        # Double-check manual guard right before write to prevent races
+        # Double-check manual guard right before write to prevent race conditions
         cur = conn.execute("SELECT genre_source, genre FROM tracks WHERE id = ?", (track_id,)).fetchone()
-        if cur is not None and cur["genre_source"] == "manual" and cur["genre"] and not force:
+        if cur is not None and cur["genre_source"] == "manual" and cur["genre"] and (protect_manual or not force):
+            if embedding_blob is not None and active_embedding_model:
+                conn.execute(
+                    "UPDATE tracks SET audio_embedding = ?, embedding_model = ? WHERE id = ?",
+                    (embedding_blob, active_embedding_model, track_id),
+                )
             return {
                 "track_id": track_id,
                 "genre": cur["genre"],
@@ -657,21 +1244,38 @@ def classify_track_genre(track_id: str, *, force: bool = False) -> dict[str, Any
                 "source": "manual",
                 "engine": "manual (preserved)",
             }
-        conn.execute(
-            """
-            UPDATE tracks
-            SET genre = ?, genre_confidence = ?, genre_source = 'ai'
-            WHERE id = ?
-            """,
-            (best_genre, confidence, track_id),
-        )
+
+        if embedding_blob is not None and active_embedding_model:
+            conn.execute(
+                """
+                UPDATE tracks
+                SET genre = ?, genre_confidence = ?, genre_source = 'ai',
+                    audio_embedding = ?, embedding_model = ?
+                WHERE id = ?
+                """,
+                (best_genre, confidence, embedding_blob, active_embedding_model, track_id),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE tracks
+                SET genre = ?, genre_confidence = ?, genre_source = 'ai'
+                WHERE id = ?
+                """,
+                (best_genre, confidence, track_id),
+            )
+
+    learned_tag = ""
+    if manual_embeddings_by_genre or artist_boosts:
+        learned_tag = f", mem_genres={len(manual_embeddings_by_genre)}, artist_prior={len(artist_boosts)}"
 
     logger.info(
-        "Classified track '%s' -> '%s' (conf=%.2f, engine=%s)",
+        "Classified track '%s' -> '%s' (conf=%.2f, engine=%s%s)",
         row["title"],
         best_genre,
         confidence,
         engine_label,
+        learned_tag,
     )
     return {
         "track_id": track_id,
@@ -685,20 +1289,39 @@ def classify_track_genre(track_id: str, *, force: bool = False) -> dict[str, Any
 def auto_classify_genre_background(track_id: str) -> None:
     """Best-effort non-blocking genre classification invoked after upload or URL import."""
     try:
-        classify_track_genre(track_id, force=False)
+        classify_track_genre(track_id, force=False, protect_manual=True)
     except Exception as exc:
         logger.warning("Background auto-genre classification skipped for track=%s: %s", track_id, exc)
 
 
 def run_library_genre_classification_job(job_id: str, *, force: bool = False) -> None:
     """
-    Background worker job classifying unclassified tracks across the library
-    (skipping tracks where `genre_source == 'manual'` unless `force=True`).
+    Background worker job classifying library tracks using adaptive Few-Shot Memory +
+    Artist Affinity:
+    - `force=False`: classifies only untagged non-manual tracks.
+    - `force=True` (Re-classify AI mode): re-classifies all non-manual tracks using the
+      user's latest manual corrections while STRICTLY locking `genre_source == 'manual'`.
     """
     try:
         with db_session() as conn:
+            manual_missing_rows = conn.execute(
+                """
+                SELECT id, title FROM tracks
+                WHERE genre_source = 'manual'
+                  AND genre IS NOT NULL
+                  AND TRIM(genre) != ''
+                  AND (audio_embedding IS NULL OR embedding_model IS NULL)
+                """
+            ).fetchall()
+
             if force:
-                rows = conn.execute("SELECT id, title FROM tracks ORDER BY created_at DESC").fetchall()
+                rows = conn.execute(
+                    """
+                    SELECT id, title FROM tracks
+                    WHERE COALESCE(genre_source, '') != 'manual'
+                    ORDER BY created_at DESC
+                    """
+                ).fetchall()
             else:
                 rows = conn.execute(
                     """
@@ -711,40 +1334,65 @@ def run_library_genre_classification_job(job_id: str, *, force: bool = False) ->
 
         total = len(rows)
         if total == 0:
+            # Still ensure any manual tracks missing embeddings get cached for future imports
+            for mrow in manual_missing_rows:
+                try:
+                    ensure_track_embedding(mrow["id"])
+                except Exception as exc:
+                    logger.warning("Manual embedding backfill failed for track=%s: %s", mrow["id"], exc)
             update_job(
                 job_id,
                 status="completed",
                 progress=100,
-                message="All tracks already have genres assigned.",
+                message=(
+                    "No AI-tagged tracks to re-classify (manual genres remain locked)."
+                    if force
+                    else "All tracks already have genres assigned."
+                ),
             )
             return
 
+        if manual_missing_rows:
+            update_job(
+                job_id,
+                status="processing",
+                progress=3,
+                message=f"Indexing {len(manual_missing_rows)} manual correction(s) into offline memory...",
+            )
+            for mrow in manual_missing_rows:
+                try:
+                    ensure_track_embedding(mrow["id"])
+                except Exception as exc:
+                    logger.warning("Manual embedding backfill failed for track=%s: %s", mrow["id"], exc)
+
+        action_label = "Re-classifying" if force else "Classifying"
         update_job(
             job_id,
             status="processing",
-            progress=5,
-            message=f"Loading offline AI genre classifier for {total} track(s)...",
+            progress=6,
+            message=f"{action_label} {total} track(s) offline...",
         )
 
         classified_count = 0
         failed_count = 0
         for idx, row in enumerate(rows, start=1):
-            pct = 5 + int((idx - 1) / max(1, total) * 90)
+            pct = 6 + int((idx - 1) / max(1, total) * 89)
             update_job(
                 job_id,
                 status="processing",
                 progress=pct,
-                message=f"Classifying {idx}/{total}: {row['title']}...",
+                message=f"{action_label} {idx}/{total}: {row['title']}...",
                 track_id=row["id"],
             )
             try:
-                classify_track_genre(row["id"], force=force)
+                classify_track_genre(row["id"], force=force, protect_manual=True)
                 classified_count += 1
             except Exception as exc:
                 failed_count += 1
                 logger.warning("Genre classification failed for track=%s: %s", row["id"], exc)
 
-        summary = f"Classified {classified_count} track(s) ({get_last_genre_engine()})."
+        verb = "Re-classified" if force else "Classified"
+        summary = f"{verb} {classified_count} track(s) ({get_last_genre_engine()})."
         if failed_count > 0:
             summary += f" {failed_count} skipped."
         update_job(

@@ -49,6 +49,14 @@ export interface GenreSummary {
   is_curated: boolean;
 }
 
+export interface GenresListResponse {
+  genres: GenreSummary[];
+  manual_correction_count: number;
+  learned_genres_count: number;
+  ai_classified_count: number;
+  embedded_manual_count: number;
+}
+
 export interface GenreClassifyResponse {
   track_id: string;
   genre: string;

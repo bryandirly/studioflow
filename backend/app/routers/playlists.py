@@ -6,7 +6,7 @@ import uuid
 from fastapi import APIRouter, HTTPException, Response
 
 from app.database import db_session
-from app.routers.tracks import row_to_track_response
+from app.routers.tracks import TRACK_PUBLIC_COLUMNS_T, row_to_track_response
 from app.schemas import (
     PlaylistAddTrackRequest,
     PlaylistCreateRequest,
@@ -248,8 +248,8 @@ def get_playlist_detail(playlist_id: str) -> PlaylistDetailResponse:
             raise HTTPException(status_code=404, detail="Playlist not found.")
 
         rows = conn.execute(
-            """
-            SELECT t.*
+            f"""
+            SELECT {TRACK_PUBLIC_COLUMNS_T}
             FROM tracks t
             INNER JOIN playlist_tracks pt ON pt.track_id = t.id
             WHERE pt.playlist_id = ?
@@ -316,8 +316,8 @@ def list_playlist_tracks(playlist_id: str) -> list[TrackResponse]:
             raise HTTPException(status_code=404, detail="Playlist not found.")
 
         rows = conn.execute(
-            """
-            SELECT t.*
+            f"""
+            SELECT {TRACK_PUBLIC_COLUMNS_T}
             FROM tracks t
             INNER JOIN playlist_tracks pt ON pt.track_id = t.id
             WHERE pt.playlist_id = ?
@@ -455,8 +455,8 @@ def reorder_playlist_tracks(playlist_id: str, payload: PlaylistReorderRequest) -
         conn.execute("UPDATE playlists SET updated_at = ? WHERE id = ?", (now, playlist_id))
 
         rows = conn.execute(
-            """
-            SELECT t.*
+            f"""
+            SELECT {TRACK_PUBLIC_COLUMNS_T}
             FROM tracks t
             INNER JOIN playlist_tracks pt ON pt.track_id = t.id
             WHERE pt.playlist_id = ?
