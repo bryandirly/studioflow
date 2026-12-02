@@ -1,3 +1,5 @@
+from urllib.parse import urlparse
+
 from fastapi import APIRouter, HTTPException
 
 from app.schemas import DownloadCreateRequest, DownloadCreateResponse
@@ -16,8 +18,16 @@ def enqueue_download(payload: DownloadCreateRequest) -> DownloadCreateResponse:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     label = f"{source.capitalize()} {kind}"
+    task_label = f"{source.capitalize()} Import"
+    host = urlparse(url).netloc or url[:60]
     initial_msg = f"Queued {label} download..."
-    job_id = create_job(job_type="download", message=initial_msg)
+    job_id = create_job(
+        job_type="download",
+        message=initial_msg,
+        task_label=task_label,
+        target_title=host,
+        payload={"url": url, "source": source, "kind": kind},
+    )
     submit_job(job_id, run_download_job, url, source, kind)
 
     return DownloadCreateResponse(

@@ -6,7 +6,7 @@
 
 Standalone Windows desktop app and local web suite featuring ad-free offline playback, YouTube/Spotify URL import, real-time pitch & speed practice tools, beat-synced 170-class chord & key modulation detection, multilingual synced lyrics with offline romanization, 3-stage 6-stem mixing, on-demand sheet music engraving, and adaptive offline AI library organization.
 
-[![Release](https://img.shields.io/badge/Release-v1.0.3-2F855A?style=flat-square)](https://github.com/bryandirly/studioflow/releases/tag/v1.0.3)
+[![Release](https://img.shields.io/badge/Release-v1.0.4-2F855A?style=flat-square)](https://github.com/bryandirly/studioflow/releases/tag/v1.0.4)
 [![Electron](https://img.shields.io/badge/Electron-Desktop%20App-47848F?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![Next.js](https://img.shields.io/badge/Next.js-15-000000?style=flat-square&logo=next.js)](https://nextjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -106,6 +106,7 @@ All shortcuts can be customized or reset to defaults in **Settings → Keyboard 
 
 ## Release Highlights
 
+- **`v1.0.4`:** Automatic startup healing of stuck/interrupted chord, stem, and background analysis jobs; isolated killable chord analysis worker with CUDA OOM fallback, watchdog timeouts, and real **Cancel** & **Retry** controls; pre-filled editable **Auto-Detect / Edit Lyrics** modal with strict reference-guided AI re-sync (preserving exact corrected text & updating offline romanization) plus instant **Save Text Only**; redesigned **Downloads & Background Jobs** cards showing exact task & song identity with explicit `Cancel`, `Retry`, and `Dismiss` actions and specific failure notifications; and live-playback metadata editing stability.
 - **`v1.0.3`:** Unified active lyric + romanization subtitle highlighting across all views, centered collision-free Right Panel header (`Now Playing | Queue | Downloads` + `X`), full pointer-based drag-and-drop reordering across **Next in Queue** and **Next Up** (with cross-section promotion & live 3-cover stack sync), customizable pure-CSS/SVG **Surface Textures** (`Plain`, `Marble`, `Paper`, `Fine Grain`) in Settings, and visual `README.md` showcase.
 - **`v1.0.2`:** True OS Fullscreen mode (`F`/`Esc`), cover-adaptive dynamic accent colors, automatic clean song title normalization, offline Latin-alphabet romanization subtitles, customizable keyboard shortcuts, low-glare warm-paper Light Mode, native Windows 11 SMTC media controls, and 3-layer smart duplicate prevention + cleanup utility.
 - **`v1.0.1`:** Full song title layout priority across all collection views, bespoke animated startup splash screen, quick `Wrong genre?` reassignment + custom genre manager + verified adaptive AI learning, and PE icon resource patching for `StudioFlow.exe`.
@@ -235,7 +236,7 @@ Open **http://localhost:3000** in your browser, or double-click **`start-studiof
 - [x] **Phase 4:** 3-Stage 6-Stem Separation & Live Web Audio Mixer, Selective Stem Export & On-Demand Sheet Music (PDF / MusicXML / MIDI)
 - [x] **Phase 5:** Complete Playlists + Auto-Playlist Import, Smart Individual Artist Splitting, Liked Songs, Adaptive Offline AI Auto-Genre (Few-Shot Embedding Learning), Dual-Mode Chord Persistence & Pre-Electron Performance Optimization
 - [x] **Phase 6:** Standalone Electron Windows Desktop App, Portable Persistent Library (`%APPDATA%\StudioFlow\storage`) & Differential GitHub Releases Auto-Updating (`.blockmap`)
-- [x] **Patches `v1.0.1` – `v1.0.3`:** Full-title list layout, animated boot splash, quick genre learning & custom genres, OS fullscreen, cover-adaptive accents, title cleaner, offline romanization with unified active highlighting, customizable shortcuts, warm-paper Light Mode, Windows 11 SMTC controls, smart duplicate prevention, drag-and-drop queue reordering, and customizable pure-CSS/SVG surface textures
+- [x] **Patches `v1.0.1` – `v1.0.4`:** Full-title list layout, animated boot splash, quick genre learning & custom genres, OS fullscreen, cover-adaptive accents, title cleaner, offline romanization with unified active highlighting, customizable shortcuts, warm-paper Light Mode, Windows 11 SMTC controls, smart duplicate prevention, drag-and-drop queue reordering, customizable surface textures, isolated cancelable/retryable chord & background jobs, and pre-filled editable AI lyrics re-sync
 
 ---
 

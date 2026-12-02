@@ -65,7 +65,15 @@ from app.services.cache_manager import (
     remove_stem_temp_dir,
 )
 from app.services.detailed_chords import _decode_stereo_wav, _demucs_lock, _write_wav_atomic
-from app.services.job_queue import update_job
+from app.services.job_queue import (
+    JobCanceledError,
+    check_job_canceled,
+    is_job_canceled,
+    register_job_process,
+    terminate_process_tree,
+    unregister_job_process,
+    update_job,
+)
 
 logger = logging.getLogger("studioflow.stems")
 
@@ -856,8 +864,12 @@ def run_stem_separation_subprocess(
 ) -> None:
     """
     Launch stem separation in an isolated child Python subprocess (`app.workers.stem_worker`)
-    so PyTorch / NumPy / FFmpeg never contend for FastAPI's GIL or block audio streaming.
+    so PyTorch / NumPy / FFmpeg never contend for FastAPI's GIL or block audio streaming,
+    and user cancellation terminates the process tree cleanly.
     """
+    import threading
+
+    check_job_canceled(job_id)
     norm_quality = "fast" if quality == "fast" else "clean"
     cmd = [
         sys.executable,
@@ -881,26 +893,59 @@ def run_stem_separation_subprocess(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
+        start_new_session=(os.name != "nt"),
     )
+    register_job_process(job_id, proc)
     tail_lines: list[str] = []
-    if proc.stdout is not None:
-        for line in proc.stdout:
-            clean = line.rstrip()
-            if clean:
-                tail_lines.append(clean)
-                if len(tail_lines) > 25:
-                    tail_lines.pop(0)
-                if "[ERROR]" in clean or "[WARNING]" in clean or "[INFO]" in clean:
-                    logger.info("[stem_worker] %s", clean)
 
-    returncode = proc.wait()
+    def _drain() -> None:
+        if proc.stdout is None:
+            return
+        try:
+            for line in proc.stdout:
+                clean = line.rstrip()
+                if clean:
+                    tail_lines.append(clean)
+                    if len(tail_lines) > 25:
+                        tail_lines.pop(0)
+                    if "[ERROR]" in clean or "[WARNING]" in clean or "[INFO]" in clean:
+                        logger.info("[stem_worker] %s", clean)
+        except Exception:
+            pass
+
+    reader = threading.Thread(target=_drain, daemon=True)
+    reader.start()
+
+    try:
+        while proc.poll() is None:
+            if is_job_canceled(job_id):
+                terminate_process_tree(proc)
+                raise JobCanceledError("Canceled by user.")
+            time.sleep(0.25)
+        returncode = proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        terminate_process_tree(proc)
+        returncode = -9
+    finally:
+        unregister_job_process(job_id, proc)
+        reader.join(timeout=2.0)
+
+    if is_job_canceled(job_id):
+        raise JobCanceledError("Canceled by user.")
+
     if returncode != 0:
         # Ensure job row reflects failure if the subprocess exited unexpectedly (e.g., OOM/SIGKILL)
         with db_session() as conn:
             row = conn.execute("SELECT status FROM jobs WHERE id = ?", (job_id,)).fetchone()
-        if row is None or row["status"] not in ("completed", "failed"):
+        if row is None or row["status"] not in ("completed", "failed", "canceled"):
             summary = tail_lines[-1] if tail_lines else f"Stem worker exited with code {returncode}."
-            update_job(job_id, status="failed", message=summary[:390], track_id=track_id)
+            update_job(
+                job_id,
+                status="failed",
+                message=summary[:390],
+                error_message=summary[:390],
+                track_id=track_id,
+            )
         raise RuntimeError(f"Stem worker subprocess failed (exit code {returncode}).")
 
 

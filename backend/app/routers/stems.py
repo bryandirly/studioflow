@@ -113,10 +113,15 @@ def separate_track_stems(
         )
 
     mode_desc = "Clean 3-Stage" if resolved_quality == "clean" else "Fast"
+    task_label = "6-Stem Separation (Clean)" if resolved_quality == "clean" else "6-Stem Separation (Fast)"
+    track_title = str(track["title"])
     job_id = create_job(
         job_type="separate_stems",
-        message=f'Queued {mode_desc} 6-stem separation for "{track["title"]}"...',
+        message=f'Queued {mode_desc} 6-stem separation for "{track_title}"...',
         track_id=track_id,
+        task_label=task_label,
+        target_title=track_title,
+        payload={"track_id": track_id, "quality": resolved_quality},
     )
     submit_job(job_id, run_stem_separation_subprocess, track_id, resolved_quality)
 

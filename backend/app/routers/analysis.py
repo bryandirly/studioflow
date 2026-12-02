@@ -10,10 +10,10 @@ from app.schemas import (
 )
 from app.services.analysis import (
     get_track_analysis_db,
-    run_chord_analysis_job,
+    run_chord_analysis_subprocess,
     set_active_chord_mode_db,
 )
-from app.services.job_queue import create_job, submit_job
+from app.services.job_queue import cancel_track_chord_analysis, create_job, submit_job
 from app.services.whisper_lyrics import run_whisper_transcription_job
 
 router = APIRouter(prefix="/tracks", tags=["Analysis & AI"])
@@ -99,12 +99,16 @@ def start_chord_analysis(
         )
 
     mode_label = "Detailed hybrid" if mode == "detailed" else "Normal BTC"
+    task_label = "Chord Analysis (Detailed)" if mode == "detailed" else "Chord Analysis (Normal)"
     job_id = create_job(
         job_type="analyze_chords",
         message=f'Queued {mode_label} chord & modulation analysis for "{title}"...',
         track_id=track_id,
+        task_label=task_label,
+        target_title=title,
+        payload={"track_id": track_id, "mode": mode},
     )
-    submit_job(job_id, run_chord_analysis_job, track_id, mode)
+    submit_job(job_id, run_chord_analysis_subprocess, track_id, mode)
 
     return AnalysisJobCreateResponse(
         job_id=job_id,
@@ -113,6 +117,13 @@ def start_chord_analysis(
         status="queued",
         message=f'Started {mode_label} BPM, key modulation & chord analysis for "{title}".',
     )
+
+
+@router.post("/{track_id}/cancel-analysis", status_code=200)
+def cancel_chord_analysis(track_id: str) -> dict:
+    """Cancel any active chord analysis job for this track and unlock UI state immediately."""
+    _get_track_or_404(track_id)
+    return cancel_track_chord_analysis(track_id)
 
 
 def _queue_lyrics_transcription(
@@ -149,15 +160,26 @@ def _queue_lyrics_transcription(
         if payload and payload.reference_lyrics and payload.reference_lyrics.strip()
         else None
     )
+    strict_reference = bool(payload.strict_reference) if payload is not None else True
+    task_label = "AI Lyrics Re-Sync" if reference_lyrics else "AI Lyrics Detection"
 
     job_id = create_job(
         job_type="detect_lyrics",
         message=(
-            f'Queued reference-guided AI lyrics sync for "{title}"...'
+            f'Queued AI lyrics re-sync from your edits for "{title}"...'
             if reference_lyrics
             else f'Queued multilingual AI lyrics transcription for "{title}"...'
         ),
         track_id=track_id,
+        task_label=task_label,
+        target_title=title,
+        payload={
+            "track_id": track_id,
+            "model_size": model_size,
+            "language": language,
+            "reference_lyrics": reference_lyrics,
+            "strict_reference": strict_reference,
+        },
     )
     submit_job(
         job_id,
@@ -166,6 +188,7 @@ def _queue_lyrics_transcription(
         model_size,
         language,
         reference_lyrics,
+        strict_reference,
     )
 
     return AnalysisJobCreateResponse(

@@ -17,7 +17,7 @@ import sys
 
 from app.config import configure_model_cache_env, ensure_storage_dirs
 from app.database import init_db
-from app.services.job_queue import update_job
+from app.services.job_queue import JobCanceledError, is_job_canceled, update_job
 from app.services.stems import run_stem_separation_job
 
 
@@ -40,7 +40,14 @@ def main() -> int:
     try:
         run_stem_separation_job(args.job, args.track, quality=args.quality)
         return 0
-    except Exception as exc:
+    except JobCanceledError:
+        logging.getLogger("studioflow.stem_worker").info(
+            "Stem worker canceled cleanly for job=%s track=%s", args.job, args.track
+        )
+        return 0
+    except BaseException as exc:
+        if is_job_canceled(args.job):
+            return 0
         logging.getLogger("studioflow.stem_worker").exception(
             "Stem worker subprocess failed for job=%s track=%s", args.job, args.track
         )
@@ -48,7 +55,13 @@ def main() -> int:
         if len(msg) > 400:
             msg = msg[:397] + "..."
         try:
-            update_job(args.job, status="failed", message=msg, track_id=args.track)
+            update_job(
+                args.job,
+                status="failed",
+                message=msg,
+                error_message=msg,
+                track_id=args.track,
+            )
         except Exception:
             pass
         return 1

@@ -1079,6 +1079,9 @@ def run_sheet_generation_job(job_id: str, track_id: str, instrument: str) -> Non
                 )
 
         # Step 2: Musical context (BPM, Time Signature, Opening Key)
+        from app.services.job_queue import check_job_canceled
+
+        check_job_canceled(job_id)
         update_job(
             job_id,
             status="running",
@@ -1089,6 +1092,7 @@ def run_sheet_generation_job(job_id: str, track_id: str, instrument: str) -> Non
         bpm, time_sig, key_str = _get_musical_context(track_id, orig_audio)
 
         # Step 3: Audio-to-Notes Transcription (Spotify basic-pitch ONNX -> librosa fallback)
+        check_job_canceled(job_id)
         update_job(
             job_id,
             status="running",
@@ -1105,6 +1109,7 @@ def run_sheet_generation_job(job_id: str, track_id: str, instrument: str) -> Non
             notes = None
 
         if notes is None:
+            check_job_canceled(job_id)
             engine_used = "librosa_cqt_pyin"
             update_job(
                 job_id,
@@ -1116,6 +1121,7 @@ def run_sheet_generation_job(job_id: str, track_id: str, instrument: str) -> Non
             notes = _extract_notes_librosa_fallback(source_audio, spec)
 
         # Step 4: Quantize & engrave clean MusicXML + MIDI via music21
+        check_job_canceled(job_id)
         update_job(
             job_id,
             status="running",

@@ -6,6 +6,7 @@ import {
   ArrowDown,
   ArrowUp,
   AudioWaveform,
+  Ban,
   CheckCircle2,
   Clock,
   Download,
@@ -19,6 +20,7 @@ import {
   Pencil,
   Play,
   Plus,
+  RotateCcw,
   SlidersHorizontal,
   Trash2,
   X,
@@ -94,8 +96,19 @@ interface RightPanelProps {
   onOpenCreatePlaylist?: (initialTrackId?: string) => void;
   onClearFinishedJobs: () => Promise<void>;
   onDeleteJob: (jobId: string) => Promise<void>;
+  onCancelJob?: (jobId: string) => Promise<void>;
+  onRetryJob?: (jobId: string) => Promise<void>;
   onPlayTrackById: (trackId: string) => Promise<void>;
 }
+
+const DEFAULT_JOB_TASK_LABELS: Record<string, string> = {
+  analyze_chords: "Chord Analysis",
+  detect_lyrics: "AI Lyrics Sync",
+  separate_stems: "6-Stem Separation",
+  generate_sheet: "Sheet Music Generation",
+  download: "URL Import",
+  genre_classify: "Auto-Classify Genres",
+};
 
 const STATUS_META: Record<
   JobStatus,
@@ -131,6 +144,11 @@ const STATUS_META: Record<
     badgeClass: "bg-red-500/15 text-red-600 dark:text-red-300",
     active: false,
   },
+  canceled: {
+    label: "Canceled",
+    badgeClass: "bg-amber-500/15 text-amber-700 dark:text-amber-300",
+    active: false,
+  },
 };
 
 export function RightPanel({
@@ -153,6 +171,8 @@ export function RightPanel({
   onOpenCreatePlaylist,
   onClearFinishedJobs,
   onDeleteJob,
+  onCancelJob,
+  onRetryJob,
   onPlayTrackById,
 }: RightPanelProps) {
   const {
@@ -199,6 +219,7 @@ export function RightPanel({
   const [activeDrag, setActiveDrag] = useState<ActiveQueueDrag | null>(null);
   const [dropTarget, setDropTarget] = useState<QueueDropTarget | null>(null);
   const [playlistPopoverOpen, setPlaylistPopoverOpen] = useState(false);
+  const [busyJobId, setBusyJobId] = useState<string | null>(null);
 
   const suppressClickRef = useRef(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
@@ -381,7 +402,10 @@ export function RightPanel({
   if (!open) return null;
 
   const hasFinishedJobs = jobs.some(
-    (j) => j.status === "completed" || j.status === "failed"
+    (j) =>
+      j.status === "completed" ||
+      j.status === "failed" ||
+      j.status === "canceled"
   );
 
   const currentCover = currentTrack ? getCoverUrl(currentTrack) : null;
@@ -1395,11 +1419,28 @@ export function RightPanel({
               <ul className="space-y-2.5">
                 {jobs.map((job) => {
                   const meta = STATUS_META[job.status] ?? STATUS_META.queued;
+                  const taskLabel =
+                    job.task_label ||
+                    DEFAULT_JOB_TASK_LABELS[job.job_type] ||
+                    "Background Task";
+                  const targetTitle = job.target_title || null;
+                  const detailText =
+                    job.status === "failed" || job.status === "canceled"
+                      ? job.error_message || job.message || (job.status === "canceled" ? "Canceled by user." : "Task failed.")
+                      : job.message || "Working...";
+                  const isBusy = busyJobId === job.id;
+                  const showProgressBar =
+                    meta.active ||
+                    (job.status === "failed" && job.progress > 0 && job.progress < 100);
+
                   return (
                     <li
                       key={job.id}
+                      data-job-card={job.id}
+                      data-job-status={job.status}
                       className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-glass)] p-3.5 backdrop-blur-md"
                     >
+                      {/* Row 1: Status pill + percentage */}
                       <div className="flex items-center justify-between gap-2">
                         <span
                           className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${meta.badgeClass}`}
@@ -1408,6 +1449,8 @@ export function RightPanel({
                             <CheckCircle2 className="h-3 w-3 text-[var(--accent-text)]" />
                           ) : job.status === "failed" ? (
                             <AlertCircle className="h-3 w-3" />
+                          ) : job.status === "canceled" ? (
+                            <Ban className="h-3 w-3" />
                           ) : job.status === "queued" ? (
                             <Clock className="h-3 w-3" />
                           ) : (
@@ -1416,58 +1459,138 @@ export function RightPanel({
                           {meta.label}
                         </span>
 
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[11px] font-medium tabular-nums text-[var(--text-secondary)]">
-                            {job.progress}%
-                          </span>
-                          {!meta.active && (
-                            <Tooltip content="Dismiss job">
-                              <button
-                                type="button"
-                                onClick={() => void onDeleteJob(job.id)}
-                                aria-label="Dismiss job"
-                                className="rounded-full p-1 text-[var(--text-subdued)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </button>
-                            </Tooltip>
+                        <span className="text-[11px] font-medium tabular-nums text-[var(--text-secondary)]">
+                          {job.progress}%
+                        </span>
+                      </div>
+
+                      {/* Row 2: Unmistakable Job Identity (Task Type + Target Song/Playlist) */}
+                      <div className="mt-2 min-w-0">
+                        <p className="text-xs font-bold leading-snug text-[var(--text-primary)]">
+                          <span>{taskLabel}</span>
+                          {targetTitle && (
+                            <>
+                              <span className="mx-1.5 font-normal text-[var(--text-subdued)]">
+                                ·
+                              </span>
+                              <span className="font-semibold text-[var(--text-primary)]/90">
+                                {targetTitle}
+                              </span>
+                            </>
                           )}
+                        </p>
+                      </div>
+
+                      {/* Row 3: Progress bar (when running or partially failed) */}
+                      {showProgressBar && (
+                        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--progress-track)]">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${
+                              job.status === "failed"
+                                ? "bg-red-500/80"
+                                : "bg-[var(--accent-color)]"
+                            }`}
+                            style={{
+                              width: `${Math.max(meta.active ? 6 : 0, job.progress)}%`,
+                            }}
+                          />
                         </div>
-                      </div>
+                      )}
 
-                      <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--progress-track)]">
-                        <div
-                          className={`h-full rounded-full transition-all duration-300 ${
-                            job.status === "failed"
-                              ? "bg-red-500"
-                              : "bg-[var(--accent-color)]"
-                          }`}
-                          style={{
-                            width: `${Math.max(meta.active ? 6 : 0, job.progress)}%`,
-                          }}
-                        />
-                      </div>
-
+                      {/* Row 4: Detail / Error Reason */}
                       <p
-                        className={`mt-2 break-words text-xs ${
+                        className={`mt-1.5 break-words text-[11px] leading-relaxed ${
                           job.status === "failed"
                             ? "text-red-500 dark:text-red-400"
                             : "text-[var(--text-secondary)]"
                         }`}
                       >
-                        {job.message || "Working..."}
+                        {detailText}
                       </p>
 
-                      {job.status === "completed" && job.track_id && (
-                        <button
-                          type="button"
-                          onClick={() => void onPlayTrackById(job.track_id!)}
-                          className="adaptive-accent mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] px-3 py-1 text-[11px] font-bold hover:scale-105"
-                        >
-                          <Play className="h-3 w-3 fill-current" />
-                          Play Track
-                        </button>
-                      )}
+                      {/* Row 5: Explicit Action Row (Cancel | Retry + Dismiss | Play + Dismiss) */}
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                        {meta.active && onCancelJob && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              setBusyJobId(job.id);
+                              try {
+                                await onCancelJob(job.id);
+                              } finally {
+                                setBusyJobId((prev) => (prev === job.id ? null : prev));
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1 text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-500 disabled:opacity-50"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <X className="h-3 w-3" />
+                            )}
+                            <span>{isBusy ? "Canceling..." : "Cancel"}</span>
+                          </button>
+                        )}
+
+                        {(job.status === "failed" || job.status === "canceled") && (
+                          <>
+                            {job.can_retry && onRetryJob && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={async () => {
+                                  setBusyJobId(job.id);
+                                  try {
+                                    await onRetryJob(job.id);
+                                  } finally {
+                                    setBusyJobId((prev) => (prev === job.id ? null : prev));
+                                  }
+                                }}
+                                className="adaptive-accent inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] px-3 py-1 text-[11px] font-bold transition-transform hover:scale-[1.02] disabled:opacity-50"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <RotateCcw className="h-3 w-3" />
+                                )}
+                                <span>{isBusy ? "Retrying..." : "Retry"}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void onDeleteJob(job.id)}
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1 text-[11px] font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>Dismiss</span>
+                            </button>
+                          </>
+                        )}
+
+                        {job.status === "completed" && (
+                          <>
+                            {job.track_id && (
+                              <button
+                                type="button"
+                                onClick={() => void onPlayTrackById(job.track_id!)}
+                                className="adaptive-accent inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] px-3 py-1 text-[11px] font-bold transition-transform hover:scale-[1.02]"
+                              >
+                                <Play className="h-3 w-3 fill-current" />
+                                <span>Play Track</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void onDeleteJob(job.id)}
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                              <span>Dismiss</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </li>
                   );
                 })}

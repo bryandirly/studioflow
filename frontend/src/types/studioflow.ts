@@ -147,7 +147,8 @@ export type JobStatus =
   | "processing"
   | "running"
   | "completed"
-  | "failed";
+  | "failed"
+  | "canceled";
 
 export interface Job {
   id: string;
@@ -155,7 +156,11 @@ export interface Job {
   job_type: string;
   status: JobStatus;
   progress: number;
+  task_label?: string | null;
+  target_title?: string | null;
   message: string | null;
+  error_message?: string | null;
+  can_retry?: boolean;
   created_at: string;
   updated_at: string;
 }

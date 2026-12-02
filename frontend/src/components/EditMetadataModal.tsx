@@ -65,19 +65,27 @@ export function EditMetadataModal({
     return out;
   }, [availableGenres]);
 
+  const trackRef = React.useRef<Track | null>(track);
+  trackRef.current = track;
+  const genreOptionsRef = React.useRef<string[]>(genreOptions);
+  genreOptionsRef.current = genreOptions;
+
+  // Initialize form strictly once when opening for a track so live playback/polling never resets typing
   useEffect(() => {
-    if (track) {
-      setTitle(track.title);
-      setArtist(track.artist);
-      setAlbum(track.album);
-      const currentGenre = (track.genre ?? "").trim();
+    const active = trackRef.current;
+    if (active) {
+      setTitle(active.title);
+      setArtist(active.artist);
+      setAlbum(active.album);
+      const currentGenre = (active.genre ?? "").trim();
+      const opts = genreOptionsRef.current;
       if (!currentGenre) {
         setGenreSelect("");
         setCustomGenre("");
       } else if (
-        genreOptions.some((g) => g.toLowerCase() === currentGenre.toLowerCase())
+        opts.some((g) => g.toLowerCase() === currentGenre.toLowerCase())
       ) {
-        const matched = genreOptions.find(
+        const matched = opts.find(
           (g) => g.toLowerCase() === currentGenre.toLowerCase()
         )!;
         setGenreSelect(matched);
@@ -87,7 +95,7 @@ export function EditMetadataModal({
         setCustomGenre(currentGenre);
       }
     }
-  }, [track, genreOptions]);
+  }, [track?.id]);
 
   if (!track) return null;
 

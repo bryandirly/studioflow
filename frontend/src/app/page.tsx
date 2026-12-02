@@ -412,6 +412,11 @@ export default function StudioFlowApp() {
   const [renamingActiveGenre, setRenamingActiveGenre] = useState(false);
   const [activeGenreRenameValue, setActiveGenreRenameValue] = useState("");
 
+  const availableGenreNames = useMemo(
+    () => genres.map((g) => g.name),
+    [genres]
+  );
+
   const activeJobsCount = useMemo(
     () => jobs.filter(isActiveJob).length,
     [jobs]
@@ -637,6 +642,49 @@ export default function StudioFlowApp() {
     }
   }, []);
 
+  const formatJobLabel = useCallback((job: Job): string => {
+    if (job.task_label && job.task_label.trim()) return job.task_label.trim();
+    switch (job.job_type) {
+      case "analyze_chords":
+        return "Chord Analysis";
+      case "detect_lyrics":
+        return "AI Lyrics Sync";
+      case "separate_stems":
+        return "Stem Separation";
+      case "generate_sheet":
+        return "Sheet Music";
+      case "genre_classify":
+        return "Genre Classification";
+      case "spotify":
+        return "Spotify Import";
+      case "youtube":
+        return "YouTube Download";
+      default:
+        return "Background Task";
+    }
+  }, []);
+
+  const formatJobToast = useCallback(
+    (job: Job, outcome: "completed" | "failed" | "canceled"): string => {
+      const label = formatJobLabel(job);
+      const target = (job.target_title || "").trim();
+      const targetSuffix = target ? ` for ${target}` : "";
+      const detail = (job.error_message || job.message || "").trim();
+      if (outcome === "failed") {
+        const cleanDetail = detail && detail.toLowerCase() !== "failed" ? ` — ${detail}` : "";
+        return `${label} failed${targetSuffix}${cleanDetail}`;
+      }
+      if (outcome === "canceled") {
+        return `${label} canceled${targetSuffix}.`;
+      }
+      if (detail && target && detail.toLowerCase().includes(target.toLowerCase())) {
+        return detail;
+      }
+      return `${label} complete${targetSuffix}.`;
+    },
+    [formatJobLabel]
+  );
+
   const fetchJobs = useCallback(async () => {
     try {
       const data = await api.listJobs();
@@ -644,7 +692,11 @@ export default function StudioFlowApp() {
 
       if (!jobsBootstrappedRef.current) {
         for (const j of data) {
-          if (j.status === "completed" || j.status === "failed") {
+          if (
+            j.status === "completed" ||
+            j.status === "failed" ||
+            j.status === "canceled"
+          ) {
             knownFinishedJobsRef.current.add(j.id);
           }
         }
@@ -653,17 +705,24 @@ export default function StudioFlowApp() {
       }
 
       let newlyCompleted = false;
+      let newlyStopped = false;
       for (const j of data) {
         if (
-          (j.status === "completed" || j.status === "failed") &&
+          (j.status === "completed" ||
+            j.status === "failed" ||
+            j.status === "canceled") &&
           !knownFinishedJobsRef.current.has(j.id)
         ) {
           knownFinishedJobsRef.current.add(j.id);
           if (j.status === "completed") {
             newlyCompleted = true;
-            showToast(j.message || "Download completed.", "success");
+            showToast(formatJobToast(j, "completed"), "success");
+          } else if (j.status === "canceled") {
+            newlyStopped = true;
+            showToast(formatJobToast(j, "canceled"), "info");
           } else {
-            showToast(j.message || "Download failed.", "error");
+            newlyStopped = true;
+            showToast(formatJobToast(j, "failed"), "error");
           }
         }
       }
@@ -680,6 +739,13 @@ export default function StudioFlowApp() {
           refreshCurrentStems(),
           refreshCurrentSheets(),
         ]);
+      } else if (newlyStopped) {
+        await Promise.all([
+          refreshCurrentLyrics(),
+          refreshCurrentAnalysis(),
+          refreshCurrentStems(),
+          refreshCurrentSheets(),
+        ]);
       }
     } catch {
       // Avoid noisy toast spam during background polling
@@ -689,6 +755,7 @@ export default function StudioFlowApp() {
     fetchGenres,
     fetchPlaylists,
     fetchTracks,
+    formatJobToast,
     refreshCurrentAnalysis,
     refreshCurrentLyrics,
     refreshCurrentSheets,
@@ -902,9 +969,57 @@ export default function StudioFlowApp() {
     }
   };
 
+  const handleCancelJob = async (jobId: string) => {
+    try {
+      const existing = jobs.find((j) => j.id === jobId);
+      knownFinishedJobsRef.current.add(jobId);
+      const updated = await api.cancelJob(jobId);
+      setJobs((prev) => prev.map((j) => (j.id === jobId ? updated : j)));
+      const label = formatJobLabel(updated || existing || ({ id: jobId, job_type: "unknown" } as Job));
+      const target = (updated?.target_title || existing?.target_title || "").trim();
+      showToast(
+        `${label} canceled${target ? ` for ${target}` : ""}.`,
+        "info"
+      );
+      await Promise.all([
+        fetchJobs(),
+        refreshCurrentAnalysis(),
+        refreshCurrentLyrics(),
+        refreshCurrentStems(),
+        refreshCurrentSheets(),
+      ]);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to cancel task.",
+        "error"
+      );
+    }
+  };
+
+  const handleRetryJob = async (jobId: string) => {
+    try {
+      knownFinishedJobsRef.current.delete(jobId);
+      const res = await api.retryJob(jobId);
+      showToast(res.message || "Retrying task...", "info");
+      await Promise.all([
+        fetchJobs(),
+        refreshCurrentAnalysis(),
+        refreshCurrentLyrics(),
+        refreshCurrentStems(),
+        refreshCurrentSheets(),
+      ]);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to retry task.",
+        "error"
+      );
+    }
+  };
+
   const handleDeleteJob = async (jobId: string) => {
     try {
       await api.deleteJob(jobId);
+      knownFinishedJobsRef.current.delete(jobId);
       setJobs((prev) => prev.filter((j) => j.id !== jobId));
     } catch (err) {
       showToast(
@@ -2215,6 +2330,8 @@ export default function StudioFlowApp() {
           onAddToPlaylist={handleAddToPlaylist}
           onOpenCreatePlaylist={(trackId) => openCreatePlaylistModal(trackId)}
           onClearFinishedJobs={handleClearFinishedJobs}
+          onCancelJob={handleCancelJob}
+          onRetryJob={handleRetryJob}
           onDeleteJob={handleDeleteJob}
           onPlayTrackById={handlePlayTrackById}
         />
@@ -2240,7 +2357,7 @@ export default function StudioFlowApp() {
       {/* Modals */}
       <EditMetadataModal
         track={editingTrack}
-        availableGenres={genres.map((g) => g.name)}
+        availableGenres={availableGenreNames}
         onClose={() => setEditingTrack(null)}
         onSave={handleSaveMetadata}
       />

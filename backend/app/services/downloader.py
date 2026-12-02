@@ -652,6 +652,8 @@ def _run_youtube_download(job_id: str, url: str, kind: str) -> None:
             vid = str(probed.get("id") or "")
             p_title = probed.get("track") or probed.get("title")
             p_artist = probed.get("artist") or probed.get("creator") or probed.get("uploader")
+            if p_title:
+                update_job(job_id, target_title=str(p_title).strip())
             p_url = probed.get("webpage_url") or (f"https://www.youtube.com/watch?v={vid}" if vid else url)
             p_dur = float(probed["duration"]) if probed.get("duration") else None
             dup = _find_existing_track(
@@ -666,12 +668,14 @@ def _run_youtube_download(job_id: str, url: str, kind: str) -> None:
                     status="completed",
                     progress=100,
                     message=f"Already in your library: {dup.title}",
+                    target_title=dup.title,
                     track_id=dup.track_id,
                 )
                 return
 
         if is_playlist and isinstance(probed, dict) and probed.get("entries"):
             playlist_title = str(probed.get("title") or "").strip() or "YouTube Playlist"
+            update_job(job_id, target_title=playlist_title)
             playlist_desc = str(probed.get("description") or "").strip()[:500]
             raw_entries = [e for e in (probed.get("entries") or []) if isinstance(e, dict)]
 
@@ -1385,6 +1389,8 @@ def _run_spotify_download(job_id: str, url: str, kind: str) -> None:
         thumb_url = pre_thumb
         if not title:
             title, artist, thumb_url = _fetch_spotify_metadata_fallback(url)
+        if title:
+            update_job(job_id, target_title=str(title).strip())
         artist = artist or "Unknown Artist"
 
         search_query = f"ytsearch1:{artist} - {title} audio" if artist != "Unknown Artist" else f"ytsearch1:{title} audio"

@@ -1510,6 +1510,9 @@ def run_library_genre_classification_job(job_id: str, *, force: bool = False) ->
         classified_count = 0
         failed_count = 0
         for idx, row in enumerate(rows, start=1):
+            from app.services.job_queue import check_job_canceled
+
+            check_job_canceled(job_id)
             pct = 6 + int((idx - 1) / max(1, total) * 89)
             update_job(
                 job_id,
@@ -1536,9 +1539,14 @@ def run_library_genre_classification_job(job_id: str, *, force: bool = False) ->
             message=summary,
         )
     except Exception as exc:
+        from app.services.job_queue import JobCanceledError
+
+        if isinstance(exc, JobCanceledError):
+            raise
         logger.exception("Library genre classification job failed: %s", exc)
         update_job(
             job_id,
             status="failed",
             message=f"Auto-genre classification failed: {exc}",
+            error_message=f"Auto-genre classification failed: {exc}",
         )

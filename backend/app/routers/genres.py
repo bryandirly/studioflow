@@ -451,6 +451,9 @@ def start_library_genre_classification(
     job_id = create_job(
         job_type="genre_classify",
         message=queue_msg,
+        task_label="Auto-Classify Genres",
+        target_title="Library",
+        payload={"force": effective_force},
     )
     # Note: submit_job() automatically passes `job_id` as the first positional argument
     submit_job(job_id, run_library_genre_classification_job, force=effective_force)

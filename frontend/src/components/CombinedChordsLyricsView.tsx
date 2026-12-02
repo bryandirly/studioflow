@@ -10,6 +10,7 @@ import {
   Minus,
   Music,
   PanelTop,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -101,12 +102,16 @@ export function CombinedChordsLyricsView({
     seekTo,
     saveOnlineLyrics,
     updateLyricsOffset,
+    refreshCurrentAnalysis,
+    refreshCurrentLyrics,
   } = usePlayer();
   const { resolvedTheme } = useTheme();
   const { showToast } = useToast();
 
   const [selectedMode, setSelectedMode] = useState<ChordMode>("normal");
   const [triggeringChords, setTriggeringChords] = useState(false);
+  const [cancelingChords, setCancelingChords] = useState(false);
+  const [cancelingLyrics, setCancelingLyrics] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [autoDetectOpen, setAutoDetectOpen] = useState(false);
   const [manualScrollPaused, setManualScrollPaused] = useState(false);
@@ -711,9 +716,23 @@ export function CombinedChordsLyricsView({
             </Tooltip>
           )}
 
+          {/* Edit / Fix Lyrics Trigger when lyrics exist */}
+          {currentTrack && hasLyrics && (
+            <Tooltip content="Edit saved lyrics & re-sync timestamps with AI or save text changes instantly">
+              <ToolbarButton
+                isLight={isLight}
+                disabled={isTranscribingLyrics}
+                onClick={() => setAutoDetectOpen(true)}
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">Edit / Fix Lyrics</span>
+              </ToolbarButton>
+            </Tooltip>
+          )}
+
           {/* Auto-Detect (AI) Lyrics Trigger */}
           {currentTrack && (
-            <Tooltip content="Auto-Detect (AI) multilingual lyrics (optional reference paste)">
+            <Tooltip content="Auto-Detect (AI) multilingual lyrics (pre-fills existing lyrics for quick fixes)">
               <ToolbarButton
                 isLight={isLight}
                 disabled={isTranscribingLyrics}
@@ -753,27 +772,107 @@ export function CombinedChordsLyricsView({
 
       {/* Inline Job Progress Banners */}
       {(isAnalyzingChords || isTranscribingLyrics) && (
-        <div className="shrink-0 space-y-1.5 border-b border-[var(--border-panel)] bg-[var(--bg-glass-strong)] px-5 py-2">
+        <div className="shrink-0 space-y-2 border-b border-[var(--border-panel)] bg-[var(--bg-glass-strong)] px-5 py-2.5">
           {isAnalyzingChords && (
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-text)]" />
-                {activeChordJob?.message || "Analyzing chords & modulations..."}
-              </span>
-              <span className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
-                {activeChordJob ? `${activeChordJob.progress}%` : "..."}
-              </span>
+            <div>
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <span className="flex min-w-0 items-center gap-2 font-medium text-[var(--text-primary)]">
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-text)]" />
+                  <span className="truncate">
+                    {activeChordJob?.message || "Analyzing chords & modulations..."}
+                  </span>
+                </span>
+                <div className="flex shrink-0 items-center gap-2.5">
+                  <span className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
+                    {activeChordJob ? `${activeChordJob.progress}%` : "..."}
+                  </span>
+                  {currentTrack && (
+                    <button
+                      type="button"
+                      disabled={cancelingChords}
+                      onClick={async () => {
+                        setCancelingChords(true);
+                        try {
+                          if (activeChordJob) {
+                            await api.cancelJob(activeChordJob.id);
+                          } else {
+                            await api.cancelChordAnalysis(currentTrack.id);
+                            showToast(`Chord analysis canceled for "${currentTrack.title}".`, "info");
+                          }
+                          await Promise.all([
+                            refreshCurrentAnalysis(),
+                            Promise.resolve(onJobQueued?.()),
+                          ]);
+                        } catch (err) {
+                          showToast(
+                            err instanceof Error ? err.message : "Failed to cancel chord analysis.",
+                            "error"
+                          );
+                        } finally {
+                          setCancelingChords(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-500 disabled:opacity-50"
+                    >
+                      <X className="h-3 w-3" />
+                      <span>{cancelingChords ? "Canceling..." : "Cancel"}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--progress-track)]">
+                <div
+                  className="h-full rounded-full bg-[var(--accent-color)] transition-all duration-300"
+                  style={{ width: `${Math.max(8, activeChordJob?.progress ?? 18)}%` }}
+                />
+              </div>
             </div>
           )}
           {isTranscribingLyrics && (
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-text)]" />
-                {activeLyricsJob?.message || "Transcribing AI lyrics..."}
-              </span>
-              <span className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
-                {activeLyricsJob ? `${activeLyricsJob.progress}%` : "..."}
-              </span>
+            <div>
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <span className="flex min-w-0 items-center gap-2 font-medium text-[var(--text-primary)]">
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-text)]" />
+                  <span className="truncate">
+                    {activeLyricsJob?.message || "Transcribing AI lyrics..."}
+                  </span>
+                </span>
+                <div className="flex shrink-0 items-center gap-2.5">
+                  <span className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
+                    {activeLyricsJob ? `${activeLyricsJob.progress}%` : "..."}
+                  </span>
+                  {activeLyricsJob && (
+                    <button
+                      type="button"
+                      disabled={cancelingLyrics}
+                      onClick={async () => {
+                        setCancelingLyrics(true);
+                        try {
+                          await api.cancelJob(activeLyricsJob.id);
+                          onJobQueued?.();
+                        } catch (err) {
+                          showToast(
+                            err instanceof Error ? err.message : "Failed to cancel lyrics sync.",
+                            "error"
+                          );
+                        } finally {
+                          setCancelingLyrics(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-500 disabled:opacity-50"
+                    >
+                      <X className="h-3 w-3" />
+                      <span>{cancelingLyrics ? "Canceling..." : "Cancel"}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--progress-track)]">
+                <div
+                  className="h-full rounded-full bg-[var(--accent-color)] transition-all duration-300"
+                  style={{ width: `${Math.max(8, activeLyricsJob?.progress ?? 15)}%` }}
+                />
+              </div>
             </div>
           )}
         </div>
@@ -1200,8 +1299,10 @@ export function CombinedChordsLyricsView({
           <AutoDetectLyricsModal
             open={autoDetectOpen}
             track={currentTrack}
+            existingLyrics={currentLyrics}
             onClose={() => setAutoDetectOpen(false)}
             onJobQueued={onJobQueued}
+            onLyricsSaved={refreshCurrentLyrics}
           />
         </>
       )}

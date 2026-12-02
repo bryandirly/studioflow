@@ -360,15 +360,42 @@ export function StemsView({
       {/* Inline Job Progress Banner (playback stays completely responsive during Re-separate) */}
       {isSeparating && (
         <div className="shrink-0 border-b border-[var(--border-panel)] bg-[var(--bg-glass-strong)] px-5 py-2.5 sm:px-7">
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-text)]" />
-              {activeJob?.message ||
-                "Separating 6 lossless stems in background..."}
+          <div className="flex items-center justify-between gap-3 text-xs">
+            <span className="flex min-w-0 items-center gap-2 font-medium text-[var(--text-primary)]">
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-text)]" />
+              <span className="truncate">
+                {activeJob?.message ||
+                  "Separating 6 lossless stems in background..."}
+              </span>
             </span>
-            <span className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
-              {activeJob ? `${activeJob.progress}%` : "..."}
-            </span>
+            <div className="flex shrink-0 items-center gap-2.5">
+              <span className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
+                {activeJob ? `${activeJob.progress}%` : "..."}
+              </span>
+              {activeJob && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await api.cancelJob(activeJob.id);
+                      await Promise.all([
+                        refreshCurrentStems(),
+                        Promise.resolve(onJobQueued?.()),
+                      ]);
+                    } catch (err) {
+                      showToast(
+                        err instanceof Error ? err.message : "Failed to cancel stem separation.",
+                        "error"
+                      );
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-500"
+                >
+                  <X className="h-3 w-3" />
+                  <span>Cancel</span>
+                </button>
+              )}
+            </div>
           </div>
           <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--progress-track)]">
             <div

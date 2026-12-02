@@ -311,6 +311,21 @@ export const api = {
     );
   },
 
+  cancelChordAnalysis: (trackId: string, mode?: ChordMode) => {
+    const params = new URLSearchParams();
+    if (mode) params.set("mode", mode);
+    const qs = params.toString();
+    return requestJson<{
+      status: string;
+      track_id: string;
+      canceled_jobs: string[];
+      message: string;
+    }>(
+      `/api/tracks/${encodeURIComponent(trackId)}/cancel-analysis${qs ? `?${qs}` : ""}`,
+      { method: "POST" }
+    );
+  },
+
   prepareTransposedAudio: (trackId: string, semitones: number) =>
     requestJson<TransposeResponse>(
       `/api/tracks/${encodeURIComponent(trackId)}/transpose`,
@@ -326,6 +341,7 @@ export const api = {
       model_size?: string;
       language?: string;
       reference_lyrics?: string | null;
+      strict_reference?: boolean;
     }
   ) =>
     requestJson<AnalysisJobResponse>(
@@ -333,6 +349,20 @@ export const api = {
       {
         method: "POST",
         body: JSON.stringify(payload ?? {}),
+      }
+    ),
+
+  updateLyricsTextOnly: (
+    trackId: string,
+    payload: { text?: string; lines?: string[] } | string
+  ) =>
+    requestJson<TrackLyrics>(
+      `/api/tracks/${encodeURIComponent(trackId)}/lyrics/text`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(
+          typeof payload === "string" ? { text: payload } : payload
+        ),
       }
     ),
 
@@ -444,6 +474,16 @@ export const api = {
   deleteJob: (jobId: string) =>
     requestJson<void>(`/api/jobs/${encodeURIComponent(jobId)}`, {
       method: "DELETE",
+    }),
+
+  cancelJob: (jobId: string) =>
+    requestJson<Job>(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: "POST",
+    }),
+
+  retryJob: (jobId: string) =>
+    requestJson<Job>(`/api/jobs/${encodeURIComponent(jobId)}/retry`, {
+      method: "POST",
     }),
 
   getStorageCache: () => requestJson<CacheStats>("/api/storage/cache"),

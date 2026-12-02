@@ -12,17 +12,22 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import datetime, timezone
+import gc
 import json
 import logging
+import os
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import threading
+import time
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     import numpy as np
 
-from app.config import configure_model_cache_env, resolve_storage_path
+from app.config import BACKEND_DIR, configure_model_cache_env, resolve_storage_path
 from app.database import db_session
 from app.schemas import (
     ChordSegmentResponse,
@@ -31,7 +36,15 @@ from app.schemas import (
     TrackAnalysisResponse,
 )
 from app.services.cache_manager import remove_stem_temp_dir
-from app.services.job_queue import update_job
+from app.services.job_queue import (
+    JobCanceledError,
+    check_job_canceled,
+    is_job_canceled,
+    register_job_process,
+    terminate_process_tree,
+    unregister_job_process,
+    update_job,
+)
 
 logger = logging.getLogger("studioflow.analysis")
 
@@ -494,14 +507,15 @@ def estimate_key_from_chords(chords: list[ChordSegmentResponse]) -> str:
     if total_dur <= 0.0 or np.sum(pc_weights) <= 0.0:
         return "Unknown Key"
 
+    blend_major, blend_minor = _get_key_profiles()
     best_score = -1e9
     best_pc = 0
     best_mode = "Major"
 
     for tonic in range(12):
         rotated = np.roll(pc_weights, -tonic)
-        maj_corr = float(np.corrcoef(rotated, _MAJOR_PROFILE)[0, 1])
-        min_corr = float(np.corrcoef(rotated, _MINOR_PROFILE)[0, 1])
+        maj_corr = float(np.corrcoef(rotated, blend_major)[0, 1])
+        min_corr = float(np.corrcoef(rotated, blend_minor)[0, 1])
         if np.isfinite(maj_corr) and maj_corr > best_score:
             best_score = maj_corr
             best_pc = tonic
@@ -1099,6 +1113,196 @@ def _set_analysis_status_db(
         )
 
 
+def _clear_torch_cuda_cache() -> None:
+    torch_mod = sys.modules.get("torch")
+    if torch_mod is None:
+        return
+    try:
+        gc.collect()
+        if torch_mod.cuda.is_available():
+            torch_mod.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def _restore_or_reset_analysis_status_db(
+    track_id: str,
+    mode: str,
+    fallback_status: str = "idle",
+    error: Optional[str] = None,
+) -> None:
+    """Restore `'completed'` if prior chords exist, else set `fallback_status`."""
+    normalized = "detailed" if mode == "detailed" else "normal"
+    with db_session() as conn:
+        existing = conn.execute(
+            "SELECT chords_json FROM track_chord_analyses WHERE track_id = ? AND mode = ?",
+            (track_id, normalized),
+        ).fetchone()
+        if existing is not None and existing["chords_json"] and existing["chords_json"] != "[]":
+            conn.execute(
+                "UPDATE track_chord_analyses SET analysis_status = 'completed', analysis_error = NULL WHERE track_id = ? AND mode = ?",
+                (track_id, normalized),
+            )
+            return
+        conn.execute(
+            """
+            INSERT INTO track_chord_analyses (track_id, mode, analysis_status, analysis_error)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(track_id, mode) DO UPDATE SET
+                analysis_status = excluded.analysis_status,
+                analysis_error = excluded.analysis_error
+            """,
+            (track_id, normalized, fallback_status, error),
+        )
+
+
+def run_chord_analysis_subprocess(
+    job_id: str,
+    track_id: str,
+    mode: str = "normal",
+    timeout_sec: Optional[float] = None,
+) -> None:
+    """
+    Launch chord & modulation analysis in an isolated child Python subprocess
+    (`app.workers.chord_worker`) with instant process-tree cancellation and a
+    per-job watchdog timeout so no single track can hang or deadlock the server.
+    """
+    normalized_mode = "detailed" if mode == "detailed" else "normal"
+    effective_timeout = (
+        float(timeout_sec)
+        if timeout_sec is not None
+        else (480.0 if normalized_mode == "detailed" else 240.0)
+    )
+
+    check_job_canceled(job_id)
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "app.workers.chord_worker",
+        "--job",
+        job_id,
+        "--track",
+        track_id,
+        "--mode",
+        normalized_mode,
+    ]
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    logger.info(
+        "Launching isolated chord worker subprocess for job=%s track=%s (mode=%s, timeout=%ds)",
+        job_id,
+        track_id,
+        normalized_mode,
+        int(effective_timeout),
+    )
+
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(BACKEND_DIR),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=(os.name != "nt"),
+    )
+    register_job_process(job_id, proc)
+
+    tail_lines: list[str] = []
+
+    def _drain_stdout() -> None:
+        if proc.stdout is None:
+            return
+        try:
+            for line in proc.stdout:
+                clean = line.rstrip()
+                if clean:
+                    tail_lines.append(clean)
+                    if len(tail_lines) > 25:
+                        tail_lines.pop(0)
+                    if "[ERROR]" in clean or "[WARNING]" in clean or "[INFO]" in clean:
+                        logger.info("[chord_worker] %s", clean)
+        except Exception:
+            pass
+
+    reader = threading.Thread(target=_drain_stdout, daemon=True)
+    reader.start()
+
+    start_mono = time.monotonic()
+    timed_out = False
+    try:
+        while proc.poll() is None:
+            if is_job_canceled(job_id):
+                terminate_process_tree(proc)
+                raise JobCanceledError("Canceled by user.")
+            if (time.monotonic() - start_mono) > effective_timeout:
+                timed_out = True
+                logger.error(
+                    "Chord worker watchdog timed out after %ds for job=%s track=%s (%s).",
+                    int(effective_timeout),
+                    job_id,
+                    track_id,
+                    normalized_mode,
+                )
+                terminate_process_tree(proc)
+                break
+            time.sleep(0.25)
+
+        returncode = proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        terminate_process_tree(proc)
+        returncode = -9
+    finally:
+        unregister_job_process(job_id, proc)
+        reader.join(timeout=2.0)
+
+    if is_job_canceled(job_id):
+        _restore_or_reset_analysis_status_db(track_id, normalized_mode, fallback_status="idle", error=None)
+        raise JobCanceledError("Canceled by user.")
+
+    if timed_out:
+        msg = (
+            f"Chord analysis timed out after {int(effective_timeout // 60)} min — "
+            "click Retry or try Normal (Fast) mode."
+        )
+        _restore_or_reset_analysis_status_db(track_id, normalized_mode, fallback_status="failed", error=msg)
+        update_job(job_id, status="failed", message=msg, error_message=msg, track_id=track_id)
+        raise RuntimeError(msg)
+
+    if returncode != 0:
+        with db_session() as conn:
+            row = conn.execute("SELECT status FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if row is None or row["status"] not in ("completed", "failed", "canceled"):
+            summary = (
+                tail_lines[-1]
+                if tail_lines
+                else f"Chord worker exited unexpectedly (code {returncode})."
+            )
+            clean_summary = summary[:380]
+            _restore_or_reset_analysis_status_db(
+                track_id,
+                normalized_mode,
+                fallback_status="failed",
+                error=clean_summary,
+            )
+            update_job(
+                job_id,
+                status="failed",
+                message=clean_summary,
+                error_message=clean_summary,
+                track_id=track_id,
+            )
+        else:
+            # Ensure track_chord_analyses never stays stuck in 'running' after a crash
+            _restore_or_reset_analysis_status_db(
+                track_id,
+                normalized_mode,
+                fallback_status="failed",
+                error="Chord analysis failed — click Retry to run again.",
+            )
+        raise RuntimeError(f"Chord worker subprocess failed (exit code {returncode}).")
+
+
 def run_chord_analysis_job(
     job_id: str,
     track_id: str,
@@ -1115,6 +1319,7 @@ def run_chord_analysis_job(
 
     configure_model_cache_env()
     normalized_mode = "detailed" if mode == "detailed" else "normal"
+    check_job_canceled(job_id)
     _set_analysis_status_db(track_id, normalized_mode, "running", None)
     stem_temp_dir: Optional[Path] = None
 
@@ -1132,6 +1337,7 @@ def run_chord_analysis_job(
         if not audio_path.exists():
             raise RuntimeError("Local audio file is missing on disk.")
 
+        check_job_canceled(job_id)
         update_job(
             job_id,
             status="running",
@@ -1146,6 +1352,7 @@ def run_chord_analysis_job(
         separator_engine: Optional[str] = None
 
         if normalized_mode == "detailed":
+            check_job_canceled(job_id)
             update_job(
                 job_id,
                 status="running",
@@ -1162,6 +1369,7 @@ def run_chord_analysis_job(
                 job_id=job_id,
             )
 
+        check_job_canceled(job_id)
         update_job(
             job_id,
             status="running",
@@ -1171,11 +1379,23 @@ def run_chord_analysis_job(
         )
 
         # Always run beat_this on the original full mix so drums & transients stay razor tight
-        beats, downbeats, bpm, time_signature, beat_engine = detect_beats_and_downbeats(
-            audio_path,
-            device_str=device_str,
-        )
+        try:
+            beats, downbeats, bpm, time_signature, beat_engine = detect_beats_and_downbeats(
+                audio_path,
+                device_str=device_str,
+            )
+        except RuntimeError as exc:
+            if device_str == "cuda" and "out of memory" in str(exc).lower():
+                logger.warning("CUDA OOM during beat tracking; clearing VRAM and retrying on CPU.")
+                _clear_torch_cuda_cache()
+                beats, downbeats, bpm, time_signature, beat_engine = detect_beats_and_downbeats(
+                    audio_path,
+                    device_str="cpu",
+                )
+            else:
+                raise
 
+        check_job_canceled(job_id)
         update_job(
             job_id,
             status="running",
@@ -1193,15 +1413,32 @@ def run_chord_analysis_job(
             import torch
             from app.services.btc_model import IDX_TO_CHORD_DISPLAY, predict_btc_frame_probs
 
-            model, mean, std = _get_btc_bundle(device_str)
-            frame_times, frame_probs, audio_duration = predict_btc_frame_probs(
-                harmonic_path,
-                model=model,
-                mean=mean,
-                std=std,
-                device=torch.device(device_str),
-            )
+            try:
+                model, mean, std = _get_btc_bundle(device_str)
+                frame_times, frame_probs, audio_duration = predict_btc_frame_probs(
+                    harmonic_path,
+                    model=model,
+                    mean=mean,
+                    std=std,
+                    device=torch.device(device_str),
+                )
+            except RuntimeError as gpu_exc:
+                if device_str == "cuda" and "out of memory" in str(gpu_exc).lower():
+                    logger.warning("CUDA OOM during BTC inference; clearing VRAM and retrying on CPU.")
+                    _clear_torch_cuda_cache()
+                    model, mean, std = _get_btc_bundle("cpu")
+                    frame_times, frame_probs, audio_duration = predict_btc_frame_probs(
+                        harmonic_path,
+                        model=model,
+                        mean=mean,
+                        std=std,
+                        device=torch.device("cpu"),
+                    )
+                else:
+                    raise
             labels = IDX_TO_CHORD_DISPLAY
+        except JobCanceledError:
+            raise
         except Exception as exc:
             logger.warning(
                 "BTC 170-class model unavailable (%s); using chroma Viterbi fallback.",
@@ -1212,6 +1449,7 @@ def run_chord_analysis_job(
                 harmonic_path
             )
 
+        check_job_canceled(job_id)
         update_job(
             job_id,
             status="processing",
@@ -1233,6 +1471,7 @@ def run_chord_analysis_job(
 
         beat_chroma: Optional[np.ndarray] = None
         if normalized_mode == "detailed" and bass_path is not None:
+            check_job_canceled(job_id)
             update_job(
                 job_id,
                 status="processing",
@@ -1254,6 +1493,7 @@ def run_chord_analysis_job(
                     else "hybrid_hpss_btc"
                 )
         else:
+            check_job_canceled(job_id)
             update_job(
                 job_id,
                 status="processing",
@@ -1262,6 +1502,7 @@ def run_chord_analysis_job(
                 track_id=track_id,
             )
 
+        check_job_canceled(job_id)
         estimated_key, key_segments = detect_key_and_modulations(
             chords=chords,
             audio_path=harmonic_path if beat_chroma is None else None,
@@ -1276,7 +1517,13 @@ def run_chord_analysis_job(
         downbeats_json = json.dumps(downbeats)
         chords_json = json.dumps(chords_payload)
 
+        # Final atomic cancellation guard: a canceled job must NEVER commit partial/stale chords
+        check_job_canceled(job_id)
         with db_session() as conn:
+            jrow = conn.execute("SELECT status FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if jrow is not None and str(jrow["status"]) == "canceled":
+                raise JobCanceledError("Canceled by user.")
+
             # Primary Dual-Mode persistence (strictly scoped to `(track_id, normalized_mode)`)
             conn.execute(
                 """
@@ -1378,13 +1625,25 @@ def run_chord_analysis_job(
             message=f'Analyzed "{title}" — {bpm:.0f} BPM • {time_signature} • {key_summary} ({engine_note}).',
             track_id=track_id,
         )
-    except Exception as exc:
-        _set_analysis_status_db(track_id, normalized_mode, "failed", str(exc)[:300])
+    except JobCanceledError:
+        _restore_or_reset_analysis_status_db(track_id, normalized_mode, fallback_status="idle", error=None)
+        raise
+    except BaseException as exc:
+        if is_job_canceled(job_id):
+            _restore_or_reset_analysis_status_db(track_id, normalized_mode, fallback_status="idle", error=None)
+            raise JobCanceledError("Canceled by user.") from exc
+        _restore_or_reset_analysis_status_db(
+            track_id,
+            normalized_mode,
+            fallback_status="failed",
+            error=str(exc).strip()[:300] or "Chord analysis failed.",
+        )
         raise
     finally:
-        # Immediately remove temporary Demucs/HPSS stem .wav folder whether job succeeded, failed, or was canceled
+        # Immediately remove temporary Demucs/HPSS stem .wav folder and release CUDA VRAM
         if stem_temp_dir is not None:
             try:
                 remove_stem_temp_dir(stem_temp_dir)
             except Exception as cleanup_exc:
                 logger.warning("Stem temp cleanup failed for %s: %s", stem_temp_dir, cleanup_exc)
+        _clear_torch_cuda_cache()

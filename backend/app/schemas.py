@@ -108,7 +108,11 @@ class JobResponse(BaseModel):
     job_type: str
     status: str
     progress: int
+    task_label: Optional[str] = None
+    target_title: Optional[str] = None
     message: Optional[str] = None
+    error_message: Optional[str] = None
+    can_retry: bool = False
     created_at: str
     updated_at: str
 
@@ -182,6 +186,11 @@ class TrackLyricsSaveRequest(BaseModel):
 
 class TrackLyricsOffsetRequest(BaseModel):
     lyrics_offset_ms: int = Field(..., ge=-30000, le=30000)
+
+
+class TrackLyricsTextSaveRequest(BaseModel):
+    lines: Optional[list[str]] = None
+    text: Optional[str] = Field(default=None, max_length=60000)
 
 
 class ArtistSummary(BaseModel):
@@ -349,6 +358,7 @@ class TranscribeLyricsRequest(BaseModel):
     model_size: Optional[str] = Field(default=None, pattern="^(tiny|base|small|medium|large-v3)$")
     language: Optional[str] = Field(default=None, max_length=16)
     reference_lyrics: Optional[str] = Field(default=None, max_length=40000)
+    strict_reference: bool = True
 
 
 class StemInfoResponse(BaseModel):

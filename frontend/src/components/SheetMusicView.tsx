@@ -112,6 +112,7 @@ export function SheetMusicView({
     useState<SheetInstrument>("piano");
   const [generateModalOpen, setGenerateModalOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [canceling, setCanceling] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
   const [xmlContent, setXmlContent] = useState<string | null>(null);
@@ -876,14 +877,50 @@ export function SheetMusicView({
       {isGenerating && (
         <div className="shrink-0 border-b border-[var(--border-panel)] bg-[var(--bg-glass-strong)] px-5 py-2.5 sm:px-7">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="flex items-center gap-2 font-semibold text-[var(--text-primary)]">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-text)]" />
-              {activeJob?.message ||
-                "Transcribing notes & engraving MusicXML sheet music..."}
+            <span className="flex min-w-0 items-center gap-2 font-semibold text-[var(--text-primary)]">
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-text)]" />
+              <span className="truncate">
+                {activeJob?.message ||
+                  "Transcribing notes & engraving MusicXML sheet music..."}
+              </span>
             </span>
-            <span className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
-              {activeJob ? `${activeJob.progress}%` : "..."}
-            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="text-xs font-medium tabular-nums text-[var(--text-secondary)]">
+                {activeJob ? `${activeJob.progress}%` : "..."}
+              </span>
+              {activeJob && (
+                <button
+                  type="button"
+                  disabled={canceling}
+                  onClick={async () => {
+                    if (canceling) return;
+                    setCanceling(true);
+                    try {
+                      await api.cancelJob(activeJob.id);
+                      onJobQueued?.();
+                      await refreshCurrentSheets();
+                    } catch (err) {
+                      showToast(
+                        err instanceof Error
+                          ? err.message
+                          : "Failed to cancel sheet music generation.",
+                        "error"
+                      );
+                    } finally {
+                      setCanceling(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-red-500/35 bg-red-500/12 px-2.5 py-0.5 text-[11px] font-semibold text-red-500 transition-colors hover:bg-red-500/20 disabled:opacity-50 dark:text-red-300"
+                >
+                  {canceling ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <X className="h-3 w-3" />
+                  )}
+                  <span>{canceling ? "Canceling..." : "Cancel"}</span>
+                </button>
+              )}
+            </div>
           </div>
           <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--progress-track)]">
             <div

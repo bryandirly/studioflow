@@ -8,6 +8,7 @@ import {
   Mic2,
   Minus,
   Music,
+  Pencil,
   Plus,
   Search,
   Sparkles,
@@ -16,7 +17,8 @@ import {
 } from "lucide-react";
 import { usePlayer } from "@/context/PlayerContext";
 import { useTheme } from "@/context/ThemeContext";
-import { getCoverUrl } from "@/lib/api";
+import { useToast } from "@/context/ToastContext";
+import { api, getCoverUrl } from "@/lib/api";
 import type { Job } from "@/types/studioflow";
 import {
   formatLyricsOffset,
@@ -63,11 +65,14 @@ export function LyricsView({
     saveOnlineLyrics,
     updateLyricsOffset,
     clearCurrentLyrics,
+    refreshCurrentLyrics,
   } = usePlayer();
   const { resolvedTheme } = useTheme();
+  const { showToast } = useToast();
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [autoDetectOpen, setAutoDetectOpen] = useState(false);
+  const [cancelingJob, setCancelingJob] = useState(false);
   const [manualScrollPaused, setManualScrollPaused] = useState(false);
 
   const itemRefs = useRef<Map<string, HTMLElement | null>>(new Map());
@@ -350,7 +355,20 @@ export function LyricsView({
                 </ToolbarButton>
               </Tooltip>
 
-              <Tooltip content="Auto-detect multilingual lyrics locally via faster-whisper (optional reference lyrics)">
+              {hasLines && (
+                <Tooltip content="Edit saved lyrics and re-sync timestamps with AI or save text changes instantly">
+                  <ToolbarButton
+                    isLight={isLight}
+                    disabled={isTranscribing}
+                    onClick={() => setAutoDetectOpen(true)}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Edit / Fix Lyrics</span>
+                  </ToolbarButton>
+                </Tooltip>
+              )}
+
+              <Tooltip content="Auto-detect multilingual lyrics locally via faster-whisper (pre-fills existing lyrics for quick fixes)">
                 <ToolbarButton
                   isLight={isLight}
                   variant="primary"
@@ -404,15 +422,43 @@ export function LyricsView({
       {/* Inline AI Transcription Progress Bar */}
       {isTranscribing && (
         <div className="shrink-0 border-b border-[var(--border-panel)] bg-[var(--bg-glass-strong)] px-5 py-2.5 sm:px-7">
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="flex items-center gap-2 font-medium text-[var(--text-primary)]">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--accent-text)]" />
-              {activeJob?.message ||
-                "Transcribing multilingual lyrics via faster-whisper..."}
+          <div className="flex items-center justify-between gap-3 text-xs">
+            <span className="flex min-w-0 items-center gap-2 font-medium text-[var(--text-primary)]">
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--accent-text)]" />
+              <span className="truncate">
+                {activeJob?.message ||
+                  "Transcribing multilingual lyrics via faster-whisper..."}
+              </span>
             </span>
-            <span className="tabular-nums text-[var(--text-secondary)]">
-              {activeJob?.progress ?? 15}%
-            </span>
+            <div className="flex shrink-0 items-center gap-2.5">
+              <span className="tabular-nums text-[var(--text-secondary)]">
+                {activeJob?.progress ?? 15}%
+              </span>
+              {activeJob && (
+                <button
+                  type="button"
+                  disabled={cancelingJob}
+                  onClick={async () => {
+                    setCancelingJob(true);
+                    try {
+                      await api.cancelJob(activeJob.id);
+                      onJobQueued?.();
+                    } catch (err) {
+                      showToast(
+                        err instanceof Error ? err.message : "Failed to cancel lyrics sync.",
+                        "error"
+                      );
+                    } finally {
+                      setCancelingJob(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--text-primary)] transition-colors hover:border-red-500/40 hover:bg-red-500/15 hover:text-red-500 disabled:opacity-50"
+                >
+                  <X className="h-3 w-3" />
+                  <span>{cancelingJob ? "Canceling..." : "Cancel"}</span>
+                </button>
+              )}
+            </div>
           </div>
           <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--progress-track)]">
             <div
@@ -681,8 +727,10 @@ export function LyricsView({
           <AutoDetectLyricsModal
             open={autoDetectOpen}
             track={currentTrack}
+            existingLyrics={currentLyrics}
             onClose={() => setAutoDetectOpen(false)}
             onJobQueued={onJobQueued}
+            onLyricsSaved={refreshCurrentLyrics}
           />
         </>
       )}

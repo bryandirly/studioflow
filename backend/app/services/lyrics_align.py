@@ -47,6 +47,23 @@ def normalize_lyric_text(text: str) -> str:
     return _WHITESPACE_RE.sub(" ", s).strip()
 
 
+def parse_editable_reference_lines(raw_text: Optional[str]) -> list[str]:
+    """Extract ordered lyric lines while strictly preserving user spelling & punctuation.
+
+    Strips only inline LRC timestamps (`[mm:ss.xx]`) and blank lines so edited lines
+    map cleanly 1-to-1 with what the user wrote.
+    """
+    if not raw_text or not raw_text.strip():
+        return []
+    lines: list[str] = []
+    for raw_line in raw_text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        line = _INLINE_LRC_TAG_RE.sub("", raw_line).strip()
+        if not line:
+            continue
+        lines.append(line)
+    return lines
+
+
 def parse_reference_lines(raw_text: Optional[str]) -> list[str]:
     """Clean user-pasted lyrics into lyric lines, stripping blank lines & section tags."""
     if not raw_text or not raw_text.strip():
@@ -278,3 +295,234 @@ def reconcile_whisper_with_reference(
         i += 1
 
     return reconciled, matched_count
+
+
+def align_reference_lines_to_whisper(
+    whisper_segments: list[tuple[float, float, str]],
+    reference_lyrics: Optional[str],
+    *,
+    whisper_words: Optional[list[tuple[float, float, str]]] = None,
+    duration_sec: float = 0.0,
+    anchor_threshold: float = 0.36,
+) -> tuple[list[tuple[float, float, str]], int]:
+    """
+    Strict reference-guided alignment for user-edited / user-supplied lyrics.
+
+    - Strictly preserves 100% of the user's exact wording, spelling, punctuation,
+      and line breaks (NEVER reverts edited words back to Whisper's misheard text).
+    - Uses monotonic dynamic programming sequence alignment to anchor matching lines
+      against Whisper's audio segments (supporting 2-to-1 segment merges and word-level
+      window refinement when available).
+    - Smoothly interpolates strictly monotonic timestamps for any unanchored lines
+      (e.g., heavily misheard or quiet lines) proportional to character weight between
+      neighboring anchors.
+
+    Returns `(aligned_segments, anchored_count)` where every `(start, end, text)`
+    matches the exact user lines in order.
+    """
+    ref_lines = parse_editable_reference_lines(reference_lyrics)
+    if not ref_lines:
+        return list(whisper_segments), 0
+
+    n_ref = len(ref_lines)
+    eff_duration = max(
+        float(duration_sec or 0.0),
+        max((e for _, e, _ in whisper_segments), default=0.0),
+        float(n_ref) * 1.5,
+    )
+
+    if not whisper_segments:
+        # Even if Whisper heard nothing, distribute user lines cleanly across the track
+        weights = [max(4, len(normalize_lyric_text(ln)) or len(ln)) for ln in ref_lines]
+        total_w = float(sum(weights)) or 1.0
+        span_start = min(2.0, eff_duration * 0.05)
+        span_end = max(span_start + n_ref * 0.4, eff_duration * 0.94)
+        span = max(0.5, span_end - span_start)
+        cur = span_start
+        distributed: list[tuple[float, float, str]] = []
+        for ln, w in zip(ref_lines, weights):
+            seg_dur = max(0.25, span * (w / total_w))
+            st = round(cur, 3)
+            en = round(min(eff_duration, st + seg_dur), 3)
+            distributed.append((st, max(round(st + 0.2, 3), en), ln))
+            cur = en
+        return distributed, 0
+
+    n_w = len(whisper_segments)
+    # Precompute similarity matrix sim[r][w] + 2-segment merge similarity
+    sim_single: list[list[float]] = [
+        [compute_line_similarity(w_text, ref_lines[r]) for _, _, w_text in whisper_segments]
+        for r in range(n_ref)
+    ]
+
+    # Monotonic DP alignment: dp[r][w] = best cumulative score aligning prefix ref[:r] with whisper[:w]
+    # Transitions:
+    #   - skip ref line r (r-1, w)
+    #   - skip whisper seg w (r, w-1)
+    #   - match ref[r-1] to whisper[w-1] (if sim >= anchor_threshold)
+    #   - match ref[r-1] to merged whisper[w-2..w-1] (if gap <= 2.5s and merged sim clearly stronger)
+    neg_inf = -1e9
+    dp: list[list[float]] = [[0.0] * (n_w + 1) for _ in range(n_ref + 1)]
+    back: list[list[tuple[int, int, str]]] = [
+        [(0, 0, "none")] * (n_w + 1) for _ in range(n_ref + 1)
+    ]
+
+    for r in range(1, n_ref + 1):
+        for w in range(1, n_w + 1):
+            # Option 1: skip ref line
+            best_score = dp[r - 1][w]
+            best_op = (r - 1, w, "skip_r")
+
+            # Option 2: skip whisper segment
+            if dp[r][w - 1] > best_score:
+                best_score = dp[r][w - 1]
+                best_op = (r, w - 1, "skip_w")
+
+            # Option 3: 1-to-1 match ref[r-1] <-> whisper[w-1]
+            s1 = sim_single[r - 1][w - 1]
+            if s1 >= anchor_threshold:
+                # Mild positional proximity tie-breaker for repeated choruses
+                pos_diff = abs((r - 1) / max(1, n_ref - 1) - (w - 1) / max(1, n_w - 1)) if n_ref > 1 and n_w > 1 else 0.0
+                cand_score = dp[r - 1][w - 1] + (s1 * 2.0) - (0.12 * pos_diff)
+                if cand_score > best_score:
+                    best_score = cand_score
+                    best_op = (r - 1, w - 1, "match1")
+
+            # Option 4: 2-to-1 merge ref[r-1] <-> whisper[w-2] + whisper[w-1]
+            if w >= 2:
+                prev_end = whisper_segments[w - 2][1]
+                cur_start = whisper_segments[w - 1][0]
+                if (cur_start - prev_end) <= 2.5:
+                    merged_txt = f"{whisper_segments[w - 2][2].strip()} {whisper_segments[w - 1][2].strip()}".strip()
+                    sm = compute_line_similarity(merged_txt, ref_lines[r - 1])
+                    if sm >= max(anchor_threshold + 0.06, 0.45) and sm >= s1 + 0.06:
+                        pos_diff = abs((r - 1) / max(1, n_ref - 1) - (w - 1.5) / max(1, n_w - 1)) if n_ref > 1 and n_w > 1 else 0.0
+                        cand_score = dp[r - 1][w - 2] + (sm * 2.15) - (0.12 * pos_diff)
+                        if cand_score > best_score:
+                            best_score = cand_score
+                            best_op = (r - 1, w - 2, "match2")
+
+            dp[r][w] = best_score if best_score > neg_inf else 0.0
+            back[r][w] = best_op
+
+    # Backtrack monotonic anchors: anchors[r] = (start_t, end_t)
+    anchors: list[Optional[tuple[float, float]]] = [None] * n_ref
+    anchored_count = 0
+    r, w = n_ref, n_w
+    while r > 0 and w > 0:
+        pr, pw, op = back[r][w]
+        if op == "match1":
+            st, en, _ = whisper_segments[w - 1]
+            anchors[r - 1] = (float(st), float(en))
+            anchored_count += 1
+        elif op == "match2":
+            st = whisper_segments[w - 2][0]
+            en = whisper_segments[w - 1][1]
+            anchors[r - 1] = (float(st), max(float(st) + 0.2, float(en)))
+            anchored_count += 1
+        r, w = pr, pw
+
+    # Secondary word-window refinement for unanchored lines between two valid time bounds
+    if whisper_words and anchored_count < n_ref:
+        first_audio = whisper_segments[0][0]
+        last_audio = whisper_segments[-1][1]
+        for idx in range(n_ref):
+            if anchors[idx] is not None:
+                continue
+            lo_t = first_audio
+            for prev_i in range(idx - 1, -1, -1):
+                if anchors[prev_i] is not None:
+                    lo_t = anchors[prev_i][1]  # type: ignore[index]
+                    break
+            hi_t = last_audio
+            for next_i in range(idx + 1, n_ref):
+                if anchors[next_i] is not None:
+                    hi_t = anchors[next_i][0]  # type: ignore[index]
+                    break
+            if hi_t <= lo_t + 0.2:
+                continue
+            window_words = [
+                wd for wd in whisper_words if wd[0] >= lo_t - 0.15 and wd[1] <= hi_t + 0.15
+            ]
+            ref_tok_count = max(1, len(normalize_lyric_text(ref_lines[idx]).split()))
+            if not window_words:
+                continue
+            best_sim = 0.0
+            best_span: Optional[tuple[float, float]] = None
+            max_span = min(len(window_words), max(3, ref_tok_count + 3))
+            min_span = max(1, ref_tok_count - 2)
+            for s_i in range(len(window_words)):
+                for span_len in range(min_span, max_span + 1):
+                    e_i = s_i + span_len
+                    if e_i > len(window_words):
+                        break
+                    chunk_txt = " ".join(x[2] for x in window_words[s_i:e_i])
+                    sim_val = compute_line_similarity(chunk_txt, ref_lines[idx])
+                    if sim_val > best_sim:
+                        best_sim = sim_val
+                        best_span = (
+                            max(lo_t, float(window_words[s_i][0])),
+                            min(hi_t, float(window_words[e_i - 1][1])),
+                        )
+            if best_span is not None and best_sim >= 0.42:
+                anchors[idx] = (best_span[0], max(best_span[0] + 0.2, best_span[1]))
+                anchored_count += 1
+
+    # Interpolate timestamps cleanly for all remaining unanchored runs
+    first_t = float(whisper_segments[0][0])
+    last_t = max(float(whisper_segments[-1][1]), first_t + 1.0)
+    weights = [max(4, len(normalize_lyric_text(ln)) or len(ln)) for ln in ref_lines]
+
+    resolved: list[tuple[float, float]] = [(0.0, 0.2)] * n_ref
+    i = 0
+    while i < n_ref:
+        if anchors[i] is not None:
+            resolved[i] = anchors[i]  # type: ignore[assignment]
+            i += 1
+            continue
+
+        # Collect contiguous unanchored run [i..j-1]
+        j = i
+        while j < n_ref and anchors[j] is None:
+            j += 1
+
+        prev_end = resolved[i - 1][1] if i > 0 else max(0.0, first_t)
+        if j < n_ref and anchors[j] is not None:
+            next_start = anchors[j][0]  # type: ignore[index]
+        else:
+            next_start = max(prev_end + (j - i) * 0.8, last_t)
+
+        # If leading unanchored lines precede first anchor, start cleanly before it
+        if i == 0 and j < n_ref and anchors[j] is not None:
+            est_needed = min(next_start, sum(max(1.2, w * 0.08) for w in weights[i:j]))
+            prev_end = max(0.0, next_start - est_needed)
+
+        run_span = max(0.25 * (j - i), next_start - prev_end)
+        run_w = float(sum(weights[i:j])) or float(j - i)
+        cur = prev_end
+        for k in range(i, j):
+            seg_d = max(0.2, run_span * (weights[k] / run_w))
+            st = cur
+            en = st + seg_d
+            resolved[k] = (st, en)
+            cur = en
+        i = j
+
+    # Final strict monotonicity pass preserving every single user line verbatim
+    final_segments: list[tuple[float, float, str]] = []
+    prev_start = -1.0
+    for idx, ((st, en), text) in enumerate(zip(resolved, ref_lines)):
+        safe_st = max(0.0, float(st))
+        if prev_start >= 0.0 and safe_st <= prev_start + 0.04:
+            safe_st = prev_start + 0.05
+        safe_en = max(safe_st + 0.2, float(en))
+        if idx + 1 < n_ref:
+            nxt_st = float(resolved[idx + 1][0])
+            if nxt_st > safe_st + 0.2 and safe_en > nxt_st:
+                safe_en = nxt_st
+        safe_st = round(safe_st, 3)
+        safe_en = round(max(safe_st + 0.2, safe_en), 3)
+        final_segments.append((safe_st, safe_en, text))
+        prev_start = safe_st
+
+    return final_segments, anchored_count

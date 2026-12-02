@@ -30,6 +30,13 @@ from app.config import CACHE_STEMS_DIR, configure_model_cache_env, ensure_storag
 from app.routers.health import find_binary
 from app.schemas import ChordSegmentResponse
 from app.services.cache_manager import mark_active_cache_path
+from app.services.job_queue import (
+    JobCanceledError,
+    check_job_canceled,
+    register_job_process,
+    terminate_process_tree,
+    unregister_job_process,
+)
 
 logger = logging.getLogger("studioflow.detailed_chords")
 
@@ -43,10 +50,15 @@ _NOTE_TO_PC = {
 }
 
 
-def _decode_stereo_wav(audio_path: Path, target_sr: int = 44100) -> np.ndarray:
-    """Decode audio reliably to stereo float32 `[2, N]` via FFmpeg (librosa fallback)."""
+def _decode_stereo_wav(
+    audio_path: Path,
+    target_sr: int = 44100,
+    job_id: Optional[str] = None,
+) -> np.ndarray:
+    """Decode audio reliably to stereo float32 `[2, N]` via FFmpeg (cancelable & bounded)."""
     import numpy as np
 
+    check_job_canceled(job_id)
     ffmpeg_bin = find_binary("ffmpeg")
     if ffmpeg_bin:
         cmd = [
@@ -66,13 +78,30 @@ def _decode_stereo_wav(audio_path: Path, target_sr: int = 44100) -> np.ndarray:
             str(target_sr),
             "-",
         ]
-        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
-        if proc.returncode == 0 and proc.stdout:
-            interleaved = np.frombuffer(proc.stdout, dtype=np.float32).copy()
-            n_frames = len(interleaved) // 2
-            if n_frames > 0:
-                return interleaved[: n_frames * 2].reshape(n_frames, 2).T.copy()
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=(os.name != "nt"),
+        )
+        if job_id:
+            register_job_process(job_id, proc)
+        try:
+            stdout_bytes, _ = proc.communicate(timeout=90)
+            check_job_canceled(job_id)
+            if proc.returncode == 0 and stdout_bytes:
+                interleaved = np.frombuffer(stdout_bytes, dtype=np.float32).copy()
+                n_frames = len(interleaved) // 2
+                if n_frames > 0:
+                    return interleaved[: n_frames * 2].reshape(n_frames, 2).T.copy()
+        except subprocess.TimeoutExpired:
+            terminate_process_tree(proc)
+            logger.warning("FFmpeg decode timed out for %s; falling back to librosa.", audio_path.name)
+        finally:
+            if job_id:
+                unregister_job_process(job_id, proc)
 
+    check_job_canceled(job_id)
     import librosa
 
     wav, _ = librosa.load(str(audio_path), sr=target_sr, mono=False)
@@ -139,15 +168,18 @@ def separate_harmonic_and_bass(
     bass_path = stem_dir / "bass.wav"
 
     # Primary: Demucs htdemucs (removes vocals & drums cleanly; unloaded immediately after caching WAVs to keep RAM low)
+    check_job_canceled(job_id)
     try:
         import torch
         from demucs.apply import apply_model
 
         with _demucs_lock:
+            check_job_canceled(job_id)
             model = _load_demucs_model(device_str)
             try:
                 sr = int(getattr(model, "samplerate", 44100))
-                stereo = _decode_stereo_wav(audio_path, target_sr=sr)  # [2, N]
+                stereo = _decode_stereo_wav(audio_path, target_sr=sr, job_id=job_id)  # [2, N]
+                check_job_canceled(job_id)
 
                 wav_tensor = torch.from_numpy(stereo).unsqueeze(0).to(torch.device(device_str))
                 ref = wav_tensor.mean(dim=1)
@@ -174,6 +206,7 @@ def separate_harmonic_and_bass(
                 if device_str == "cuda":
                     torch.cuda.empty_cache()
 
+        check_job_canceled(job_id)
         bass_idx = source_names.index("bass") if "bass" in source_names else 1
         other_idx = source_names.index("other") if "other" in source_names else 2
 
@@ -186,6 +219,8 @@ def separate_harmonic_and_bass(
 
         logger.info("Demucs htdemucs separated temp harmonic & bass stems for track=%s on %s.", track_id, device_str)
         return harmonic_path, bass_path, "demucs_htdemucs", stem_dir
+    except JobCanceledError:
+        raise
     except Exception as exc:
         logger.warning(
             "Demucs separation failed (%s); falling back to librosa HPSS harmonic/bass isolation.",
@@ -193,16 +228,19 @@ def separate_harmonic_and_bass(
         )
 
     # Fallback: librosa HPSS harmonic isolation + low-pass bass extraction
+    check_job_canceled(job_id)
     import librosa
     from scipy.signal import butter, sosfiltfilt
 
     wav, sr = librosa.load(str(audio_path), sr=22050, mono=True)
+    check_job_canceled(job_id)
     harmonic_mono = librosa.effects.harmonic(wav, margin=2.5).astype(np.float32)
 
     # Low-pass filter (< 230 Hz) to isolate fundamental bass energy
     sos = butter(4, 230.0 / (0.5 * sr), btype="low", output="sos")
     bass_mono = sosfiltfilt(sos, harmonic_mono).astype(np.float32)
 
+    check_job_canceled(job_id)
     _write_wav_atomic(harmonic_path, harmonic_mono, sr)
     _write_wav_atomic(bass_path, bass_mono, sr)
     return harmonic_path, bass_path, "hpss_fallback", stem_dir

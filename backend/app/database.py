@@ -100,6 +100,10 @@ def init_db() -> None:
                 status TEXT NOT NULL,
                 progress INTEGER NOT NULL DEFAULT 0,
                 message TEXT,
+                task_label TEXT,
+                target_title TEXT,
+                payload_json TEXT,
+                error_message TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 FOREIGN KEY (track_id) REFERENCES tracks(id) ON DELETE SET NULL
@@ -297,6 +301,19 @@ def init_db() -> None:
             )
         if "pipeline_label" not in stems_cols:
             conn.execute("ALTER TABLE track_stems ADD COLUMN pipeline_label TEXT")
+
+        jobs_cols = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(jobs)").fetchall()
+        }
+        for col_name, col_ddl in (
+            ("task_label", "TEXT"),
+            ("target_title", "TEXT"),
+            ("payload_json", "TEXT"),
+            ("error_message", "TEXT"),
+        ):
+            if col_name not in jobs_cols:
+                conn.execute(f"ALTER TABLE jobs ADD COLUMN {col_name} {col_ddl}")
 
         # Non-destructive migration: copy existing single-mode `track_analysis` rows
         # into `track_chord_analyses` under their stored mode so zero tracks lose chords.

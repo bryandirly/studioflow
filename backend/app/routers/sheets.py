@@ -86,10 +86,14 @@ def generate_track_sheet(
                 message=f'{spec.label} sheet music is already ready.',
             )
 
+    track_title = str(track["title"])
     job_id = create_job(
         job_type="generate_sheet",
-        message=f'Queued {spec.label} sheet music generation for "{track["title"]}"...',
+        message=f'Queued {spec.label} sheet music generation for "{track_title}"...',
         track_id=track_id,
+        task_label=f"Sheet Music ({spec.label})",
+        target_title=track_title,
+        payload={"track_id": track_id, "instrument": instrument},
     )
     submit_job(job_id, run_sheet_generation_job, track_id, instrument)
 
