@@ -244,6 +244,16 @@ interface PlayerCoreContextValue {
   playFromUserQueue: (index: number) => void;
   removeFromUserQueue: (index: number) => void;
   reorderUserQueue: (fromIndex: number, toIndex: number) => void;
+  reorderManualQueue: (fromIndex: number, toIndex: number) => void;
+  reorderUpcomingQueue: (fromIndex: number, toIndex: number) => void;
+  moveUpcomingToManualQueue: (
+    upcomingIndex: number,
+    targetManualIndex?: number
+  ) => void;
+  moveManualToUpcomingQueue: (
+    manualIndex: number,
+    targetUpcomingIndex: number
+  ) => void;
   clearUserQueue: () => void;
   playFromContextQueue: (absoluteIndex: number) => void;
   removeFromContextQueue: (absoluteIndex: number) => void;
@@ -1160,7 +1170,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  const reorderUserQueue = useCallback((fromIndex: number, toIndex: number) => {
+  const reorderManualQueue = useCallback((fromIndex: number, toIndex: number) => {
     setUserQueue((prev) => {
       if (
         fromIndex < 0 ||
@@ -1178,6 +1188,177 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       return next;
     });
   }, []);
+
+  const reorderUserQueue = reorderManualQueue;
+
+  const reorderUpcomingQueue = useCallback(
+    (fromUpcomingIdx: number, toUpcomingIdx: number) => {
+      const cQueue = contextQueueRef.current;
+      const cIdx = contextIndexRef.current;
+      if (
+        cQueue.length <= 1 ||
+        cIdx < 0 ||
+        cIdx >= cQueue.length ||
+        fromUpcomingIdx === toUpcomingIdx
+      ) {
+        return;
+      }
+
+      const current = cQueue[cIdx];
+      const before = cQueue.slice(0, cIdx);
+      const after = cQueue.slice(cIdx + 1);
+
+      if (repeatRef.current === "all") {
+        const combined = [...after, ...before];
+        if (
+          fromUpcomingIdx < 0 ||
+          toUpcomingIdx < 0 ||
+          fromUpcomingIdx >= combined.length ||
+          toUpcomingIdx >= combined.length
+        ) {
+          return;
+        }
+        const [moved] = combined.splice(fromUpcomingIdx, 1);
+        combined.splice(toUpcomingIdx, 0, moved);
+        const nextCtx = [current, ...combined];
+        contextQueueRef.current = nextCtx;
+        contextIndexRef.current = 0;
+        if (!shuffleRef.current) {
+          naturalContextQueueRef.current = nextCtx;
+        }
+        setContextQueue(nextCtx);
+        setContextIndex(0);
+        return;
+      }
+
+      if (
+        fromUpcomingIdx < 0 ||
+        toUpcomingIdx < 0 ||
+        fromUpcomingIdx >= after.length ||
+        toUpcomingIdx >= after.length
+      ) {
+        return;
+      }
+      const nextAfter = [...after];
+      const [moved] = nextAfter.splice(fromUpcomingIdx, 1);
+      nextAfter.splice(toUpcomingIdx, 0, moved);
+      const nextCtx = [...before, current, ...nextAfter];
+      contextQueueRef.current = nextCtx;
+      if (!shuffleRef.current) {
+        naturalContextQueueRef.current = nextCtx;
+      }
+      setContextQueue(nextCtx);
+    },
+    []
+  );
+
+  const moveUpcomingToManualQueue = useCallback(
+    (upcomingIndex: number, targetManualIndex?: number) => {
+      const cQueue = contextQueueRef.current;
+      const cIdx = contextIndexRef.current;
+      if (cQueue.length === 0 || cIdx < 0 || cIdx >= cQueue.length) return;
+
+      const visual: Array<{ track: Track; absoluteIndex: number }> = [];
+      for (let i = cIdx + 1; i < cQueue.length; i++) {
+        visual.push({ track: cQueue[i], absoluteIndex: i });
+      }
+      if (repeatRef.current === "all" && cQueue.length > 1) {
+        for (let i = 0; i < cIdx; i++) {
+          visual.push({ track: cQueue[i], absoluteIndex: i });
+        }
+      }
+
+      if (upcomingIndex < 0 || upcomingIndex >= visual.length) return;
+      const { track, absoluteIndex } = visual[upcomingIndex];
+
+      // Remove from context queue so the track is never duplicated in both sections
+      const nextCtx = cQueue.filter((_, i) => i !== absoluteIndex);
+      const nextCtxIdx = absoluteIndex < cIdx ? cIdx - 1 : cIdx;
+      contextQueueRef.current = nextCtx;
+      contextIndexRef.current = nextCtxIdx;
+      naturalContextQueueRef.current = naturalContextQueueRef.current.filter(
+        (t) => t.id !== track.id
+      );
+      setContextQueue(nextCtx);
+      setContextIndex(nextCtxIdx);
+
+      // Insert into manual priority queue at the dropped index
+      setUserQueue((prev) => {
+        const clamped =
+          typeof targetManualIndex === "number"
+            ? Math.max(0, Math.min(targetManualIndex, prev.length))
+            : prev.length;
+        const next = [...prev];
+        next.splice(clamped, 0, track);
+        userQueueRef.current = next;
+        return next;
+      });
+    },
+    []
+  );
+
+  const moveManualToUpcomingQueue = useCallback(
+    (manualIndex: number, targetUpcomingIndex: number) => {
+      const uQueue = userQueueRef.current;
+      if (manualIndex < 0 || manualIndex >= uQueue.length) return;
+      const track = uQueue[manualIndex];
+
+      const nextUser = uQueue.filter((_, i) => i !== manualIndex);
+      userQueueRef.current = nextUser;
+      setUserQueue(nextUser);
+
+      const cQueue = contextQueueRef.current;
+      const cIdx = contextIndexRef.current;
+      if (cQueue.length === 0 || cIdx < 0 || cIdx >= cQueue.length) {
+        const active = currentTrackRef.current;
+        const nextCtx = active ? [active, track] : [track];
+        contextQueueRef.current = nextCtx;
+        contextIndexRef.current = 0;
+        if (!shuffleRef.current) {
+          naturalContextQueueRef.current = nextCtx;
+        }
+        setContextQueue(nextCtx);
+        setContextIndex(0);
+        return;
+      }
+
+      const current = cQueue[cIdx];
+      const before = cQueue.slice(0, cIdx);
+      const after = cQueue.slice(cIdx + 1);
+
+      if (repeatRef.current === "all") {
+        const combined = [...after, ...before];
+        const clamped = Math.max(
+          0,
+          Math.min(targetUpcomingIndex, combined.length)
+        );
+        combined.splice(clamped, 0, track);
+        const nextCtx = [current, ...combined];
+        contextQueueRef.current = nextCtx;
+        contextIndexRef.current = 0;
+        if (!shuffleRef.current) {
+          naturalContextQueueRef.current = nextCtx;
+        }
+        setContextQueue(nextCtx);
+        setContextIndex(0);
+        return;
+      }
+
+      const nextAfter = [...after];
+      const clamped = Math.max(
+        0,
+        Math.min(targetUpcomingIndex, nextAfter.length)
+      );
+      nextAfter.splice(clamped, 0, track);
+      const nextCtx = [...before, current, ...nextAfter];
+      contextQueueRef.current = nextCtx;
+      if (!shuffleRef.current) {
+        naturalContextQueueRef.current = nextCtx;
+      }
+      setContextQueue(nextCtx);
+    },
+    []
+  );
 
   const clearUserQueue = useCallback(() => {
     userQueueRef.current = [];
@@ -2011,6 +2192,10 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       playFromUserQueue,
       removeFromUserQueue,
       reorderUserQueue,
+      reorderManualQueue,
+      reorderUpcomingQueue,
+      moveUpcomingToManualQueue,
+      moveManualToUpcomingQueue,
       clearUserQueue,
       playFromContextQueue,
       removeFromContextQueue,
@@ -2115,6 +2300,10 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       playFromUserQueue,
       removeFromUserQueue,
       reorderUserQueue,
+      reorderManualQueue,
+      reorderUpcomingQueue,
+      moveUpcomingToManualQueue,
+      moveManualToUpcomingQueue,
       clearUserQueue,
       playFromContextQueue,
       removeFromContextQueue,

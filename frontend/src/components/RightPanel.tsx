@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowDown,
@@ -43,6 +43,36 @@ import { Tooltip } from "@/components/Tooltip";
 import { WrongGenrePopover } from "@/components/WrongGenrePopover";
 
 export type RightPanelTab = "now_playing" | "queue" | "downloads";
+
+type QueueDragSection = "manual" | "upcoming";
+
+interface ActiveQueueDrag {
+  section: QueueDragSection;
+  index: number;
+  track: Track;
+  left: number;
+  width: number;
+  clientY: number;
+}
+
+interface QueueDropTarget {
+  section: QueueDragSection;
+  insertIndex: number;
+}
+
+const NO_DRAG_STYLE = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
+
+function QueueDropIndicator() {
+  return (
+    <div
+      data-queue-drop-indicator="true"
+      className="pointer-events-none my-0.5 flex items-center"
+    >
+      <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--accent-color)] shadow-[0_0_8px_var(--accent-ring)]" />
+      <div className="h-[2px] flex-1 rounded-full bg-[var(--accent-color)] shadow-[0_0_8px_var(--accent-ring)]" />
+    </div>
+  );
+}
 
 interface RightPanelProps {
   open: boolean;
@@ -155,7 +185,10 @@ export function RightPanel({
     seekTo,
     playFromUserQueue,
     removeFromUserQueue,
-    reorderUserQueue,
+    reorderManualQueue,
+    reorderUpcomingQueue,
+    moveUpcomingToManualQueue,
+    moveManualToUpcomingQueue,
     clearUserQueue,
     playFromContextQueue,
     removeFromContextQueue,
@@ -163,9 +196,176 @@ export function RightPanel({
   const { resolvedTheme } = useTheme();
   const isLight = resolvedTheme === "light";
 
-  const [dragIdx, setDragIdx] = useState<number | null>(null);
-  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [activeDrag, setActiveDrag] = useState<ActiveQueueDrag | null>(null);
+  const [dropTarget, setDropTarget] = useState<QueueDropTarget | null>(null);
   const [playlistPopoverOpen, setPlaylistPopoverOpen] = useState(false);
+
+  const suppressClickRef = useRef(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const queueHandlersRef = useRef({
+    reorderManualQueue,
+    reorderUpcomingQueue,
+    moveUpcomingToManualQueue,
+    moveManualToUpcomingQueue,
+  });
+  queueHandlersRef.current = {
+    reorderManualQueue,
+    reorderUpcomingQueue,
+    moveUpcomingToManualQueue,
+    moveManualToUpcomingQueue,
+  };
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
+
+  const handleQueueRowPointerDown = useCallback(
+    (
+      e: React.PointerEvent<HTMLLIElement>,
+      section: QueueDragSection,
+      index: number,
+      track: Track
+    ) => {
+      if (e.button !== 0) return;
+      const targetEl = e.target as HTMLElement | null;
+      if (targetEl?.closest("[data-queue-action='true']")) return;
+
+      const rowEl = e.currentTarget;
+      const containerEl = rowEl.closest(
+        "[data-queue-scroll-container='true']"
+      ) as HTMLElement | null;
+      if (!containerEl) return;
+
+      const rowRect = rowEl.getBoundingClientRect();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let started = false;
+      let latestTarget: QueueDropTarget | null = null;
+
+      const computeTarget = (clientY: number): QueueDropTarget => {
+        const manualBox = containerEl.querySelector(
+          "[data-queue-section-box='manual']"
+        ) as HTMLElement | null;
+        const upcomingBox = containerEl.querySelector(
+          "[data-queue-section-box='upcoming']"
+        ) as HTMLElement | null;
+
+        let chosenSection: QueueDragSection = section;
+        if (manualBox && upcomingBox) {
+          const mRect = manualBox.getBoundingClientRect();
+          const uRect = upcomingBox.getBoundingClientRect();
+          const boundaryY = (mRect.bottom + uRect.top) / 2;
+          chosenSection = clientY <= boundaryY ? "manual" : "upcoming";
+        } else if (manualBox) {
+          chosenSection = "manual";
+        } else if (upcomingBox) {
+          chosenSection = "upcoming";
+        }
+
+        const rows = Array.from(
+          containerEl.querySelectorAll<HTMLElement>(
+            `[data-queue-row='${chosenSection}']`
+          )
+        );
+        if (rows.length === 0) {
+          return { section: chosenSection, insertIndex: 0 };
+        }
+
+        let insertIndex = rows.length;
+        for (let i = 0; i < rows.length; i++) {
+          const r = rows[i].getBoundingClientRect();
+          const midY = (r.top + r.bottom) / 2;
+          if (clientY < midY) {
+            insertIndex = i;
+            break;
+          }
+        }
+        return { section: chosenSection, insertIndex };
+      };
+
+      const finish = (applyDrop: boolean) => {
+        window.removeEventListener("pointermove", onPointerMove);
+        window.removeEventListener("pointerup", onPointerUp);
+        window.removeEventListener("pointercancel", onPointerCancel);
+        dragCleanupRef.current = null;
+
+        if (started) {
+          document.body.style.cursor = "";
+          suppressClickRef.current = true;
+          window.setTimeout(() => {
+            suppressClickRef.current = false;
+          }, 120);
+
+          if (applyDrop && latestTarget) {
+            const { section: toSection, insertIndex } = latestTarget;
+            const h = queueHandlersRef.current;
+            if (section === "manual" && toSection === "manual") {
+              const adjusted =
+                insertIndex > index ? insertIndex - 1 : insertIndex;
+              if (adjusted !== index) {
+                h.reorderManualQueue(index, adjusted);
+              }
+            } else if (section === "upcoming" && toSection === "upcoming") {
+              const adjusted =
+                insertIndex > index ? insertIndex - 1 : insertIndex;
+              if (adjusted !== index) {
+                h.reorderUpcomingQueue(index, adjusted);
+              }
+            } else if (section === "upcoming" && toSection === "manual") {
+              h.moveUpcomingToManualQueue(index, insertIndex);
+            } else if (section === "manual" && toSection === "upcoming") {
+              h.moveManualToUpcomingQueue(index, insertIndex);
+            }
+          }
+        }
+
+        setActiveDrag(null);
+        setDropTarget(null);
+      };
+
+      const onPointerMove = (ev: PointerEvent) => {
+        const dist = Math.hypot(ev.clientX - startX, ev.clientY - startY);
+        if (!started) {
+          if (dist < 5) return;
+          started = true;
+          document.body.style.cursor = "grabbing";
+        }
+        ev.preventDefault();
+
+        // Smooth edge auto-scroll when dragging near top or bottom of queue list
+        const cRect = containerEl.getBoundingClientRect();
+        if (ev.clientY < cRect.top + 44) {
+          containerEl.scrollTop -= 8;
+        } else if (ev.clientY > cRect.bottom - 44) {
+          containerEl.scrollTop += 8;
+        }
+
+        const nextTarget = computeTarget(ev.clientY);
+        latestTarget = nextTarget;
+        setActiveDrag({
+          section,
+          index,
+          track,
+          left: rowRect.left,
+          width: rowRect.width,
+          clientY: ev.clientY,
+        });
+        setDropTarget(nextTarget);
+      };
+
+      const onPointerUp = () => finish(true);
+      const onPointerCancel = () => finish(false);
+
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = () => finish(false);
+      window.addEventListener("pointermove", onPointerMove, { passive: false });
+      window.addEventListener("pointerup", onPointerUp);
+      window.addEventListener("pointercancel", onPointerCancel);
+    },
+    []
+  );
 
   const lyricsPreview = useMemo(() => {
     if (!currentLyrics || currentLyrics.lines.length === 0) return [];
@@ -194,66 +394,82 @@ export function RightPanel({
           "linear-gradient(180deg, var(--ambient-accent) 0%, var(--ambient-dominant) 36%, var(--bg-panel) 76%)",
       }}
     >
-      {/* Tab Header */}
-      <div className="flex shrink-0 items-center justify-between gap-2 px-3 pb-2.5 pt-3">
-        <div className="flex min-w-0 items-center gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glass)] p-1 backdrop-blur-md">
-          <button
-            type="button"
-            onClick={() => onSelectTab("now_playing")}
-            className={`whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-              activeTab === "now_playing"
-                ? "bg-[var(--pill-primary-bg)] text-[var(--pill-primary-fg)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-            }`}
+      {/* Tab Header — Balanced 3-slot layout: centered tabs with zero overlap against X */}
+      <div className="rp-header flex shrink-0 items-center gap-1.5 px-2.5 pb-2.5 pt-3">
+        <div
+          className="rp-header-spacer h-7 w-7 shrink-0"
+          aria-hidden="true"
+        />
+
+        <div className="flex min-w-0 flex-1 justify-center">
+          <div
+            data-right-panel-tabs="true"
+            className="flex max-w-full min-w-0 items-center gap-0.5 overflow-hidden rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glass)] p-0.5 backdrop-blur-md"
           >
-            Now Playing
-          </button>
-          <button
-            type="button"
-            onClick={() => onSelectTab("queue")}
-            className={`whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-              activeTab === "queue"
-                ? "bg-[var(--pill-primary-bg)] text-[var(--pill-primary-fg)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            Queue
-            {totalUpcomingCount > 0 && (
-              <span className="ml-1 tabular-nums opacity-75">
-                ({totalUpcomingCount})
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => onSelectTab("downloads")}
-            className={`relative whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-              activeTab === "downloads"
-                ? "bg-[var(--pill-primary-bg)] text-[var(--pill-primary-fg)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            Downloads
-            {activeJobsCount > 0 && (
-              <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-text)] align-middle" />
-            )}
-          </button>
+            <button
+              type="button"
+              onClick={() => onSelectTab("now_playing")}
+              className={`rp-tab-btn whitespace-nowrap rounded-full font-semibold transition-colors ${
+                activeTab === "now_playing"
+                  ? "bg-[var(--pill-primary-bg)] text-[var(--pill-primary-fg)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              Now Playing
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectTab("queue")}
+              className={`rp-tab-btn whitespace-nowrap rounded-full font-semibold transition-colors ${
+                activeTab === "queue"
+                  ? "bg-[var(--pill-primary-bg)] text-[var(--pill-primary-fg)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              Queue
+              {totalUpcomingCount > 0 && (
+                <span className="ml-1 tabular-nums opacity-75">
+                  {totalUpcomingCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => onSelectTab("downloads")}
+              className={`rp-tab-btn relative whitespace-nowrap rounded-full font-semibold transition-colors ${
+                activeTab === "downloads"
+                  ? "bg-[var(--pill-primary-bg)] text-[var(--pill-primary-fg)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              Downloads
+              {activeJobsCount > 0 && (
+                <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-text)] align-middle" />
+              )}
+            </button>
+          </div>
         </div>
 
-        <Tooltip content="Close panel" side="bottom">
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close right panel"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--bg-glass)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </Tooltip>
+        <div className="shrink-0">
+          <Tooltip content="Close panel" side="bottom">
+            <button
+              type="button"
+              data-right-panel-close="true"
+              onClick={onClose}
+              aria-label="Close right panel"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--bg-glass)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </Tooltip>
+        </div>
       </div>
 
       {/* Tab Body */}
-      <div className="mb-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-1">
+      <div
+        data-queue-scroll-container="true"
+        className="mb-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-1"
+      >
         {/* TAB 1: NOW PLAYING */}
         {activeTab === "now_playing" && (
           <div className="space-y-4">
@@ -367,19 +583,32 @@ export function RightPanel({
                                 )
                               )
                             }
-                            className={`block w-full text-left transition-colors ${
-                              isActive
-                                ? "font-bold text-[var(--text-primary)]"
-                                : "font-medium text-[var(--text-secondary)] opacity-75 hover:opacity-100"
-                            }`}
+                            className="group block w-full text-left"
                           >
-                            <span className="block truncate text-xs leading-relaxed">
+                            <span
+                              className={`block truncate text-xs leading-relaxed transition-colors duration-200 ${
+                                isActive
+                                  ? "font-bold text-[var(--text-primary)]"
+                                  : isLight
+                                    ? "font-medium text-[#1C1B18]/45 group-hover:text-[#1C1B18]/85"
+                                    : "font-medium text-white/48 group-hover:text-white/88"
+                              }`}
+                            >
                               {line.text}
                             </span>
                             {showRomanization && line.romanized && (
                               <span
                                 data-romanized-line="true"
-                                className="block truncate text-[10px] font-normal leading-tight opacity-65"
+                                data-romanized-active={isActive ? "true" : "false"}
+                                className={`block truncate text-[10px] leading-tight transition-colors duration-200 ${
+                                  isActive
+                                    ? isLight
+                                      ? "font-medium text-[#1C1B18]/85"
+                                      : "font-medium text-white/90"
+                                    : isLight
+                                      ? "font-normal text-[#1C1B18]/35 group-hover:text-[#1C1B18]/65"
+                                      : "font-normal text-white/35 group-hover:text-white/65"
+                                }`}
                               >
                                 {line.romanized}
                               </span>
@@ -393,7 +622,9 @@ export function RightPanel({
                             {showRomanization && line.romanized && (
                               <p
                                 data-romanized-line="true"
-                                className="truncate text-[10px] font-normal leading-tight text-[var(--text-subdued)]"
+                                className={`truncate text-[10px] font-normal leading-tight ${
+                                  isLight ? "text-[#1C1B18]/60" : "text-white/60"
+                                }`}
                               >
                                 {line.romanized}
                               </p>
@@ -819,7 +1050,7 @@ export function RightPanel({
             </div>
 
             {/* Section B: Next in Queue */}
-            <div>
+            <div data-queue-section-box="manual">
               <div className="mb-2 flex items-center justify-between">
                 <h3 className="text-xs font-medium text-[var(--text-secondary)]">
                   Next in Queue ({userQueue.length})
@@ -836,110 +1067,149 @@ export function RightPanel({
               </div>
 
               {userQueue.length === 0 ? (
-                <p className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-glass)] px-3.5 py-3 text-xs text-[var(--text-secondary)] backdrop-blur-md">
-                  Use &ldquo;Play Next&rdquo; or &ldquo;Add to Queue&rdquo; on
-                  any track to build your custom queue.
-                </p>
+                <div
+                  data-queue-empty="manual"
+                  className={`rounded-2xl border px-3.5 py-3 text-xs backdrop-blur-md transition-colors ${
+                    activeDrag && dropTarget?.section === "manual"
+                      ? "border-dashed border-[var(--accent-color)] bg-[var(--accent-soft)] font-medium text-[var(--text-primary)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-glass)] text-[var(--text-secondary)]"
+                  }`}
+                >
+                  {activeDrag && dropTarget?.section === "manual"
+                    ? "Drop here to move into Next in Queue"
+                    : 'Drag any song from Next Up here, or use "Play Next" / "Add to Queue" to build your priority queue.'}
+                </div>
               ) : (
                 <ul className="space-y-1">
                   {userQueue.map((track, idx) => {
                     const art = getCoverUrl(track);
+                    const isDragged =
+                      activeDrag?.section === "manual" &&
+                      activeDrag.index === idx;
+                    const showDropBefore =
+                      Boolean(activeDrag) &&
+                      dropTarget?.section === "manual" &&
+                      dropTarget.insertIndex === idx &&
+                      !(
+                        activeDrag?.section === "manual" &&
+                        (activeDrag.index === idx ||
+                          activeDrag.index === idx - 1)
+                      );
                     return (
-                      <li
-                        key={`${track.id}-uq-${idx}`}
-                        draggable
-                        onDragStart={() => setDragIdx(idx)}
-                        onDragOver={(e) => {
-                          e.preventDefault();
-                          setDragOverIdx(idx);
-                        }}
-                        onDrop={() => {
-                          if (dragIdx !== null && dragIdx !== idx) {
-                            reorderUserQueue(dragIdx, idx);
+                      <React.Fragment key={`${track.id}-uq-${idx}`}>
+                        {showDropBefore && <QueueDropIndicator />}
+                        <li
+                          data-queue-row="manual"
+                          data-queue-idx={idx}
+                          data-track-id={track.id}
+                          style={NO_DRAG_STYLE}
+                          onPointerDown={(e) =>
+                            handleQueueRowPointerDown(e, "manual", idx, track)
                           }
-                          setDragIdx(null);
-                          setDragOverIdx(null);
-                        }}
-                        onDragEnd={() => {
-                          setDragIdx(null);
-                          setDragOverIdx(null);
-                        }}
-                        className={`group flex items-center gap-2 rounded-xl bg-[var(--bg-glass)] p-2 backdrop-blur-xs transition-colors hover:bg-[var(--bg-hover)] ${
-                          dragOverIdx === idx
-                            ? "ring-1 ring-[var(--accent-text)]"
-                            : ""
-                        }`}
-                      >
-                        <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab text-[var(--text-subdued)] group-hover:text-[var(--text-secondary)]" />
-                        <button
-                          type="button"
-                          onClick={() => playFromUserQueue(idx)}
-                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                          onDragStart={(e) => e.preventDefault()}
+                          className={`group flex select-none items-center gap-2 rounded-xl bg-[var(--bg-glass)] p-2 backdrop-blur-xs transition-all hover:bg-[var(--bg-hover)] ${
+                            isDragged
+                              ? "scale-[0.99] opacity-40 ring-1 ring-[var(--accent-border)]"
+                              : ""
+                          }`}
                         >
-                          <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--bg-card)]">
-                            {art ? (
-                              <img
-                                src={art}
-                                alt={track.title}
-                                className="h-full w-full object-cover"
-                              />
-                            ) : (
-                              <Music className="h-3.5 w-3.5 text-[var(--text-subdued)]" />
-                            )}
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                              {track.title}
-                            </p>
-                            <p className="truncate text-[11px] text-[var(--text-secondary)]">
-                              {track.artist}
-                            </p>
-                          </div>
-                        </button>
+                          <span
+                            aria-hidden="true"
+                            className={`flex shrink-0 items-center text-[var(--text-subdued)] transition-opacity group-hover:text-[var(--text-secondary)] ${
+                              activeDrag
+                                ? "cursor-grabbing opacity-100"
+                                : "cursor-grab opacity-30 group-hover:opacity-100"
+                            }`}
+                          >
+                            <GripVertical className="h-3.5 w-3.5" />
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (suppressClickRef.current) return;
+                              playFromUserQueue(idx);
+                            }}
+                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                          >
+                            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--bg-card)]">
+                              {art ? (
+                                <img
+                                  src={art}
+                                  alt={track.title}
+                                  draggable={false}
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <Music className="h-3.5 w-3.5 text-[var(--text-subdued)]" />
+                              )}
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                                {track.title}
+                              </p>
+                              <p className="truncate text-[11px] text-[var(--text-secondary)]">
+                                {track.artist}
+                              </p>
+                            </div>
+                          </button>
 
-                        <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-                          <Tooltip content="Move up">
-                            <button
-                              type="button"
-                              disabled={idx === 0}
-                              onClick={() => reorderUserQueue(idx, idx - 1)}
-                              aria-label="Move up"
-                              className="rounded-full p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-25"
-                            >
-                              <ArrowUp className="h-3 w-3" />
-                            </button>
-                          </Tooltip>
-                          <Tooltip content="Move down">
-                            <button
-                              type="button"
-                              disabled={idx === userQueue.length - 1}
-                              onClick={() => reorderUserQueue(idx, idx + 1)}
-                              aria-label="Move down"
-                              className="rounded-full p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-25"
-                            >
-                              <ArrowDown className="h-3 w-3" />
-                            </button>
-                          </Tooltip>
-                          <Tooltip content="Remove from Queue">
-                            <button
-                              type="button"
-                              onClick={() => removeFromUserQueue(idx)}
-                              aria-label="Remove from Queue"
-                              className="rounded-full p-1 text-[var(--text-secondary)] hover:text-red-500"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          </Tooltip>
-                        </div>
-                      </li>
+                          <div
+                            data-queue-action="true"
+                            className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100"
+                          >
+                            <Tooltip content="Move up">
+                              <button
+                                type="button"
+                                data-queue-action="true"
+                                disabled={idx === 0}
+                                onClick={() => reorderManualQueue(idx, idx - 1)}
+                                aria-label="Move up"
+                                className="rounded-full p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-25"
+                              >
+                                <ArrowUp className="h-3 w-3" />
+                              </button>
+                            </Tooltip>
+                            <Tooltip content="Move down">
+                              <button
+                                type="button"
+                                data-queue-action="true"
+                                disabled={idx === userQueue.length - 1}
+                                onClick={() => reorderManualQueue(idx, idx + 1)}
+                                aria-label="Move down"
+                                className="rounded-full p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-25"
+                              >
+                                <ArrowDown className="h-3 w-3" />
+                              </button>
+                            </Tooltip>
+                            <Tooltip content="Remove from Queue">
+                              <button
+                                type="button"
+                                data-queue-action="true"
+                                onClick={() => removeFromUserQueue(idx)}
+                                aria-label="Remove from Queue"
+                                className="rounded-full p-1 text-[var(--text-secondary)] hover:text-red-500"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </Tooltip>
+                          </div>
+                        </li>
+                      </React.Fragment>
                     );
                   })}
+                  {Boolean(activeDrag) &&
+                    dropTarget?.section === "manual" &&
+                    dropTarget.insertIndex === userQueue.length &&
+                    !(
+                      activeDrag?.section === "manual" &&
+                      activeDrag.index === userQueue.length - 1
+                    ) && <QueueDropIndicator />}
                 </ul>
               )}
             </div>
 
             {/* Section C: Next Up */}
-            <div>
+            <div data-queue-section-box="upcoming">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
                 <div className="min-w-0">
                   <h3 className="text-xs font-medium text-[var(--text-secondary)]">
@@ -963,62 +1233,129 @@ export function RightPanel({
                 </div>
               </div>
               {upcomingContextTracks.length === 0 ? (
-                <p className="text-xs text-[var(--text-subdued)]">
-                  No upcoming tracks in {contextSourceLabel}.
+                <p
+                  className={`rounded-2xl border px-3.5 py-3 text-xs transition-colors ${
+                    activeDrag && dropTarget?.section === "upcoming"
+                      ? "border-dashed border-[var(--accent-color)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                      : "border-transparent px-0 py-0 text-[var(--text-subdued)]"
+                  }`}
+                >
+                  {activeDrag && dropTarget?.section === "upcoming"
+                    ? "Drop here to move to Next Up"
+                    : `No upcoming tracks in ${contextSourceLabel}.`}
                 </p>
               ) : (
                 <ul className="space-y-1">
-                  {upcomingContextTracks.map(({ track, absoluteIndex, wrapped }) => {
-                    const art = getCoverUrl(track);
-                    return (
-                      <li
-                        key={`${track.id}-ctx-${absoluteIndex}-${wrapped ? "w" : "n"}`}
-                        className="group flex items-center gap-2 rounded-xl bg-[var(--bg-glass)]/80 p-2 transition-colors hover:bg-[var(--bg-hover)]"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => playFromContextQueue(absoluteIndex)}
-                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                  {upcomingContextTracks.map(
+                    ({ track, absoluteIndex, wrapped }, upcomingIdx) => {
+                      const art = getCoverUrl(track);
+                      const isDragged =
+                        activeDrag?.section === "upcoming" &&
+                        activeDrag.index === upcomingIdx;
+                      const showDropBefore =
+                        Boolean(activeDrag) &&
+                        dropTarget?.section === "upcoming" &&
+                        dropTarget.insertIndex === upcomingIdx &&
+                        !(
+                          activeDrag?.section === "upcoming" &&
+                          (activeDrag.index === upcomingIdx ||
+                            activeDrag.index === upcomingIdx - 1)
+                        );
+                      return (
+                        <React.Fragment
+                          key={`${track.id}-ctx-${absoluteIndex}-${wrapped ? "w" : "n"}`}
                         >
-                          <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--bg-card)]">
-                            {art ? (
-                              <img
-                                src={art}
-                                alt={track.title}
-                                className="h-full w-full object-cover"
-                              />
-                            ) : (
-                              <Music className="h-3.5 w-3.5 text-[var(--text-subdued)]" />
-                            )}
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                              {track.title}
-                            </p>
-                            <p className="truncate text-[11px] text-[var(--text-secondary)]">
-                              {track.artist}
-                            </p>
-                          </div>
-                        </button>
-                        <span className="text-[11px] tabular-nums text-[var(--text-secondary)] group-hover:hidden">
-                          {formatTime(track.duration_sec)}
-                        </span>
-                        <Tooltip
-                          content="Remove from Queue"
-                          className="hidden group-hover:inline-flex"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => removeFromContextQueue(absoluteIndex)}
-                            aria-label="Remove from Queue"
-                            className="rounded-full p-1 text-[var(--text-secondary)] hover:text-red-500"
+                          {showDropBefore && <QueueDropIndicator />}
+                          <li
+                            data-queue-row="upcoming"
+                            data-queue-idx={upcomingIdx}
+                            data-track-id={track.id}
+                            style={NO_DRAG_STYLE}
+                            onPointerDown={(e) =>
+                              handleQueueRowPointerDown(
+                                e,
+                                "upcoming",
+                                upcomingIdx,
+                                track
+                              )
+                            }
+                            onDragStart={(e) => e.preventDefault()}
+                            className={`group flex select-none items-center gap-2 rounded-xl bg-[var(--bg-glass)]/80 p-2 transition-all hover:bg-[var(--bg-hover)] ${
+                              isDragged
+                                ? "scale-[0.99] opacity-40 ring-1 ring-[var(--accent-border)]"
+                                : ""
+                            }`}
                           >
-                            <X className="h-3.5 w-3.5" />
-                          </button>
-                        </Tooltip>
-                      </li>
-                    );
-                  })}
+                            <span
+                              aria-hidden="true"
+                              className={`flex shrink-0 items-center text-[var(--text-subdued)] transition-opacity group-hover:text-[var(--text-secondary)] ${
+                                activeDrag
+                                  ? "cursor-grabbing opacity-100"
+                                  : "cursor-grab opacity-25 group-hover:opacity-100"
+                              }`}
+                            >
+                              <GripVertical className="h-3.5 w-3.5" />
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (suppressClickRef.current) return;
+                                playFromContextQueue(absoluteIndex);
+                              }}
+                              className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                            >
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--bg-card)]">
+                                {art ? (
+                                  <img
+                                    src={art}
+                                    alt={track.title}
+                                    draggable={false}
+                                    className="h-full w-full object-cover"
+                                  />
+                                ) : (
+                                  <Music className="h-3.5 w-3.5 text-[var(--text-subdued)]" />
+                                )}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                                  {track.title}
+                                </p>
+                                <p className="truncate text-[11px] text-[var(--text-secondary)]">
+                                  {track.artist}
+                                </p>
+                              </div>
+                            </button>
+                            <span className="shrink-0 text-[11px] tabular-nums text-[var(--text-secondary)] group-hover:hidden">
+                              {formatTime(track.duration_sec)}
+                            </span>
+                            <Tooltip
+                              content="Remove from Queue"
+                              className="hidden group-hover:inline-flex"
+                            >
+                              <button
+                                type="button"
+                                data-queue-action="true"
+                                onClick={() =>
+                                  removeFromContextQueue(absoluteIndex)
+                                }
+                                aria-label="Remove from Queue"
+                                className="rounded-full p-1 text-[var(--text-secondary)] hover:text-red-500"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </Tooltip>
+                          </li>
+                        </React.Fragment>
+                      );
+                    }
+                  )}
+                  {Boolean(activeDrag) &&
+                    dropTarget?.section === "upcoming" &&
+                    dropTarget.insertIndex === upcomingContextTracks.length &&
+                    !(
+                      activeDrag?.section === "upcoming" &&
+                      activeDrag.index === upcomingContextTracks.length - 1
+                    ) && <QueueDropIndicator />}
                 </ul>
               )}
             </div>
@@ -1164,6 +1501,43 @@ export function RightPanel({
           {panelBody}
         </aside>
       </div>
+
+      {/* Floating drag preview pill while reordering queue */}
+      {activeDrag && (() => {
+        const dragCover = getCoverUrl(activeDrag.track);
+        return (
+          <div
+            data-queue-drag-ghost="true"
+            style={{
+              left: activeDrag.left,
+              top: activeDrag.clientY - 24,
+              width: activeDrag.width,
+            }}
+            className="pointer-events-none fixed z-[70] flex items-center gap-2 rounded-xl border border-[var(--accent-color)] bg-[var(--bg-card)]/95 p-2 shadow-2xl ring-1 ring-[var(--accent-ring)] backdrop-blur-md"
+          >
+            <GripVertical className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[var(--bg-elevated)]">
+              {dragCover ? (
+                <img
+                  src={dragCover}
+                  alt={activeDrag.track.title}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <Music className="h-3.5 w-3.5 text-[var(--text-subdued)]" />
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                {activeDrag.track.title}
+              </p>
+              <p className="truncate text-[11px] text-[var(--text-secondary)]">
+                {activeDrag.track.artist}
+              </p>
+            </div>
+          </div>
+        );
+      })()}
     </>
   );
 }

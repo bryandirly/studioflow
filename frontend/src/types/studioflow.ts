@@ -454,6 +454,8 @@ export interface StudioFlowDesktopBridge {
   onFullScreenChange?: (listener: (isFull: boolean) => void) => () => void;
   getShortcuts?: () => Promise<Record<string, string> | null>;
   saveShortcuts?: (shortcuts: Record<string, string>) => Promise<boolean>;
+  getSurfaceTexture?: () => Promise<string | null>;
+  saveSurfaceTexture?: (texture: string) => Promise<boolean>;
 }
 
 declare global {

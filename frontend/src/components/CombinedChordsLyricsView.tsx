@@ -917,7 +917,9 @@ export function CombinedChordsLyricsView({
                 {showRomanization && ln.romanized && (
                   <p
                     data-romanized-line="true"
-                    className="mt-1 text-xs font-normal leading-snug opacity-65 sm:text-sm"
+                    className={`mt-1 text-xs font-normal leading-snug sm:text-sm ${
+                      isLight ? "text-[#1C1B18]/65" : "text-white/65"
+                    }`}
                   >
                     {ln.romanized}
                   </p>
@@ -1132,18 +1134,18 @@ export function CombinedChordsLyricsView({
 
                           {/* Lyric Word — Exact Lyrics-Only Bold Figtree Scale */}
                           <span
-                            className={`text-2xl font-bold leading-[1.35] tracking-[-0.02em] transition-colors duration-300 sm:text-3xl xl:text-[2.15rem] ${
+                            className={`text-2xl font-bold leading-[1.35] tracking-[-0.02em] transition-colors duration-200 sm:text-3xl xl:text-[2.15rem] ${
                               isLineActive
                                 ? isLight
                                   ? "text-[var(--text-primary)]"
                                   : "text-[#FFFFFF]"
                                 : isLinePast
                                   ? isLight
-                                    ? "text-[var(--text-primary)]/40 group-hover:text-[var(--text-primary)]/80"
-                                    : "text-[#FFFFFF]/42 group-hover:text-[#FFFFFF]/82"
+                                    ? "text-[#1C1B18]/38 group-hover:text-[#1C1B18]/80"
+                                    : "text-white/40 group-hover:text-white/85"
                                   : isLight
-                                    ? "text-[var(--text-primary)]/48 group-hover:text-[var(--text-primary)]/85"
-                                    : "text-[#FFFFFF]/48 group-hover:text-[#FFFFFF]/88"
+                                    ? "text-[#1C1B18]/45 group-hover:text-[#1C1B18]/85"
+                                    : "text-white/48 group-hover:text-white/90"
                             }`}
                           >
                             {word.text}
@@ -1154,14 +1156,15 @@ export function CombinedChordsLyricsView({
                     {showRomanization && item.romanized && (
                       <p
                         data-romanized-line="true"
-                        className={`mt-1 text-xs font-normal leading-snug transition-opacity duration-300 sm:text-sm ${
+                        data-romanized-active={isLineActive ? "true" : "false"}
+                        className={`mt-1 text-xs leading-snug transition-colors duration-200 sm:text-sm ${
                           isLineActive
                             ? isLight
-                              ? "text-[var(--text-primary)]/70"
-                              : "text-white/70"
+                              ? "font-medium text-[#1C1B18]/85"
+                              : "font-medium text-white/92"
                             : isLight
-                              ? "text-[var(--text-primary)]/38 group-hover:text-[var(--text-primary)]/65"
-                              : "text-white/38 group-hover:text-white/65"
+                              ? "font-normal text-[#1C1B18]/35 group-hover:text-[#1C1B18]/65"
+                              : "font-normal text-white/35 group-hover:text-white/65"
                         }`}
                       >
                         {item.romanized}

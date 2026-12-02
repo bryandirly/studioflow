@@ -254,7 +254,51 @@
     color: #f8fafc;
   }
 
-  /* 100% Offline Subtle Panel Texture (Obsidian in Dark / Warm Matte Paper in Light) */
+  /* Right Panel balanced 3-slot header with container-query collision protection */
+  .rp-header {
+    container-type: inline-size;
+    container-name: right-panel-header;
+  }
+
+  .rp-header-spacer {
+    display: block;
+  }
+
+  .rp-tab-btn {
+    padding: 0.25rem 0.625rem;
+    font-size: 0.75rem;
+    line-height: 1rem;
+  }
+
+  @container right-panel-header (max-width: 324px) {
+    .rp-tab-btn {
+      padding: 0.25rem 0.5rem;
+      font-size: 11px;
+      line-height: 1rem;
+    }
+  }
+
+  @container right-panel-header (max-width: 304px) {
+    .rp-header-spacer {
+      display: none;
+    }
+    .rp-tab-btn {
+      padding: 0.25rem 0.4375rem;
+      font-size: 11px;
+      line-height: 1rem;
+    }
+  }
+
+  @container right-panel-header (max-width: 268px) {
+    .rp-tab-btn {
+      padding: 0.25rem 0.35rem;
+      font-size: 10.5px;
+      line-height: 1rem;
+    }
+  }
+
+  /* 100% Offline Customizable Surface Textures (Plain | Marble | Paper | Fine Grain)
+     Applied exclusively to main studio panels/surfaces via pointer-events: none layers */
   .marble-panel,
   .marble-dark-panel {
     position: relative;
@@ -269,28 +313,141 @@
     border-radius: inherit;
     pointer-events: none;
     z-index: 0;
-    opacity: 0.075;
+    display: none;
+  }
+
+  /* 1. Plain (Default) — Pure clean flat matte surface */
+  [data-texture="plain"] .marble-panel::before,
+  [data-texture="plain"] .marble-dark-panel::before {
+    display: none;
+  }
+
+  /* 2. Marble — Refined veined obsidian (Dark) & warm alabaster (Light) */
+  [data-texture="marble"] .marble-panel::before,
+  [data-texture="marble"] .marble-dark-panel::before {
+    display: block;
+    opacity: 0.11;
     mix-blend-mode: screen;
     background-size: 620px 620px, 100% 100%;
     background-repeat: repeat, no-repeat;
     background-image:
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600' viewBox='0 0 600 600'%3E%3Cdefs%3E%3Cfilter id='m' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.012 0.022' numOctaves='4' seed='7' result='n'/%3E%3CfeColorMatrix type='matrix' values='0.78 0 0 0 0  0 0.76 0 0 0  0 0 0.74 0 0  0 0 0 0.5 0' in='n' result='c'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='600' height='600' filter='url(%23m)' opacity='0.5'/%3E%3Cg fill='none' stroke='%23C8C2B8' stroke-linecap='round'%3E%3Cpath d='M-40 120 C 90 150, 170 65, 290 140 S 470 230, 640 185' stroke-width='1.3' opacity='0.48'/%3E%3Cpath d='M-20 340 C 120 290, 220 390, 360 320 S 510 260, 640 315' stroke-width='1.0' opacity='0.38'/%3E%3Cpath d='M40 -30 C 110 95, 195 190, 260 310 S 410 510, 520 630' stroke-width='1.5' opacity='0.42'/%3E%3Cpath d='M220 -20 C 260 110, 345 170, 415 290 S 520 450, 610 590' stroke-width='0.9' opacity='0.34'/%3E%3Cpath d='M-30 510 C 115 470, 210 545, 340 480 S 490 420, 630 475' stroke-width='1.1' opacity='0.36'/%3E%3C/g%3E%3C/svg%3E"),
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600' viewBox='0 0 600 600'%3E%3Cdefs%3E%3Cfilter id='m' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.011 0.021' numOctaves='4' seed='7' result='n'/%3E%3CfeColorMatrix type='matrix' values='0.78 0 0 0 0  0 0.76 0 0 0  0 0 0.74 0 0  0 0 0 0.52 0' in='n' result='c'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='600' height='600' filter='url(%23m)' opacity='0.52'/%3E%3Cg fill='none' stroke='%23D6D0C6' stroke-linecap='round'%3E%3Cpath d='M-40 120 C 90 150, 170 65, 290 140 S 470 230, 640 185' stroke-width='1.5' opacity='0.55'/%3E%3Cpath d='M-20 340 C 120 290, 220 390, 360 320 S 510 260, 640 315' stroke-width='1.1' opacity='0.42'/%3E%3Cpath d='M40 -30 C 110 95, 195 190, 260 310 S 410 510, 520 630' stroke-width='1.6' opacity='0.48'/%3E%3Cpath d='M220 -20 C 260 110, 345 170, 415 290 S 520 450, 610 590' stroke-width='0.95' opacity='0.36'/%3E%3Cpath d='M-30 510 C 115 470, 210 545, 340 480 S 490 420, 630 475' stroke-width='1.2' opacity='0.4'/%3E%3C/g%3E%3C/svg%3E"),
       radial-gradient(circle at 18% 12%, rgba(var(--accent-rgb), 0.14), transparent 55%);
   }
 
-  [data-theme="light"] .marble-panel::before,
-  [data-theme="light"] .marble-dark-panel::before {
-    opacity: 0.06;
+  [data-theme="light"][data-texture="marble"] .marble-panel::before {
+    display: block;
+    opacity: 0.095;
     mix-blend-mode: multiply;
+    background-size: 620px 620px, 100% 100%;
+    background-repeat: repeat, no-repeat;
     background-image:
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600' viewBox='0 0 600 600'%3E%3Cdefs%3E%3Cfilter id='ml' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.011 0.021' numOctaves='4' seed='9' result='n'/%3E%3CfeColorMatrix type='matrix' values='0.64 0 0 0 0  0 0.60 0 0 0  0 0 0.54 0 0  0 0 0 0.42 0' in='n' result='c'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='600' height='600' filter='url(%23ml)' opacity='0.42'/%3E%3Cg fill='none' stroke='%23A89F91' stroke-linecap='round'%3E%3Cpath d='M-40 120 C 90 150, 170 65, 290 140 S 470 230, 640 185' stroke-width='1.4' opacity='0.55'/%3E%3Cpath d='M-20 340 C 120 290, 220 390, 360 320 S 510 260, 640 315' stroke-width='1.1' opacity='0.44'/%3E%3Cpath d='M40 -30 C 110 95, 195 190, 260 310 S 410 510, 520 630' stroke-width='1.5' opacity='0.48'/%3E%3Cpath d='M220 -20 C 260 110, 345 170, 415 290 S 520 450, 610 590' stroke-width='0.9' opacity='0.38'/%3E%3Cpath d='M-30 510 C 115 470, 210 545, 340 480 S 490 420, 630 475' stroke-width='1.2' opacity='0.42'/%3E%3C/g%3E%3C/svg%3E"),
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600' viewBox='0 0 600 600'%3E%3Cdefs%3E%3Cfilter id='ml' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.011 0.021' numOctaves='4' seed='9' result='n'/%3E%3CfeColorMatrix type='matrix' values='0.64 0 0 0 0  0 0.60 0 0 0  0 0 0.54 0 0  0 0 0 0.44 0' in='n' result='c'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='600' height='600' filter='url(%23ml)' opacity='0.45'/%3E%3Cg fill='none' stroke='%238B8172' stroke-linecap='round'%3E%3Cpath d='M-40 120 C 90 150, 170 65, 290 140 S 470 230, 640 185' stroke-width='1.5' opacity='0.6'/%3E%3Cpath d='M-20 340 C 120 290, 220 390, 360 320 S 510 260, 640 315' stroke-width='1.15' opacity='0.48'/%3E%3Cpath d='M40 -30 C 110 95, 195 190, 260 310 S 410 510, 520 630' stroke-width='1.65' opacity='0.52'/%3E%3Cpath d='M220 -20 C 260 110, 345 170, 415 290 S 520 450, 610 590' stroke-width='1.0' opacity='0.4'/%3E%3Cpath d='M-30 510 C 115 470, 210 545, 340 480 S 490 420, 630 475' stroke-width='1.25' opacity='0.44'/%3E%3C/g%3E%3C/svg%3E"),
       radial-gradient(circle at 82% 8%, rgba(var(--accent-rgb), 0.08), transparent 55%);
+  }
+
+  /* 3. Paper — Tactile charcoal art-paper (Dark) & warm cotton/washi stationery (Light) */
+  [data-texture="paper"] .marble-panel::before,
+  [data-texture="paper"] .marble-dark-panel::before {
+    display: block;
+    opacity: 0.09;
+    mix-blend-mode: screen;
+    background-size: 320px 320px;
+    background-repeat: repeat;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='320' viewBox='0 0 320 320'%3E%3Cdefs%3E%3Cfilter id='pd' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.42 0.58' numOctaves='3' stitchTiles='stitch' seed='19' result='n'/%3E%3CfeColorMatrix type='saturate' values='0' in='n'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='320' height='320' filter='url(%23pd)' opacity='0.65'/%3E%3Cg stroke='%23DDD6CA' stroke-width='0.6' opacity='0.28' fill='none'%3E%3Cpath d='M12 34 Q 44 31, 78 36 M140 22 Q 186 26, 232 20 M248 74 Q 282 70, 314 75'/%3E%3Cpath d='M32 118 Q 76 122, 118 116 M184 146 Q 222 142, 266 148 M8 196 Q 58 191, 98 197'/%3E%3Cpath d='M128 228 Q 178 232, 218 225 M244 268 Q 278 264, 312 270 M42 292 Q 92 288, 134 294'/%3E%3Cpath d='M94 14 Q 90 54, 96 92 M214 96 Q 218 136, 212 178 M68 214 Q 72 256, 66 298'/%3E%3C/g%3E%3C/svg%3E");
+  }
+
+  [data-theme="light"][data-texture="paper"] .marble-panel::before {
+    display: block;
+    opacity: 0.115;
+    mix-blend-mode: multiply;
+    background-size: 320px 320px;
+    background-repeat: repeat;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='320' viewBox='0 0 320 320'%3E%3Cdefs%3E%3Cfilter id='pl' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.46 0.62' numOctaves='3' stitchTiles='stitch' seed='23' result='n'/%3E%3CfeColorMatrix type='matrix' values='0.58 0 0 0 0.14  0 0.54 0 0 0.12  0 0 0.46 0 0.08  0 0 0 0.72 0' in='n'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='320' height='320' filter='url(%23pl)' opacity='0.62'/%3E%3Cg stroke='%238A7D6B' stroke-width='0.65' opacity='0.34' fill='none'%3E%3Cpath d='M12 34 Q 44 31, 78 36 M140 22 Q 186 26, 232 20 M248 74 Q 282 70, 314 75'/%3E%3Cpath d='M32 118 Q 76 122, 118 116 M184 146 Q 222 142, 266 148 M8 196 Q 58 191, 98 197'/%3E%3Cpath d='M128 228 Q 178 232, 218 225 M244 268 Q 278 264, 312 270 M42 292 Q 92 288, 134 294'/%3E%3Cpath d='M94 14 Q 90 54, 96 92 M214 96 Q 218 136, 212 178 M68 214 Q 72 256, 66 298'/%3E%3C/g%3E%3C/svg%3E");
+  }
+
+  /* 4. Fine Grain — Restrained anodized studio-hardware / film micro-grain */
+  [data-texture="grain"] .marble-panel::before,
+  [data-texture="grain"] .marble-dark-panel::before {
+    display: block;
+    opacity: 0.065;
+    mix-blend-mode: screen;
+    background-size: 180px 180px;
+    background-repeat: repeat;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cdefs%3E%3Cfilter id='gd' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch' seed='31'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='180' height='180' filter='url(%23gd)'/%3E%3C/svg%3E");
+  }
+
+  [data-theme="light"][data-texture="grain"] .marble-panel::before {
+    display: block;
+    opacity: 0.065;
+    mix-blend-mode: multiply;
+    background-size: 180px 180px;
+    background-repeat: repeat;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180' viewBox='0 0 180 180'%3E%3Cdefs%3E%3Cfilter id='gl' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch' seed='37'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='180' height='180' filter='url(%23gl)'/%3E%3C/svg%3E");
   }
 
   .marble-panel > *,
   .marble-dark-panel > * {
     position: relative;
     z-index: 1;
+  }
+
+  /* Settings -> Appearance live miniature texture swatch previews */
+  .texture-swatch {
+    position: relative;
+    overflow: hidden;
+    background-color: var(--bg-panel);
+  }
+
+  .texture-swatch::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: inherit;
+  }
+
+  .texture-swatch-plain::before {
+    display: none;
+  }
+
+  .texture-swatch-marble::before {
+    opacity: 0.28;
+    mix-blend-mode: screen;
+    background-size: 200px 200px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='140' viewBox='0 0 220 140'%3E%3Cdefs%3E%3Cfilter id='sm' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.025 0.04' numOctaves='3' seed='7'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='220' height='140' filter='url(%23sm)' opacity='0.45'/%3E%3Cg fill='none' stroke='%23E2DCD2' stroke-linecap='round'%3E%3Cpath d='M-10 38 C 45 55, 85 12, 140 48 S 200 72, 235 52' stroke-width='1.6' opacity='0.78'/%3E%3Cpath d='M-15 102 C 50 78, 100 120, 165 86 S 205 68, 235 90' stroke-width='1.3' opacity='0.64'/%3E%3Cpath d='M35 -10 C 68 42, 118 82, 168 150' stroke-width='1.5' opacity='0.66'/%3E%3C/g%3E%3C/svg%3E");
+  }
+
+  [data-theme="light"] .texture-swatch-marble::before {
+    opacity: 0.24;
+    mix-blend-mode: multiply;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='140' viewBox='0 0 220 140'%3E%3Cdefs%3E%3Cfilter id='sml' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.025 0.04' numOctaves='3' seed='9'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='220' height='140' filter='url(%23sml)' opacity='0.36'/%3E%3Cg fill='none' stroke='%237A7060' stroke-linecap='round'%3E%3Cpath d='M-10 38 C 45 55, 85 12, 140 48 S 200 72, 235 52' stroke-width='1.6' opacity='0.78'/%3E%3Cpath d='M-15 102 C 50 78, 100 120, 165 86 S 205 68, 235 90' stroke-width='1.3' opacity='0.64'/%3E%3Cpath d='M35 -10 C 68 42, 118 82, 168 150' stroke-width='1.5' opacity='0.66'/%3E%3C/g%3E%3C/svg%3E");
+  }
+
+  .texture-swatch-paper::before {
+    opacity: 0.24;
+    mix-blend-mode: screen;
+    background-size: 160px 160px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cdefs%3E%3Cfilter id='sp' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.45 0.62' numOctaves='3' stitchTiles='stitch' seed='19'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='160' height='160' filter='url(%23sp)' opacity='0.78'/%3E%3Cg stroke='%23E4DDD0' stroke-width='0.75' opacity='0.48' fill='none'%3E%3Cpath d='M6 20 Q 34 17, 68 22 M92 38 Q 124 41, 154 36 M18 68 Q 52 72, 86 66'/%3E%3Cpath d='M74 98 Q 112 94, 148 100 M12 128 Q 48 132, 84 126 M48 12 Q 44 48, 50 84 M118 68 Q 122 108, 116 148'/%3E%3C/g%3E%3C/svg%3E");
+  }
+
+  [data-theme="light"] .texture-swatch-paper::before {
+    opacity: 0.26;
+    mix-blend-mode: multiply;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cdefs%3E%3Cfilter id='spl' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.48 0.64' numOctaves='3' stitchTiles='stitch' seed='23'/%3E%3CfeColorMatrix type='matrix' values='0.58 0 0 0 0.14  0 0.54 0 0 0.12  0 0 0.46 0 0.08  0 0 0 0.8 0'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='160' height='160' filter='url(%23spl)' opacity='0.76'/%3E%3Cg stroke='%237D6E59' stroke-width='0.75' opacity='0.52' fill='none'%3E%3Cpath d='M6 20 Q 34 17, 68 22 M92 38 Q 124 41, 154 36 M18 68 Q 52 72, 86 66'/%3E%3Cpath d='M74 98 Q 112 94, 148 100 M12 128 Q 48 132, 84 126 M48 12 Q 44 48, 50 84 M118 68 Q 122 108, 116 148'/%3E%3C/g%3E%3C/svg%3E");
+  }
+
+  .texture-swatch-grain::before {
+    opacity: 0.19;
+    mix-blend-mode: screen;
+    background-size: 120px 120px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cdefs%3E%3Cfilter id='sg' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch' seed='31'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='120' height='120' filter='url(%23sg)'/%3E%3C/svg%3E");
+  }
+
+  [data-theme="light"] .texture-swatch-grain::before {
+    opacity: 0.18;
+    mix-blend-mode: multiply;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cdefs%3E%3Cfilter id='sgl' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch' seed='37'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='120' height='120' filter='url(%23sgl)'/%3E%3C/svg%3E");
   }
 }
 

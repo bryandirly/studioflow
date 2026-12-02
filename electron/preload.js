@@ -57,6 +57,8 @@ const bridge = {
   },
   getShortcuts: () => ipcRenderer.invoke("studioflow:get-shortcuts"),
   saveShortcuts: (shortcuts) => ipcRenderer.invoke("studioflow:save-shortcuts", shortcuts),
+  getSurfaceTexture: () => ipcRenderer.invoke("studioflow:get-surface-texture"),
+  saveSurfaceTexture: (texture) => ipcRenderer.invoke("studioflow:save-surface-texture", texture),
   retryStartup: () => ipcRenderer.invoke("studioflow:retry-startup"),
   runRuntimeSetup: () => ipcRenderer.invoke("studioflow:run-runtime-setup"),
   onSplashStatus: (listener) => {

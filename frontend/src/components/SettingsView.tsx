@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  Check,
   CheckCircle2,
   CopyMinus,
   Download,
@@ -31,7 +32,7 @@ import {
   ShortcutAction,
   useShortcuts,
 } from "@/context/ShortcutsContext";
-import { ThemeMode, useTheme } from "@/context/ThemeContext";
+import { SurfaceTexture, ThemeMode, useTheme } from "@/context/ThemeContext";
 import { useToast } from "@/context/ToastContext";
 import { ToolbarButton } from "@/components/ui/controls";
 
@@ -66,11 +67,44 @@ const THEME_OPTIONS: Array<{
   },
 ];
 
+const SURFACE_TEXTURE_OPTIONS: Array<{
+  id: SurfaceTexture;
+  label: string;
+  subtitle: string;
+  swatchClass: string;
+}> = [
+  {
+    id: "plain",
+    label: "Plain",
+    subtitle: "Clean matte",
+    swatchClass: "texture-swatch-plain",
+  },
+  {
+    id: "marble",
+    label: "Marble",
+    subtitle: "Veined stone",
+    swatchClass: "texture-swatch-marble",
+  },
+  {
+    id: "paper",
+    label: "Paper",
+    subtitle: "Tactile paper",
+    swatchClass: "texture-swatch-paper",
+  },
+  {
+    id: "grain",
+    label: "Fine Grain",
+    subtitle: "Subtle grain",
+    swatchClass: "texture-swatch-grain",
+  },
+];
+
 export function SettingsView({
   onLibraryFolderChanged,
   onLibraryMutated,
 }: SettingsViewProps) {
-  const { mode, resolvedTheme, setThemeMode } = useTheme();
+  const { mode, resolvedTheme, surfaceTexture, setThemeMode, setSurfaceTexture } =
+    useTheme();
   const { setStemMixerEnabled, refreshCurrentStems } = usePlayer();
   const {
     shortcuts,
@@ -405,7 +439,7 @@ export function SettingsView({
 
   const appVersionLabel = desktopInfo?.version
     ? `StudioFlow v${desktopInfo.version}`
-    : "StudioFlow v1.0.2";
+    : "StudioFlow v1.0.3";
 
   const updateSubtext = (() => {
     if (!desktopInfo?.isDesktop) {
@@ -457,44 +491,115 @@ export function SettingsView({
       </div>
 
       {/* Section 1: Appearance */}
-      <section className="space-y-3">
-        <h2 className="text-xs font-medium text-[var(--text-secondary)]">
-          Appearance
-        </h2>
-        <div className="grid gap-2.5 sm:grid-cols-3">
-          {THEME_OPTIONS.map((opt) => {
-            const Icon = opt.icon;
-            const selected = mode === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setThemeMode(opt.id)}
-                aria-pressed={selected}
-                className={`flex items-center gap-3 rounded-2xl border px-4 py-3.5 text-left transition-colors ${
-                  selected
-                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
-                    : `${cardSurface} text-[var(--text-primary)] hover:bg-[var(--bg-hover)]`
-                }`}
-              >
-                <div
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+      <section className="space-y-4">
+        <div className="space-y-3">
+          <h2 className="text-xs font-medium text-[var(--text-secondary)]">
+            Appearance
+          </h2>
+          <div className="grid gap-2.5 sm:grid-cols-3">
+            {THEME_OPTIONS.map((opt) => {
+              const Icon = opt.icon;
+              const selected = mode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setThemeMode(opt.id)}
+                  aria-pressed={selected}
+                  className={`flex items-center gap-3 rounded-2xl border px-4 py-3.5 text-left transition-colors ${
                     selected
-                      ? "adaptive-accent"
-                      : "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                      : `${cardSurface} text-[var(--text-primary)] hover:bg-[var(--bg-hover)]`
                   }`}
                 >
-                  <Icon className="h-4 w-4" />
-                </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold">{opt.label}</p>
-                  <p className="truncate text-xs text-[var(--text-secondary)]">
-                    {opt.description}
+                  <div
+                    className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                      selected
+                        ? "adaptive-accent"
+                        : "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold">{opt.label}</p>
+                    <p className="truncate text-xs text-[var(--text-secondary)]">
+                      {opt.description}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Surface Texture Selector */}
+        <div className="space-y-2.5">
+          <div className="flex items-baseline justify-between gap-2">
+            <h3 className="text-xs font-medium text-[var(--text-secondary)]">
+              Surface Texture
+            </h3>
+            <span className="text-[11px] text-[var(--text-subdued)]">
+              Applied subtly to main studio panels
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            {SURFACE_TEXTURE_OPTIONS.map((opt) => {
+              const selected = surfaceTexture === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-texture-option={opt.id}
+                  onClick={() => setSurfaceTexture(opt.id)}
+                  aria-pressed={selected}
+                  className={`group flex flex-col rounded-2xl border p-2.5 text-left transition-all ${
+                    selected
+                      ? "border-[var(--accent-color)] bg-[var(--accent-soft)] text-[var(--text-primary)] ring-1 ring-[var(--accent-ring)]"
+                      : `${cardSurface} text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]`
+                  }`}
+                >
+                  <div
+                    className={`texture-swatch ${opt.swatchClass} relative mb-2.5 flex h-14 w-full flex-col justify-between rounded-xl border p-2 ${
+                      selected
+                        ? "border-[var(--accent-border)]"
+                        : "border-[var(--border-subtle)]"
+                    }`}
+                  >
+                    <div className="relative z-10 flex items-center justify-between">
+                      <span
+                        className={`h-1.5 w-8 rounded-full ${
+                          isLight ? "bg-[#1C1B18]/25" : "bg-white/25"
+                        }`}
+                      />
+                      {selected && (
+                        <span className="adaptive-accent flex h-4 w-4 items-center justify-center rounded-full shadow-xs">
+                          <Check className="h-2.5 w-2.5 stroke-[3]" />
+                        </span>
+                      )}
+                    </div>
+                    <div className="relative z-10 flex items-end gap-1.5">
+                      <span
+                        className="h-2.5 w-2.5 rounded-sm opacity-80"
+                        style={{ backgroundColor: "var(--accent-color)" }}
+                      />
+                      <span
+                        className={`h-1.5 flex-1 rounded-full ${
+                          isLight ? "bg-[#1C1B18]/15" : "bg-white/15"
+                        }`}
+                      />
+                    </div>
+                  </div>
+                  <p className="px-0.5 text-xs font-semibold leading-tight text-[var(--text-primary)]">
+                    {opt.label}
                   </p>
-                </div>
-              </button>
-            );
-          })}
+                  <p className="mt-0.5 truncate px-0.5 text-[11px] text-[var(--text-secondary)]">
+                    {opt.subtitle}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </section>
 

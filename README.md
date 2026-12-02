@@ -4,8 +4,9 @@
 
 **Local-First Offline Musician Audio Player & AI Analysis Suite**
 
-Standalone Windows desktop app and local web suite featuring ad-free offline playback, YouTube/Spotify URL import, real-time pitch & speed practice tools, beat-synced 170-class chord & key modulation detection, multilingual synced lyrics, 3-stage 6-stem mixing, on-demand sheet music engraving, and adaptive offline AI library organization.
+Standalone Windows desktop app and local web suite featuring ad-free offline playback, YouTube/Spotify URL import, real-time pitch & speed practice tools, beat-synced 170-class chord & key modulation detection, multilingual synced lyrics with offline romanization, 3-stage 6-stem mixing, on-demand sheet music engraving, and adaptive offline AI library organization.
 
+[![Release](https://img.shields.io/badge/Release-v1.0.3-2F855A?style=flat-square)](https://github.com/bryandirly/studioflow/releases/tag/v1.0.3)
 [![Electron](https://img.shields.io/badge/Electron-Desktop%20App-47848F?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![Next.js](https://img.shields.io/badge/Next.js-15-000000?style=flat-square&logo=next.js)](https://nextjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -14,35 +15,100 @@ Standalone Windows desktop app and local web suite featuring ad-free offline pla
 [![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
+<br />
+
+<img src="docs/screenshots/hero-library-dark.png" alt="StudioFlow Main Library View in Dark Mode with Cover-Adaptive Accents" width="100%" />
+
 </div>
+
+---
+
+## Interface Showcase
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/chords-lyrics.png" alt="StudioFlow Chords and Synced Romanized Lyrics Workspace" width="100%" />
+      <br />
+      <strong>Chords + Synced Romanized Lyrics &amp; Practice Deck</strong>
+      <br />
+      <sub>Beat-synced Chordify strip, floating slash chords, unified active lyric + Latin romanization highlighting, and expandable waveform deck.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="docs/screenshots/stems-mixer.png" alt="StudioFlow Interactive 6-Stem Mixer" width="100%" />
+      <br />
+      <strong>Interactive 6-Stem Mixer &amp; Practice Presets</strong>
+      <br />
+      <sub>Lossless 6-stem isolation (Vocals, Drums, Bass, Piano, Guitar, Other) with live faders, Mute/Solo, one-click presets, and sheet music links.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center" valign="top">
+      <img src="docs/screenshots/light-mode-textures.png" alt="StudioFlow Warm Paper Light Mode, Surface Textures, and Drag-and-Drop Queue" width="84%" />
+      <br />
+      <strong>Warm-Paper Light Mode, Customizable Surface Textures &amp; Drag-and-Drop Queue</strong>
+      <br />
+      <sub>Low-glare warm studio paper palette, four pure-CSS/SVG panel finishes (<code>Plain</code>, <code>Marble</code>, <code>Paper</code>, <code>Fine Grain</code>), and interactive queue reordering.</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## Features
 
-### Playback & Practice Deck
+### Playback, Practice Deck & Native Desktop Experience
 - **100% Offline Audio Engine:** HTTP Range streaming for instant seeking across `.mp3`, `.wav`, `.m4a`, `.flac`, and `.ogg`.
-- **Cached Waveform & A-B Looping:** Pre-computed ~1000-point waveform peaks rendered via WaveSurfer.js with visual A-B loop markers, repeat/shuffle, and keyboard shortcuts (`Space`, `←/→`, `L`, `M`).
+- **Cached Waveform & A-B Looping:** Pre-computed ~1000-point waveform peaks rendered via WaveSurfer.js with visual A-B loop markers, repeat/shuffle, and real-time playback controls.
 - **Real-Time Pitch Transpose & Speed:** High-clarity Rubber Band pitch transposition (`-12` to `+12` semitones) with automatic LRU/TTL cache cleanup, plus native pitch-preserving speed control (`0.50x`–`1.50x`).
-- **Native Desktop Shell:** Standalone Electron desktop window with remembered size/position, single-instance lock, resizable 3-pane workspace, Light / Dark / System themes, fanned 3-cover queue stack, and custom hover tooltips.
+- **Cover-Adaptive Dynamic UI & Surface Textures:** Automatically extracts harmonized accent palettes from each song's cover art across the workspace (while keeping the circular StudioFlow emblem distinct). Choose between **Dark** (obsidian), **Warm Light** (low-glare studio paper), or **System** mode, paired with four lightweight pure-CSS/inline-SVG **Surface Textures** (`Plain`, `Marble`, `Paper`, and `Fine Grain`) inside **Settings → Appearance**.
+- **Interactive Drag-and-Drop Queue:** Reorder songs freely inside **Next in Queue** and **Next Up**, drag tracks from **Next Up** directly into **Next in Queue** without duplicates, and see the **Now Playing** fanned 3-cover artwork stack update instantaneously.
+- **True OS Fullscreen & Windows 11 SMTC Media Controls:** Press `F` to enter borderless OS fullscreen (`Esc` or `F` to exit), and control playback with cover art, title, artist, and Prev/Play-Pause/Next directly from Windows 11 Quick Settings, Taskbar, and Lock Screen (including active 6-Stem Mixer sessions).
+- **Customizable Keyboard Shortcuts:** Rebind every playback and navigation shortcut inside **Settings → Keyboard Shortcuts** with conflict detection and one-click reset.
 
-### Chords, Modulation & Synced Lyrics
+### Chords, Modulation & Multilingual Synced Lyrics
 - **Dual-Mode Chord Persistence (`Normal` + `Detailed`):**
   - **Normal Mode:** Fast `beat_this` tempo/downbeat tracking + **BTC 170-class** harmonic recognition + Viterbi key & modulation detection.
   - **Detailed Mode:** Hybrid Demucs harmonic/bass isolation + CQT extended chord refinement + isolated bass-stem slash inversions (`C/E`, `G/B`, `Am7/G`).
   - Both modes persist side-by-side in SQLite for instant `0ms` switching.
-- **Combined Chords + Lyrics Workspace:** Beat-synced Chordify grid (Horizontal or Vertical auto-scroll), dynamic chord transposition with `♯/♭` enharmonic toggle, fine sync trim (`±50ms`), and actively highlighted `Intro` / `Instrumental` / `Outro` cues.
-- **Multilingual Synced Lyrics:** Instant LRCLIB search & auto-fetch plus offline `faster-whisper` transcription (with optional user-supplied reference lyrics) and `.lrc` / `.txt` export.
+- **Combined Chords + Lyrics Workspace:** Beat-synced Chordify grid (Top Strip or Vertical auto-scroll), dynamic chord transposition with `♯/♭` enharmonic toggle, fine sync trim (`±50ms`), and actively highlighted `Intro` / `Instrumental` / `Outro` cues.
+- **Multilingual Synced Lyrics & Offline Latin Romanization:** Instant LRCLIB search & auto-fetch plus offline `faster-whisper` transcription and `.lrc` / `.txt` export. Non-Latin lyrics (Korean, Japanese, Mandarin, Cyrillic, Thai, Greek, etc.) automatically display toggleable (`Aa`) offline Latin romanization subtitles that highlight seamlessly together with the active lyric line across all views.
 
 ### 6-Stem Separation, Mixer & Sheet Music
 - **3-Stage Precision Stem Cascade:** Separates tracks into 6 sample-locked lossless `.flac` stems (`Vocals`, `Drums`, `Bass`, `Piano`, `Guitar`, `Other`) using BS-RoFormer (12.97 SDR) → Demucs `htdemucs_ft` → BS-RoFormer-SW (with Fast single-pass `htdemucs_6s` option), running in an isolated worker subprocess so playback and UI never freeze.
 - **Live Web Audio 6-Stem Mixer:** Tactile volume faders, Mute, Solo, practice presets (*No Vocals*, *No Piano*, *No Guitar*, *No Drums*, *Instrumental*), and selective stem download (`.mp3` / `.wav`, merged mix or `.zip`).
 - **On-Demand Instrument Sheet Music:** Transcribes Piano, Vocals, Guitar, Bass, Other, or Full Mix via `basic-pitch` ONNX and engraves readable notation with `music21` + OpenSheetMusicDisplay, exporting directly to **PDF**, **MusicXML**, and **MIDI**.
 
-### Library Management & Adaptive Offline AI Organization
+### Library Management, Hygiene & Adaptive Offline AI
+- **Smart Duplicate Prevention & Title Normalization:** Automatically strips noisy video tags (`(Official Lyric Video)`, `[MV]`, redundant artist prefixes) while preserving featured artist credits, and prevents duplicate downloads/uploads via 3-layer canonical URL, content-hash, and metadata matching—plus safe **Clean Track Titles** and **Remove Duplicates** utilities in Settings.
 - **Complete Playlists & Auto-Playlist Import:** Create, edit, reorder, and delete playlists with automatic 2×2 artwork mosaics. Importing any YouTube or Spotify playlist URL via `yt-dlp` / `spotdl` automatically creates and links a matching StudioFlow playlist in exact source order without duplicating audio files.
-- **Smart Individual Artist Splitting:** Preserves full track credits while indexing individual artists cleanly (`Yovie Widianto, Tulus, Glenn Fredly` → 3 individual profiles) with an allowlist protecting singular band names (`Earth, Wind & Fire`, `Simon & Garfunkel`, `Tyler, The Creator`, etc.).
-- **Liked Songs & Adaptive Offline AI Auto-Genre:** Persistent favorites plus offline zero-shot **CLAP** (`laion/clap-htsat-unfused`) + **Few-Shot Audio Embedding Memory** + **Individual Artist Affinity** learning across 15 curated categories AND custom user-typed genres, strictly locking manual edits during `Re-classify AI`.
+- **Smart Individual Artist Splitting:** Preserves full track credits while indexing individual artists cleanly (`Daniel Caesar, H.E.R.` → 2 individual profiles) with an allowlist protecting singular band names (`Earth, Wind & Fire`, `Simon & Garfunkel`, `Tyler, The Creator`, etc.).
+- **Liked Songs & Adaptive Offline AI Auto-Genre:** Persistent favorites plus offline zero-shot **CLAP** (`laion/clap-htsat-unfused`) + **Few-Shot Audio Embedding Memory** + **Individual Artist Affinity** learning across 15 curated categories AND custom user-created genres, with quick `Wrong genre?` reassignment and strict protection of manual edits.
+
+---
+
+## Default Keyboard Shortcuts
+
+All shortcuts can be customized or reset to defaults in **Settings → Keyboard Shortcuts**:
+
+| Action | Default Key |
+| --- | --- |
+| Play / Pause | `Space` |
+| Seek Backward 5s | `←` |
+| Seek Forward 5s | `→` |
+| Toggle A-B Loop | `L` |
+| Toggle Mute | `M` |
+| Toggle OS Fullscreen | `F` (`Esc` to exit) |
+| Toggle Shuffle | `S` |
+| Cycle Repeat Mode | `R` |
+
+---
+
+## Release Highlights
+
+- **`v1.0.3`:** Unified active lyric + romanization subtitle highlighting across all views, centered collision-free Right Panel header (`Now Playing | Queue | Downloads` + `X`), full pointer-based drag-and-drop reordering across **Next in Queue** and **Next Up** (with cross-section promotion & live 3-cover stack sync), customizable pure-CSS/SVG **Surface Textures** (`Plain`, `Marble`, `Paper`, `Fine Grain`) in Settings, and visual `README.md` showcase.
+- **`v1.0.2`:** True OS Fullscreen mode (`F`/`Esc`), cover-adaptive dynamic accent colors, automatic clean song title normalization, offline Latin-alphabet romanization subtitles, customizable keyboard shortcuts, low-glare warm-paper Light Mode, native Windows 11 SMTC media controls, and 3-layer smart duplicate prevention + cleanup utility.
+- **`v1.0.1`:** Full song title layout priority across all collection views, bespoke animated startup splash screen, quick `Wrong genre?` reassignment + custom genre manager + verified adaptive AI learning, and PE icon resource patching for `StudioFlow.exe`.
 
 ---
 
@@ -131,27 +197,29 @@ Open **http://localhost:3000** in your browser, or double-click **`start-studiof
 ├── backend/
 │   ├── app/
 │   │   ├── routers/        # FastAPI endpoints (tracks, playlists, artists, genres, analysis, lyrics, stems, sheets, downloads, storage)
-│   │   ├── services/       # Lazy-loaded audio, adaptive genre, ML, metadata, peaks, artist parser & cache services
+│   │   ├── services/       # Lazy-loaded audio, adaptive genre, romanizer, title cleaner, dedup, ML, metadata & cache services
 │   │   ├── workers/        # Isolated subprocess workers (non-blocking stem separation)
 │   │   ├── config.py       # STUDIOFLOW_DATA_DIR resolution, portable paths, offline model caches
 │   │   └── database.py     # SQLite WAL setup, portable-path migrations & performance indexes
-│   ├── tests/              # Isolated backend unit tests (adaptive genre learning & slim payloads)
+│   ├── tests/              # Isolated backend unit tests
 │   └── requirements.txt
 ├── frontend/
 │   ├── next.config.ts      # Static export (output: "export") for lean Electron packaging
 │   └── src/
-│       ├── app/            # Next.js App Router shell & dynamic view loading
-│       ├── components/     # Sidebar, TrackList, PlayerBar, RightPanel, Settings (Library Folder & Updates), Musician views
-│       ├── context/        # PlayerCoreContext, PlaybackTimeContext, ThemeContext, ToastContext
-│       └── lib/            # Dynamic API base URL resolver, chord transposer, stem Web Audio engine
+│       ├── app/            # Next.js App Router shell, CSS surface textures & dynamic view loading
+│       ├── components/     # Sidebar, TrackList, PlayerBar, RightPanel (DnD Queue), Settings (Textures, Shortcuts, Updates), Musician views
+│       ├── context/        # PlayerCoreContext, PlaybackTimeContext, ThemeContext, ShortcutsContext, ToastContext
+│       └── lib/            # Dynamic API base URL resolver, cover-adaptive palette extractor, chord transposer, stem Web Audio engine
 ├── electron/
-│   ├── main.js             # Desktop window, single-instance lock, desktop-config.json, static loopback UI server
+│   ├── main.js             # Desktop window, OS fullscreen, single-instance lock, desktop-config.json, static loopback UI server
 │   ├── preload.js          # Strict contextIsolation bridge (window.studioflowDesktop)
 │   ├── backendManager.js   # Silent external Python runtime discovery (Windows venv / WSL2 CUDA) & port manager
 │   ├── updater.js          # Differential GitHub Releases updater (electron-updater)
-│   ├── splash.html         # Minimal offline startup screen & first-run runtime setup trigger
+│   ├── splash.html         # Bespoke offline animated startup splash screen & first-run runtime setup trigger
 │   ├── electron-builder.yml# Lean NSIS x64 packaging (maximum compression, locale pruning, .blockmap)
-│   └── scripts/            # afterPack.js (locale/artifact pruning) & setup-runtime.ps1
+│   └── scripts/            # afterPack.js (PE icon patching + locale pruning), installer.nsi & setup-runtime.ps1
+├── docs/
+│   └── screenshots/        # Optimized live application screenshots for README showcase
 ├── package.json            # Root scripts (electron:dev, electron:build, electron:publish)
 ├── PRD.md                  # Full product requirements & Phase 1–6 specifications
 └── LICENSE                 # MIT License
@@ -166,7 +234,8 @@ Open **http://localhost:3000** in your browser, or double-click **`start-studiof
 - [x] **Phase 3:** Rubber Band Pitch Transpose, Speed Control, `beat_this` Tempo/Modulation, BTC 170-Class Chords & Multilingual AI/LRCLIB Lyrics
 - [x] **Phase 4:** 3-Stage 6-Stem Separation & Live Web Audio Mixer, Selective Stem Export & On-Demand Sheet Music (PDF / MusicXML / MIDI)
 - [x] **Phase 5:** Complete Playlists + Auto-Playlist Import, Smart Individual Artist Splitting, Liked Songs, Adaptive Offline AI Auto-Genre (Few-Shot Embedding Learning), Dual-Mode Chord Persistence & Pre-Electron Performance Optimization
-- [x] **Phase 6:** Pre-Electron Size Optimization, Standalone Electron Windows Desktop App, Portable Persistent Library (`%APPDATA%\StudioFlow\storage`) & Differential GitHub Releases Auto-Updating (`.blockmap`)
+- [x] **Phase 6:** Standalone Electron Windows Desktop App, Portable Persistent Library (`%APPDATA%\StudioFlow\storage`) & Differential GitHub Releases Auto-Updating (`.blockmap`)
+- [x] **Patches `v1.0.1` – `v1.0.3`:** Full-title list layout, animated boot splash, quick genre learning & custom genres, OS fullscreen, cover-adaptive accents, title cleaner, offline romanization with unified active highlighting, customizable shortcuts, warm-paper Light Mode, Windows 11 SMTC controls, smart duplicate prevention, drag-and-drop queue reordering, and customizable pure-CSS/SVG surface textures
 
 ---
 

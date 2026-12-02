@@ -32,7 +32,7 @@ export const metadata: Metadata = {
   },
 };
 
-// Synchronous pre-hydration script to prevent light/dark flash on first paint
+// Synchronous pre-hydration script to prevent theme/texture flash on first paint
 const THEME_INIT_SCRIPT = `
 (function() {
   try {
@@ -40,8 +40,11 @@ const THEME_INIT_SCRIPT = `
     var mode = (saved === 'light' || saved === 'dark' || saved === 'system') ? saved : 'system';
     var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
     var resolved = mode === 'system' ? (prefersDark ? 'dark' : 'light') : mode;
+    var savedTex = localStorage.getItem('studioflow-surface-texture');
+    var texture = (savedTex === 'plain' || savedTex === 'marble' || savedTex === 'paper' || savedTex === 'grain') ? savedTex : 'plain';
     var root = document.documentElement;
     root.dataset.theme = resolved;
+    root.dataset.texture = texture;
     root.classList.toggle('dark', resolved === 'dark');
     root.style.colorScheme = resolved;
   } catch (e) {}
@@ -57,6 +60,7 @@ export default function RootLayout({
     <html
       lang="en"
       data-theme="dark"
+      data-texture="plain"
       className={`dark ${figtree.variable}`}
       suppressHydrationWarning
     >

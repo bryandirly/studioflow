@@ -446,6 +446,27 @@ function registerIpcHandlers() {
     return true;
   });
 
+  ipcMain.handle("studioflow:get-surface-texture", () => {
+    const cfg = readDesktopConfig();
+    const val = cfg.surfaceTexture;
+    return val === "plain" || val === "marble" || val === "paper" || val === "grain"
+      ? val
+      : null;
+  });
+
+  ipcMain.handle("studioflow:save-surface-texture", (_event, texture) => {
+    if (
+      texture !== "plain" &&
+      texture !== "marble" &&
+      texture !== "paper" &&
+      texture !== "grain"
+    ) {
+      return false;
+    }
+    writeDesktopConfig({ surfaceTexture: texture });
+    return true;
+  });
+
   ipcMain.handle("studioflow:retry-startup", async () => {
     await bootAppServices();
   });

@@ -73,7 +73,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="StudioFlow API",
     description="Offline-first musician audio player, URL downloader, chords/lyrics, 6-stem mixer, sheet music, and adaptive AI library suite.",
-    version="1.0.2",
+    version="1.0.3",
     lifespan=lifespan,
 )
 

@@ -575,28 +575,39 @@ export function LyricsView({
                           setManualScrollPaused(false);
                           seekTo(getSeekTimeForLyricLine(rawStart, offsetMs));
                         }}
-                        className={`group flex w-full items-baseline gap-4 text-left transition-all duration-300 ${
-                          isFullscreen
-                            ? isActive
-                              ? "text-[#FFFFFF] opacity-100"
-                              : isPast
-                                ? "text-[#FFFFFF]/42 hover:text-[#FFFFFF]/85"
-                                : "text-[#FFFFFF]/48 hover:text-[#FFFFFF]/90"
-                            : isActive
-                              ? "text-[var(--text-primary)] opacity-100"
-                              : isPast
-                                ? "text-[var(--text-primary)] opacity-40 hover:opacity-80"
-                                : "text-[var(--text-primary)] opacity-48 hover:opacity-85"
-                        }`}
+                        className="group flex w-full items-baseline gap-4 text-left"
                       >
                         <div className="min-w-0 flex-1">
-                          <span className="block text-2xl font-bold leading-[1.35] tracking-[-0.02em] sm:text-3xl xl:text-[2.15rem]">
+                          <span
+                            className={`block text-2xl font-bold leading-[1.35] tracking-[-0.02em] transition-colors duration-200 sm:text-3xl xl:text-[2.15rem] ${
+                              isActive
+                                ? isLight
+                                  ? "text-[var(--text-primary)]"
+                                  : "text-[#FFFFFF]"
+                                : isLight
+                                  ? isPast
+                                    ? "text-[#1C1B18]/38 group-hover:text-[#1C1B18]/80"
+                                    : "text-[#1C1B18]/45 group-hover:text-[#1C1B18]/85"
+                                  : isPast
+                                    ? "text-white/40 group-hover:text-white/85"
+                                    : "text-white/48 group-hover:text-white/90"
+                            }`}
+                          >
                             {item.rawText}
                           </span>
                           {showRomanization && item.romanized && (
                             <span
                               data-romanized-line="true"
-                              className="mt-1 block text-xs font-normal leading-snug tracking-normal opacity-65 sm:text-sm"
+                              data-romanized-active={isActive ? "true" : "false"}
+                              className={`mt-1 block text-xs leading-snug tracking-normal transition-colors duration-200 sm:text-sm ${
+                                isActive
+                                  ? isLight
+                                    ? "font-medium text-[#1C1B18]/85"
+                                    : "font-medium text-white/92"
+                                  : isLight
+                                    ? "font-normal text-[#1C1B18]/35 group-hover:text-[#1C1B18]/65"
+                                    : "font-normal text-white/35 group-hover:text-white/65"
+                              }`}
                             >
                               {item.romanized}
                             </span>
@@ -632,7 +643,9 @@ export function LyricsView({
                       {showRomanization && line.romanized && (
                         <p
                           data-romanized-line="true"
-                          className="mt-1 text-xs font-normal leading-snug opacity-65 sm:text-sm"
+                          className={`mt-1 text-xs font-normal leading-snug sm:text-sm ${
+                            isLight ? "text-[#1C1B18]/65" : "text-white/65"
+                          }`}
                         >
                           {line.romanized}
                         </p>
