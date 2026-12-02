@@ -91,6 +91,8 @@ export function CombinedChordsLyricsView({
     transposeSemitones,
     enharmonicPref,
     chordOffsetMs,
+    showRomanization,
+    toggleRomanization,
     getPreciseAudioTime,
     toggleEnharmonicPref,
     stepChordOffset,
@@ -560,7 +562,7 @@ export function CombinedChordsLyricsView({
                   className={`min-w-[40px] rounded-full px-1 text-center text-[11px] font-medium tabular-nums transition-colors ${
                     chordOffsetMs !== 0
                       ? isLight
-                        ? "bg-white text-slate-900 shadow-xs"
+                        ? "bg-[var(--bg-card)] text-[var(--text-primary)] shadow-xs"
                         : "bg-white/[0.16] text-white"
                       : isLight
                         ? "text-slate-700"
@@ -666,6 +668,34 @@ export function CombinedChordsLyricsView({
                 </button>
               </Tooltip>
             </div>
+          )}
+
+          {/* Romanization Toggle (Aa) */}
+          {currentTrack && hasLyrics && (
+            <Tooltip
+              content={
+                showRomanization
+                  ? "Hide Latin romanization subtitles"
+                  : "Show Latin romanization subtitles"
+              }
+            >
+              <button
+                type="button"
+                aria-pressed={showRomanization}
+                onClick={toggleRomanization}
+                className={`inline-flex h-8 items-center gap-1 rounded-full border px-2.5 text-xs font-semibold transition-colors ${
+                  showRomanization
+                    ? isFullscreen
+                      ? "border-white/25 bg-white/15 text-white"
+                      : "adaptive-accent-soft"
+                    : isLight
+                      ? "border-[var(--border-panel)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      : "border-white/[0.10] bg-white/[0.06] text-white/70 hover:bg-white/[0.12] hover:text-white"
+                }`}
+              >
+                <span className="text-[11px] font-bold">Aa</span>
+              </button>
+            </Tooltip>
           )}
 
           {/* Search Online Lyrics */}
@@ -788,7 +818,7 @@ export function CombinedChordsLyricsView({
         <div
           className={`shrink-0 border-b ${
             isLight
-              ? "border-slate-900/10 bg-[#FFFFFF]/95"
+              ? "border-[var(--border-panel)] bg-[var(--bg-card)]/95"
               : "border-white/10 bg-[#121212]/95"
           }`}
         >
@@ -817,7 +847,7 @@ export function CombinedChordsLyricsView({
         </div>
       ) : !hasLyrics ? (
         <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-          <div className="marble-blue-accent mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#7185A8]/40 text-[#F2F4F8]">
+          <div className="adaptive-accent mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--accent-border)]">
             <Mic2 className="h-6 w-6" />
           </div>
           <h3
@@ -839,7 +869,7 @@ export function CombinedChordsLyricsView({
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              className="marble-blue-accent inline-flex items-center gap-1.5 rounded-full border border-[#7185A8]/45 px-4 py-2 text-xs font-bold text-[#F2F4F8]"
+              className="adaptive-accent inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] px-4 py-2 text-xs font-bold"
             >
               <Search className="h-3.5 w-3.5" />
               Search Online
@@ -875,14 +905,24 @@ export function CombinedChordsLyricsView({
               Plain lyrics (unsynced) — follow beats on the Chordify strip above
             </p>
             {currentLyrics?.lines.map((ln, idx) => (
-              <p
+              <div
                 key={idx}
-                className={`text-2xl font-bold leading-[1.42] tracking-[-0.02em] sm:text-3xl ${
-                  isLight ? "text-[#0F172A]/90" : "text-[#FFFFFF]/90"
-                }`}
+                className={
+                  isLight ? "text-[var(--text-primary)]/90" : "text-[#FFFFFF]/90"
+                }
               >
-                {ln.text}
-              </p>
+                <p className="text-2xl font-bold leading-[1.42] tracking-[-0.02em] sm:text-3xl">
+                  {ln.text}
+                </p>
+                {showRomanization && ln.romanized && (
+                  <p
+                    data-romanized-line="true"
+                    className="mt-1 text-xs font-normal leading-snug opacity-65 sm:text-sm"
+                  >
+                    {ln.romanized}
+                  </p>
+                )}
+              </div>
             ))}
           </div>
         </div>
@@ -912,7 +952,7 @@ export function CombinedChordsLyricsView({
                     type="button"
                     disabled={triggeringChords || isAnalyzingChords}
                     onClick={() => void handleAnalyzeChords()}
-                    className="marble-blue-accent inline-flex items-center gap-1.5 rounded-full border border-[#7185A8]/45 px-3 py-1 font-semibold text-[#F2F4F8] disabled:opacity-50"
+                    className="adaptive-accent inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] px-3 py-1 font-semibold disabled:opacity-50"
                   >
                     <Sparkles className="h-3 w-3" />
                     Analyze Chords
@@ -1095,14 +1135,14 @@ export function CombinedChordsLyricsView({
                             className={`text-2xl font-bold leading-[1.35] tracking-[-0.02em] transition-colors duration-300 sm:text-3xl xl:text-[2.15rem] ${
                               isLineActive
                                 ? isLight
-                                  ? "text-[#0F172A]"
+                                  ? "text-[var(--text-primary)]"
                                   : "text-[#FFFFFF]"
                                 : isLinePast
                                   ? isLight
-                                    ? "text-[#0F172A]/40 group-hover:text-[#0F172A]/80"
+                                    ? "text-[var(--text-primary)]/40 group-hover:text-[var(--text-primary)]/80"
                                     : "text-[#FFFFFF]/42 group-hover:text-[#FFFFFF]/82"
                                   : isLight
-                                    ? "text-[#0F172A]/48 group-hover:text-[#0F172A]/85"
+                                    ? "text-[var(--text-primary)]/48 group-hover:text-[var(--text-primary)]/85"
                                     : "text-[#FFFFFF]/48 group-hover:text-[#FFFFFF]/88"
                             }`}
                           >
@@ -1111,6 +1151,22 @@ export function CombinedChordsLyricsView({
                         </div>
                       ))}
                     </div>
+                    {showRomanization && item.romanized && (
+                      <p
+                        data-romanized-line="true"
+                        className={`mt-1 text-xs font-normal leading-snug transition-opacity duration-300 sm:text-sm ${
+                          isLineActive
+                            ? isLight
+                              ? "text-[var(--text-primary)]/70"
+                              : "text-white/70"
+                            : isLight
+                              ? "text-[var(--text-primary)]/38 group-hover:text-[var(--text-primary)]/65"
+                              : "text-white/38 group-hover:text-white/65"
+                        }`}
+                      >
+                        {item.romanized}
+                      </p>
+                    )}
                   </div>
                 );
               })}

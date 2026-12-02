@@ -235,9 +235,7 @@ export function ChordsView({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
               <LayoutGrid
-                className={`h-4 w-4 shrink-0 ${
-                  isFullscreen ? "text-[#5C7DB3]" : "text-[var(--accent-text)]"
-                }`}
+                className="h-4 w-4 shrink-0 text-[var(--accent-text)]"
               />
               <h2
                 className={`truncate text-sm font-bold tracking-[-0.01em] sm:text-base ${
@@ -388,10 +386,10 @@ export function ChordsView({
                   className={`min-w-[44px] rounded-full px-1.5 py-0.5 text-center text-[11px] font-medium tabular-nums transition-colors ${
                     chordOffsetMs !== 0
                       ? isLightBody
-                        ? "bg-white text-slate-900 shadow-xs"
+                        ? "bg-[var(--bg-card)] text-[var(--text-primary)] shadow-xs"
                         : "bg-white/[0.16] text-white"
                       : isLightBody
-                        ? "text-slate-700 hover:bg-slate-900/[0.08]"
+                        ? "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                         : "text-white/85 hover:bg-white/[0.10]"
                   }`}
                 >
@@ -521,7 +519,7 @@ export function ChordsView({
       <div
         className={`relative z-10 flex min-h-0 flex-1 flex-col ${
           isLightBody
-            ? "bg-[#FFFFFF] text-[#0F172A]"
+            ? "bg-[var(--bg-panel)] text-[var(--text-primary)]"
             : "bg-[#121212] text-[#FFFFFF]"
         }`}
       >

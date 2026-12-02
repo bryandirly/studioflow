@@ -318,7 +318,7 @@ export function GenerateSheetModal({
               type="button"
               disabled={submitting}
               onClick={() => void onGenerate(selected, existsAlready)}
-              className="marble-blue-accent inline-flex items-center gap-2 rounded-full border border-[#7185A8]/45 px-5 py-2 text-xs font-bold text-[#F2F4F8] shadow-md transition-transform hover:scale-[1.02] disabled:opacity-50"
+              className="adaptive-accent inline-flex items-center gap-2 rounded-full border border-[var(--accent-border)] px-5 py-2 text-xs font-bold shadow-md transition-transform hover:scale-[1.02] disabled:opacity-50"
             >
               {submitting ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />

@@ -47,6 +47,16 @@ const bridge = {
     return res;
   },
   openExternal: (url) => ipcRenderer.invoke("studioflow:open-external", url),
+  setFullScreen: (flag) => ipcRenderer.invoke("studioflow:set-fullscreen", Boolean(flag)),
+  isFullScreen: () => ipcRenderer.invoke("studioflow:is-fullscreen"),
+  onFullScreenChange: (listener) => {
+    if (typeof listener !== "function") return () => {};
+    const handler = (_event, isFull) => listener(Boolean(isFull));
+    ipcRenderer.on("studioflow:fullscreen-change", handler);
+    return () => ipcRenderer.removeListener("studioflow:fullscreen-change", handler);
+  },
+  getShortcuts: () => ipcRenderer.invoke("studioflow:get-shortcuts"),
+  saveShortcuts: (shortcuts) => ipcRenderer.invoke("studioflow:save-shortcuts", shortcuts),
   retryStartup: () => ipcRenderer.invoke("studioflow:retry-startup"),
   runRuntimeSetup: () => ipcRenderer.invoke("studioflow:run-runtime-setup"),
   onSplashStatus: (listener) => {

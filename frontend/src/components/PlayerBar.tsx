@@ -32,6 +32,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { usePlayer } from "@/context/PlayerContext";
+import { useShortcuts } from "@/context/ShortcutsContext";
 import { useTheme } from "@/context/ThemeContext";
 import { useToast } from "@/context/ToastContext";
 import {
@@ -57,6 +58,34 @@ interface PlayerBarProps {
   onSelectArtist?: (artistName: string) => void;
 }
 
+// Valid 0.5-second PCM 8-bit mono silence WAV data URI (8kHz, all 0x80 zero-amplitude samples).
+// Played unmuted on a hidden loop ONLY while 6-stem Web Audio Mixer is active so Chromium keeps
+// Windows 11 Quick Settings / Lock Screen SMTC controls alive while the main <audio> is muted.
+function buildSilentWavBlobUrl(): string {
+  const sampleRate = 8000;
+  const numSamples = 4000; // 0.5s
+  const buffer = new ArrayBuffer(44 + numSamples);
+  const view = new DataView(buffer);
+  const writeStr = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + numSamples, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate, true); // byte rate
+  view.setUint16(32, 1, true); // block align
+  view.setUint16(34, 8, true); // bits per sample
+  writeStr(36, "data");
+  view.setUint32(40, numSamples, true);
+  new Uint8Array(buffer, 44).fill(128); // 8-bit unsigned PCM zero-point = 128 (pure silence)
+  return URL.createObjectURL(new Blob([buffer], { type: "audio/wav" }));
+}
+
 export function PlayerBar({
   rightPanelOpen,
   rightPanelTab,
@@ -75,6 +104,7 @@ export function PlayerBar({
     shuffle,
     repeat,
     abLoop,
+    artworkPalette,
     isWaveformOpen,
     isLyricsOpen,
     isChordsOpen,
@@ -118,9 +148,11 @@ export function PlayerBar({
   } = usePlayer();
   const { resolvedTheme } = useTheme();
   const { showToast } = useToast();
+  const { getShortcutLabel } = useShortcuts();
 
   const waveformContainerRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const smtcKeepAliveRef = useRef<HTMLAudioElement | null>(null);
   const wsRef = useRef<WaveSurfer | null>(null);
   const regionsRef = useRef<RegionsPlugin | null>(null);
   const abLoopRef = useRef(abLoop);
@@ -167,7 +199,7 @@ export function PlayerBar({
       cursorWidth: 2,
       normalize: true,
       waveColor: "#4D4D4D",
-      progressColor: "#5C7DB3",
+      progressColor: artworkPalette.accentDark.color,
       cursorColor: "#FFFFFF",
       plugins: [regions],
     });
@@ -746,7 +778,35 @@ export function PlayerBar({
     }
   }, [volume, isMuted, activeStemMixerPlayback]);
 
-  // Render A-B Loop region & marker on WaveSurfer
+  // Keep Chromium's Windows 11 SMTC media session alive while 6-stem Web Audio Mixer is playing
+  useEffect(() => {
+    const keepAlive = smtcKeepAliveRef.current;
+    if (!keepAlive) return;
+    const blobUrl = buildSilentWavBlobUrl();
+    keepAlive.src = blobUrl;
+    keepAlive.loop = true;
+    keepAlive.muted = false;
+    keepAlive.volume = 1;
+    return () => {
+      keepAlive.pause();
+      keepAlive.removeAttribute("src");
+      URL.revokeObjectURL(blobUrl);
+    };
+  }, []);
+
+  useEffect(() => {
+    const keepAlive = smtcKeepAliveRef.current;
+    if (!keepAlive) return;
+    if (activeStemMixerPlayback && isPlaying) {
+      keepAlive.muted = false;
+      keepAlive.volume = 1;
+      void keepAlive.play().catch(() => {});
+    } else if (!keepAlive.paused) {
+      keepAlive.pause();
+    }
+  }, [activeStemMixerPlayback, isPlaying]);
+
+  // Render A-B Loop region & marker on WaveSurfer (cover-adaptive tint)
   useEffect(() => {
     const regions = regionsRef.current;
     if (!regions) return;
@@ -754,13 +814,18 @@ export function PlayerBar({
     regions.clearRegions();
     if (!currentTrack) return;
 
+    const activeAccent =
+      resolvedTheme === "light"
+        ? artworkPalette.accentLight
+        : artworkPalette.accentDark;
+
     if (abLoop.start !== null && abLoop.end !== null && abLoop.end > abLoop.start) {
       regions.addRegion({
         id: "ab-loop",
         start: abLoop.start,
         end: abLoop.end,
         color: abLoop.active
-          ? "rgba(40, 66, 123, 0.44)"
+          ? `rgba(${activeAccent.rgb}, 0.34)`
           : "rgba(179, 179, 179, 0.22)",
         drag: true,
         resize: true,
@@ -769,12 +834,20 @@ export function PlayerBar({
       regions.addRegion({
         id: "ab-start-marker",
         start: abLoop.start,
-        color: "rgba(92, 125, 179, 0.9)",
+        color: `rgba(${activeAccent.rgb}, 0.88)`,
         drag: false,
         resize: false,
       });
     }
-  }, [abLoop.start, abLoop.end, abLoop.active, currentTrack, waveformReady]);
+  }, [
+    abLoop.start,
+    abLoop.end,
+    abLoop.active,
+    currentTrack,
+    waveformReady,
+    artworkPalette,
+    resolvedTheme,
+  ]);
 
   const cover = currentTrack ? getCoverUrl(currentTrack) : null;
   const totalDuration = duration || currentTrack?.duration_sec || 0;
@@ -803,28 +876,29 @@ export function PlayerBar({
     seekTo(ratio * totalDuration);
   };
 
-  // Keep WaveSurfer waveform bar contrast aligned with active Light/Dark theme
+  // Keep WaveSurfer waveform bar contrast & cover-adaptive progressColor aligned with active theme
   useEffect(() => {
     const ws = wsRef.current;
     if (!ws) return;
     if (resolvedTheme === "light") {
       ws.setOptions({
-        waveColor: "#CBD5E1",
-        progressColor: "#1A2751",
-        cursorColor: "#0F172A",
+        waveColor: "#C8C1B6",
+        progressColor: artworkPalette.accentLight.color,
+        cursorColor: "#1C1B18",
       });
     } else {
       ws.setOptions({
         waveColor: "#4D4D4D",
-        progressColor: "#5C7DB3",
+        progressColor: artworkPalette.accentDark.color,
         cursorColor: "#FFFFFF",
       });
     }
-  }, [resolvedTheme]);
+  }, [resolvedTheme, artworkPalette]);
 
   return (
     <footer className="shrink-0 bg-[var(--bg-base)] px-2 pb-2 pt-0.5">
       <audio ref={audioRef} crossOrigin="anonymous" preload="metadata" className="hidden" />
+      <audio ref={smtcKeepAliveRef} aria-hidden="true" className="hidden" />
 
       {/* Expandable Practice Drawer: WaveSurfer + A-B Loop + Pitch Transpose + Speed */}
       <div
@@ -842,13 +916,13 @@ export function PlayerBar({
                 Practice Deck
               </span>
               {isTransposing && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-[#7185A8]/40 bg-[#1A2751]/85 px-2.5 py-0.5 text-[11px] font-semibold text-[#F2F4F8]">
+                <span className="adaptive-accent-soft inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold">
                   <Loader2 className="h-3 w-3 animate-spin" />
                   Tuning pitch...
                 </span>
               )}
               {(abLoop.start !== null || abLoop.end !== null) && (
-                <span className="marble-blue-accent rounded-full border border-[#7185A8]/40 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-[#F2F4F8]">
+                <span className="adaptive-accent rounded-full border border-[var(--accent-border)] px-2.5 py-0.5 text-[11px] font-semibold tabular-nums">
                   A: {formatPreciseTime(abLoop.start)}
                   {hasLoopBounds ? ` – B: ${formatPreciseTime(abLoop.end)}` : " – ..."}
                 </span>
@@ -880,7 +954,7 @@ export function PlayerBar({
                     aria-label="Reset pitch"
                     className={`min-w-[44px] rounded-full px-1.5 py-0.5 text-center text-[11px] font-semibold tabular-nums transition-colors ${
                       transposeSemitones !== 0
-                        ? "bg-[#28427B] text-white"
+                        ? "adaptive-accent"
                         : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     }`}
                   >
@@ -927,7 +1001,7 @@ export function PlayerBar({
                     aria-label="Reset playback speed"
                     className={`min-w-[46px] rounded-full px-1.5 py-0.5 text-center text-[11px] font-semibold tabular-nums transition-colors ${
                       Math.abs(playbackSpeed - 1) > 0.001
-                        ? "bg-[#28427B] text-white"
+                        ? "adaptive-accent"
                         : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     }`}
                   >
@@ -971,7 +1045,7 @@ export function PlayerBar({
                 </Tooltip>
                 <Tooltip
                   content={abLoop.active ? "Disable A-B loop" : "Enable A-B loop"}
-                  shortcut="L"
+                  shortcut={getShortcutLabel("toggleABLoop")}
                 >
                   <button
                     type="button"
@@ -979,7 +1053,7 @@ export function PlayerBar({
                     onClick={toggleABLoop}
                     className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition-colors disabled:opacity-40 ${
                       abLoop.active
-                        ? "marble-blue-accent border border-[#7185A8]/45 text-[#F2F4F8]"
+                        ? "adaptive-accent border border-[var(--accent-border)]"
                         : "bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     }`}
                   >
@@ -1120,7 +1194,7 @@ export function PlayerBar({
                 </button>
               </Tooltip>
 
-              <Tooltip content="Previous">
+              <Tooltip content="Previous" shortcut={getShortcutLabel("prevTrack")}>
                 <button
                   type="button"
                   disabled={!currentTrack}
@@ -1132,7 +1206,7 @@ export function PlayerBar({
                 </button>
               </Tooltip>
 
-              <Tooltip content={isPlaying ? "Pause" : "Play"} shortcut="Space">
+              <Tooltip content={isPlaying ? "Pause" : "Play"} shortcut={getShortcutLabel("playPause")}>
                 <button
                   type="button"
                   disabled={!currentTrack}
@@ -1148,7 +1222,7 @@ export function PlayerBar({
                 </button>
               </Tooltip>
 
-              <Tooltip content="Next">
+              <Tooltip content="Next" shortcut={getShortcutLabel("nextTrack")}>
                 <button
                   type="button"
                   disabled={!currentTrack}
@@ -1202,7 +1276,7 @@ export function PlayerBar({
                 <div className="relative h-1 w-full overflow-hidden rounded-full bg-[var(--progress-track)]">
                   {hasLoopBounds && (
                     <div
-                      className="absolute inset-y-0 bg-[#5C7DB3]/55"
+                      className="absolute inset-y-0 bg-[var(--accent-color)]/45"
                       style={{
                         left: `${loopStartPct}%`,
                         width: `${loopWidthPct}%`,
@@ -1272,7 +1346,7 @@ export function PlayerBar({
                     <button
                       type="button"
                       onClick={resetTranspose}
-                      className="inline-flex items-center gap-1 rounded-full bg-[#28427B] px-2 py-0.5 text-[11px] font-medium tabular-nums text-white"
+                      className="adaptive-accent inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums"
                     >
                       {isTransposing && (
                         <Loader2 className="h-2.5 w-2.5 animate-spin" />
@@ -1289,7 +1363,7 @@ export function PlayerBar({
                     <button
                       type="button"
                       onClick={resetPlaybackSpeed}
-                      className="rounded-full bg-[#28427B] px-2 py-0.5 text-[11px] font-medium tabular-nums text-white"
+                      className="adaptive-accent rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums"
                     >
                       {playbackSpeed.toFixed(2)}x
                     </button>
@@ -1307,7 +1381,7 @@ export function PlayerBar({
                   aria-label={isChordsOpen ? "Hide Chords" : "Show Chords"}
                   className={`relative rounded-full p-1.5 transition-colors ${
                     isChordsOpen
-                      ? "marble-blue-accent text-[#F2F4F8]"
+                      ? "adaptive-accent"
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -1322,7 +1396,7 @@ export function PlayerBar({
                   aria-label={isLyricsOpen ? "Hide lyrics" : "Show lyrics"}
                   className={`relative rounded-full p-1.5 transition-colors ${
                     isLyricsOpen
-                      ? "marble-blue-accent text-[#F2F4F8]"
+                      ? "adaptive-accent"
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -1337,7 +1411,7 @@ export function PlayerBar({
                   aria-label={isStemsOpen ? "Hide Stem Mixer" : "Show Stem Mixer"}
                   className={`relative rounded-full p-1.5 transition-colors ${
                     isStemsOpen
-                      ? "marble-blue-accent text-[#F2F4F8]"
+                      ? "adaptive-accent"
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -1355,7 +1429,7 @@ export function PlayerBar({
                   aria-label={isSheetOpen ? "Hide Sheet Music" : "Show Sheet Music"}
                   className={`relative rounded-full p-1.5 transition-colors ${
                     isSheetOpen
-                      ? "marble-blue-accent text-[#F2F4F8]"
+                      ? "adaptive-accent"
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -1373,7 +1447,7 @@ export function PlayerBar({
                     abLoop.active ||
                     transposeSemitones !== 0 ||
                     Math.abs(playbackSpeed - 1) > 0.001
-                      ? "marble-blue-accent text-[#F2F4F8]"
+                      ? "adaptive-accent"
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -1388,7 +1462,7 @@ export function PlayerBar({
                   aria-label="Now Playing view"
                   className={`relative rounded-full p-1.5 transition-colors ${
                     rightPanelOpen && rightPanelTab === "now_playing"
-                      ? "marble-blue-accent text-[#F2F4F8]"
+                      ? "adaptive-accent"
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -1403,7 +1477,7 @@ export function PlayerBar({
                   aria-label="Queue"
                   className={`relative rounded-full p-1.5 transition-colors ${
                     rightPanelOpen && rightPanelTab === "queue"
-                      ? "marble-blue-accent text-[#F2F4F8]"
+                      ? "adaptive-accent"
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -1418,7 +1492,7 @@ export function PlayerBar({
                   aria-label="Downloads and Jobs"
                   className={`relative rounded-full p-1.5 transition-colors ${
                     rightPanelOpen && rightPanelTab === "downloads"
-                      ? "marble-blue-accent text-[#F2F4F8]"
+                      ? "adaptive-accent"
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -1434,7 +1508,7 @@ export function PlayerBar({
             <div className="hidden items-center gap-1.5 xl:flex">
               <Tooltip
                 content={isMuted || effectiveVolume === 0 ? "Unmute" : "Mute"}
-                shortcut="M"
+                shortcut={getShortcutLabel("toggleMute")}
               >
                 <button
                   type="button"
@@ -1471,7 +1545,10 @@ export function PlayerBar({
             </div>
 
             {/* Full-Screen Expand Button */}
-            <Tooltip content="Expand Now Playing">
+            <Tooltip
+              content="Expand Now Playing"
+              shortcut={getShortcutLabel("toggleFullscreen")}
+            >
               <button
                 type="button"
                 disabled={!currentTrack}

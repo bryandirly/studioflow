@@ -93,7 +93,7 @@ export function TopBar({
       ? `Theme: System (${resolvedTheme === "dark" ? "Dark" : "Light"}) — click to switch`
       : mode === "dark"
         ? "Theme: Dark (Obsidian) — click to switch"
-        : "Theme: Light (Alabaster) — click to switch";
+        : "Theme: Light (Warm Paper) — click to switch";
 
   const ThemeIcon = mode === "system" ? Monitor : mode === "dark" ? Moon : Sun;
 
@@ -133,7 +133,7 @@ export function TopBar({
           onClick={() => onSelectWorkspace("library")}
           className="flex items-center gap-2.5 rounded-full py-1 pr-1 transition-opacity hover:opacity-90"
         >
-          <div className="marble-blue-accent flex h-9 w-9 items-center justify-center rounded-full border border-[#7185A8]/45 text-[#F2F4F8] shadow-sm">
+          <div className="brand-emblem flex h-9 w-9 items-center justify-center rounded-full border border-white/20 shadow-sm">
             <Disc3 className="h-5 w-5 stroke-[2.2]" />
           </div>
           <span className="hidden text-base font-bold tracking-[-0.02em] text-[var(--text-primary)] sm:inline">
@@ -156,7 +156,7 @@ export function TopBar({
                 onClick={() => onSelectWorkspace(tab.id)}
                 className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold transition-all ${
                   active
-                    ? "marble-blue-accent border border-[#7185A8]/40 text-[#F2F4F8] shadow-xs"
+                    ? "adaptive-accent border border-[var(--accent-border)] shadow-xs"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -247,7 +247,7 @@ export function TopBar({
           >
             <Download className="h-4 w-4" />
             {activeJobsCount > 0 && (
-              <span className="marble-blue-accent absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full border border-[#7185A8]/45 px-1 text-[10px] font-bold tabular-nums text-[#F2F4F8]">
+              <span className="adaptive-accent absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full border border-[var(--accent-border)] px-1 text-[10px] font-bold tabular-nums">
                 {activeJobsCount}
               </span>
             )}

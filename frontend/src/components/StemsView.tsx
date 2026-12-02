@@ -403,7 +403,7 @@ export function StemsView({
       {/* Solid Neutral Studio Mixer Canvas */}
       <div
         className={`mb-scroll min-h-0 flex-1 overflow-y-auto ${
-          isLight ? "bg-[#FFFFFF] text-[#0F172A]" : "bg-[#121212] text-[#FFFFFF]"
+          isLight ? "bg-[var(--bg-panel)] text-[var(--text-primary)]" : "bg-[#121212] text-[#FFFFFF]"
         }`}
       >
         {!currentTrack ? (
@@ -523,11 +523,7 @@ export function StemsView({
               type="button"
               disabled={triggering || isSeparating}
               onClick={() => void handleSeparate(false)}
-              className={`mt-4 inline-flex items-center gap-2 rounded-full px-6 py-2.5 text-sm font-semibold transition-colors disabled:opacity-50 ${
-                isLight
-                  ? "bg-[#1A2751] text-white hover:bg-[#24366E]"
-                  : "bg-[#28427B] text-white hover:bg-[#325194]"
-              }`}
+              className="adaptive-accent mt-4 inline-flex items-center gap-2 rounded-full px-6 py-2.5 text-sm font-semibold transition-colors disabled:opacity-50"
             >
               {triggering || isSeparating ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -592,14 +588,14 @@ export function StemsView({
                     className={`flex flex-col justify-between gap-5 rounded-2xl border px-4 py-4 transition-colors ${
                       isSolo
                         ? isLight
-                          ? "border-slate-900/20 bg-[#FFFFFF] shadow-xs"
+                          ? "border-[var(--accent-border)] bg-[var(--bg-card)] shadow-xs"
                           : "border-white/[0.18] bg-[#1C1C1F]"
                         : isAudible
                           ? isLight
-                            ? "border-slate-900/[0.08] bg-[#F8FAFC] hover:border-slate-900/[0.14]"
+                            ? "border-[var(--border-panel)] bg-[var(--bg-card)] hover:border-[var(--border-strong)]"
                             : "border-white/[0.08] bg-[#18181A] hover:border-white/[0.13]"
                           : isLight
-                            ? "border-slate-900/[0.06] bg-[#F3F5F8]"
+                            ? "border-[var(--border-panel)] bg-[var(--bg-elevated)]"
                             : "border-white/[0.05] bg-[#141416]"
                     }`}
                   >

@@ -310,6 +310,13 @@ def row_to_track_lyrics(row: sqlite3.Row) -> TrackLyricsResponse:
     if not lines:
         has_synced, lines = parse_lrc_to_lines(synced_lyrics, plain_lyrics)
 
+    if lines:
+        from app.services.romanization_service import romanize_lines
+
+        romanized_list = romanize_lines([ln.text for ln in lines])
+        for ln, rom in zip(lines, romanized_list):
+            ln.romanized = rom
+
     detected_language = row["detected_language"] if "detected_language" in row_keys else None
     return TrackLyricsResponse(
         track_id=row["track_id"],

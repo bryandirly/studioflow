@@ -636,10 +636,10 @@ export function SheetMusicView({
                       className={`rounded-full px-2.5 py-1 text-xs font-medium transition-colors ${
                         isCurrent
                           ? isLight
-                            ? "bg-white text-slate-900 shadow-xs"
+                            ? "bg-[var(--bg-card)] text-[var(--text-primary)] shadow-xs"
                             : "bg-white/[0.16] text-white"
                           : isLight
-                            ? "text-slate-600 hover:text-slate-900"
+                            ? "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             : "text-white/60 hover:text-white"
                       }`}
                     >
@@ -921,7 +921,7 @@ export function SheetMusicView({
               <div
                 className={`mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border ${
                   isLight
-                    ? "border-slate-900/10 bg-[#FFFFFF] text-[#0F172A]"
+                    ? "border-[var(--border-panel)] bg-[var(--bg-card)] text-[var(--text-primary)]"
                     : "border-white/10 bg-[#1C1C1C] text-[#F4F4F5]"
                 }`}
               >
@@ -986,9 +986,9 @@ export function SheetMusicView({
             </div>
           </div>
         ) : (
-          /* Crisp White Sheet Paper Viewport Framed Cleanly Inside Center Panel */
+          /* Warm Low-Glare Ivory Sheet Paper Viewport Framed Cleanly Inside Center Panel */
           <div className="p-4 sm:p-6">
-            <div className="mx-auto max-w-5xl rounded-2xl border border-slate-900/12 bg-[#FFFFFF] p-4 text-[#111827] shadow-[0_18px_46px_rgba(0,0,0,0.22)] sm:p-8">
+            <div className="mx-auto max-w-5xl rounded-2xl border border-[var(--border-panel)] bg-[#FAF8F3] p-4 text-[#1C1B18] shadow-[0_18px_46px_rgba(0,0,0,0.18)] sm:p-8">
               {xmlLoading && (
                 <div className="flex min-h-[260px] items-center justify-center gap-2 text-sm font-medium text-slate-500">
                   <Loader2 className="h-5 w-5 animate-spin text-slate-700" />

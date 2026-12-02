@@ -4,7 +4,10 @@ import type {
   CacheClearResponse,
   CacheStats,
   ChordMode,
+  CleanTitlesResponse,
+  DeduplicateResponse,
   DownloadCreateResponse,
+  DuplicatesListResponse,
   GenreClassifyResponse,
   GenreDeleteResponse,
   GenreRenameResponse,
@@ -582,4 +585,19 @@ export const api = {
       `/api/tracks/${encodeURIComponent(trackId)}/sheets/${encodeURIComponent(instrument)}`,
       { method: "DELETE" }
     ),
+
+  // v1.0.2: Library maintenance utilities
+  cleanLibraryTitles: (includeManual = false) =>
+    requestJson<CleanTitlesResponse>(
+      `/api/library/clean-titles${includeManual ? "?include_manual=true" : ""}`,
+      { method: "POST" }
+    ),
+
+  listLibraryDuplicates: () =>
+    requestJson<DuplicatesListResponse>("/api/library/duplicates"),
+
+  deduplicateLibrary: () =>
+    requestJson<DeduplicateResponse>("/api/library/deduplicate", {
+      method: "POST",
+    }),
 };

@@ -187,6 +187,11 @@ Section "install" INSTALL_SECTION_ID
     WinShell::SetLnkAUMI "$newDesktopLink" "${APP_ID}"
   !endif
 
+  ; Register explicit AppUserModelId metadata so Windows 11 Quick Settings & Lock Screen
+  ; media controls (SMTC) immediately show "StudioFlow" with the crisp StudioFlow icon.
+  WriteRegStr HKCU "Software\Classes\AppUserModelId\${APP_ID}" "DisplayName" "${PRODUCT_NAME}"
+  WriteRegStr HKCU "Software\Classes\AppUserModelId\${APP_ID}" "IconUri" "$INSTDIR\icon.ico"
+
   ; Notify Windows Shell to refresh shortcut & executable icons immediately
   System::Call 'shell32::SHChangeNotify(i, i, i, i) v (0x08000000, 0, 0, 0)'
 
@@ -355,6 +360,7 @@ Section "un.Uninstall"
 
   ${ifNot} ${isKeepShortcuts}
     WinShell::UninstAppUserModelId "${APP_ID}"
+    DeleteRegKey HKCU "Software\Classes\AppUserModelId\${APP_ID}"
     !ifndef DO_NOT_CREATE_DESKTOP_SHORTCUT
       WinShell::UninstShortcut "$oldDesktopLink"
       Delete "$oldDesktopLink"

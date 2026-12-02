@@ -151,7 +151,7 @@ export function ImportUrlModal({ open, onClose, onSubmitUrl }: ImportUrlModalPro
                 <span
                   className={`inline-flex items-center rounded-full px-3 py-0.5 text-[11px] font-bold ${
                     detected.valid
-                      ? "marble-blue-accent border border-[#7185A8]/40 text-[#F2F4F8]"
+                      ? "adaptive-accent border border-[var(--accent-border)]"
                       : "bg-amber-500/20 text-amber-700 dark:text-amber-200"
                   }`}
                 >
@@ -176,7 +176,7 @@ export function ImportUrlModal({ open, onClose, onSubmitUrl }: ImportUrlModalPro
             <button
               type="submit"
               disabled={submitting || !url.trim() || (detected !== null && !detected.valid)}
-              className="marble-blue-accent inline-flex items-center gap-1.5 rounded-full border border-[#7185A8]/45 px-5 py-2 text-xs font-bold text-[#F2F4F8] hover:scale-105 disabled:opacity-40 disabled:hover:scale-100"
+              className="adaptive-accent inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] px-5 py-2 text-xs font-bold hover:scale-105 disabled:opacity-40 disabled:hover:scale-100"
             >
               <Download className="h-3.5 w-3.5 stroke-[2.5]" />
               {submitting ? "Queueing..." : "Download Audio"}

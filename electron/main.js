@@ -237,7 +237,7 @@ function createMainWindow(iconPath) {
   });
 
   const persistBounds = () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isFullScreen()) return;
     const isMax = mainWindow.isMaximized();
     const normal = isMax
       ? mainWindow.getNormalBounds()
@@ -256,6 +256,17 @@ function createMainWindow(iconPath) {
   mainWindow.on("resize", persistBounds);
   mainWindow.on("move", persistBounds);
   mainWindow.on("close", persistBounds);
+
+  mainWindow.on("enter-full-screen", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("studioflow:fullscreen-change", true);
+    }
+  });
+  mainWindow.on("leave-full-screen", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("studioflow:fullscreen-change", false);
+    }
+  });
 
   // Open external links safely in default browser
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -410,6 +421,31 @@ function registerIpcHandlers() {
     }
   });
 
+  ipcMain.handle("studioflow:set-fullscreen", (_event, flag) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    const next = Boolean(flag);
+    if (mainWindow.isFullScreen() !== next) {
+      mainWindow.setFullScreen(next);
+    }
+    return mainWindow.isFullScreen();
+  });
+
+  ipcMain.handle("studioflow:is-fullscreen", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    return mainWindow.isFullScreen();
+  });
+
+  ipcMain.handle("studioflow:get-shortcuts", () => {
+    const cfg = readDesktopConfig();
+    return cfg.shortcuts && typeof cfg.shortcuts === "object" ? cfg.shortcuts : null;
+  });
+
+  ipcMain.handle("studioflow:save-shortcuts", (_event, shortcuts) => {
+    if (!shortcuts || typeof shortcuts !== "object") return false;
+    writeDesktopConfig({ shortcuts });
+    return true;
+  });
+
   ipcMain.handle("studioflow:retry-startup", async () => {
     await bootAppServices();
   });
@@ -454,9 +490,13 @@ function registerIpcHandlers() {
 }
 
 app.on("second-instance", () => {
-  if (mainWindow) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
+    if (typeof mainWindow.moveTop === "function") {
+      mainWindow.moveTop();
+    }
   }
 });
 

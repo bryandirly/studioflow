@@ -102,7 +102,7 @@ export function ArtistsView({
                         className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                       />
                     ) : (
-                      <div className="marble-blue-accent flex h-full w-full items-center justify-center text-2xl font-bold tracking-tight text-[#F2F4F8]">
+                      <div className="adaptive-accent flex h-full w-full items-center justify-center text-2xl font-bold tracking-tight">
                         {getArtistInitials(artist.name)}
                       </div>
                     )}
@@ -116,7 +116,7 @@ export function ArtistsView({
                         onPlayArtist(artist);
                       }}
                       aria-label={`Play all tracks by ${artist.name}`}
-                      className="marble-blue-accent absolute bottom-1 right-1 flex h-10 w-10 translate-y-1 items-center justify-center rounded-full border border-[#7185A8]/45 text-[#F2F4F8] opacity-0 shadow-lg transition-all group-hover:translate-y-0 group-hover:opacity-100 hover:scale-105"
+                      className="adaptive-accent absolute bottom-1 right-1 flex h-10 w-10 translate-y-1 items-center justify-center rounded-full border border-[var(--accent-border)] opacity-0 shadow-lg transition-all group-hover:translate-y-0 group-hover:opacity-100 hover:scale-105"
                     >
                       <Play className="h-4 w-4 translate-x-[1px] fill-current" />
                     </button>

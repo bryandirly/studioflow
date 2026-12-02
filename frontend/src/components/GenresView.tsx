@@ -314,7 +314,7 @@ export function GenresView({
                           onPlayGenre(genre.name);
                         }}
                         aria-label={`Play ${genre.name}`}
-                        className="marble-blue-accent absolute inset-0 flex items-center justify-center text-[#F2F4F8] opacity-0 transition-opacity group-hover:opacity-100"
+                        className="adaptive-accent absolute inset-0 flex items-center justify-center opacity-0 transition-opacity group-hover:opacity-100"
                       >
                         <Play className="h-4 w-4 translate-x-[1px] fill-current" />
                       </button>

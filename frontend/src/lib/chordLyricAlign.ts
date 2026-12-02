@@ -20,6 +20,7 @@ export interface CombinedLyricItem {
   startTime: number;
   endTime: number;
   rawText: string;
+  romanized: string | null;
   words: AlignedLyricWord[];
   modulationKey: string | null;
 }
@@ -130,6 +131,7 @@ export function buildCombinedSongTimeline(
     startTime: number;
     explicitEndTime: number | null;
     text: string;
+    romanized: string | null;
     rawWords: string[];
   }> = [];
 
@@ -152,6 +154,7 @@ export function buildCombinedSongTimeline(
       startTime,
       explicitEndTime,
       text,
+      romanized: ln.romanized ?? null,
       rawWords,
     });
   }
@@ -373,6 +376,7 @@ export function buildCombinedSongTimeline(
       startTime: line.startTime,
       endTime: line.endTime,
       rawText: line.text,
+      romanized: line.romanized,
       words,
       modulationKey: lineModKey,
     });

@@ -81,8 +81,8 @@ export function ResizeSplitter({
       <span
         className={`h-[72%] w-[2px] rounded-full transition-all duration-150 ${
           dragging
-            ? "h-full bg-[#344879] opacity-100 dark:bg-[#7185A8]"
-            : "bg-[#344879]/0 opacity-0 group-hover:bg-[#344879]/85 group-hover:opacity-100 dark:group-hover:bg-[#7185A8]"
+            ? "h-full bg-[var(--accent-color)] opacity-100"
+            : "bg-[var(--accent-color)]/0 opacity-0 group-hover:bg-[var(--accent-color)]/85 group-hover:opacity-100"
         }`}
       />
     </div>

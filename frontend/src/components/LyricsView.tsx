@@ -55,6 +55,9 @@ export function LyricsView({
     duration,
     currentLyrics,
     lyricsLoading,
+    showRomanization,
+    artworkPalette,
+    toggleRomanization,
     getPreciseAudioTime,
     seekTo,
     saveOnlineLyrics,
@@ -67,9 +70,7 @@ export function LyricsView({
   const [autoDetectOpen, setAutoDetectOpen] = useState(false);
   const [manualScrollPaused, setManualScrollPaused] = useState(false);
 
-  const itemRefs = useRef<Map<string, HTMLButtonElement | HTMLParagraphElement | null>>(
-    new Map()
-  );
+  const itemRefs = useRef<Map<string, HTMLElement | null>>(new Map());
   const resumeTimerRef = useRef<number | null>(null);
   const programmaticScrollRef = useRef<boolean>(false);
 
@@ -168,7 +169,11 @@ export function LyricsView({
   const isFullscreen = variant === "fullscreen";
   const isLight = !isFullscreen && resolvedTheme === "light";
   const hasLines = Boolean(currentLyrics && currentLyrics.lines.length > 0);
+  const hasAnyRomanized = Boolean(
+    currentLyrics?.lines.some((ln) => Boolean(ln.romanized))
+  );
   const isTranscribing = Boolean(activeJob);
+  const fsAccent = artworkPalette.accentDark;
 
   return (
     <div
@@ -211,9 +216,10 @@ export function LyricsView({
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Mic2
-                className={`h-4 w-4 shrink-0 ${
-                  isFullscreen ? "text-[#5C7DB3]" : "text-[var(--accent-text)]"
-                }`}
+                className="h-4 w-4 shrink-0"
+                style={{
+                  color: isFullscreen ? fsAccent.text : "var(--accent-text)",
+                }}
               />
               <h2
                 className={`truncate text-base font-bold tracking-[-0.02em] ${
@@ -248,12 +254,43 @@ export function LyricsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          {/* Romanization pronunciation toggle (Aa) */}
+          {currentTrack && hasLines && (
+            <Tooltip
+              content={
+                showRomanization
+                  ? "Hide Latin romanization subtitles"
+                  : "Show Latin romanization subtitles for non-Latin lyrics"
+              }
+            >
+              <button
+                type="button"
+                aria-pressed={showRomanization}
+                onClick={toggleRomanization}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-2.5 text-xs font-semibold transition-colors ${
+                  showRomanization
+                    ? isFullscreen
+                      ? "border-white/25 bg-white/15 text-white"
+                      : "adaptive-accent-soft"
+                    : isLight
+                      ? "border-[var(--border-panel)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      : "border-white/[0.10] bg-white/[0.06] text-white/70 hover:bg-white/[0.12] hover:text-white"
+                }`}
+              >
+                <span className="text-[11px] font-bold tracking-tight">Aa</span>
+                <span className="hidden sm:inline">
+                  {hasAnyRomanized ? "Romanization" : "Aa"}
+                </span>
+              </button>
+            </Tooltip>
+          )}
+
           {/* Live Sync Offset Controls when synced lyrics exist */}
           {currentTrack && hasLines && currentLyrics?.has_synced && (
             <div
               className={`inline-flex items-center rounded-full border p-0.5 ${
                 isLight
-                  ? "border-slate-900/[0.08] bg-slate-900/[0.06] text-slate-900"
+                  ? "border-[var(--border-panel)] bg-[var(--bg-elevated)] text-[var(--text-primary)]"
                   : "border-white/[0.08] bg-white/[0.06] text-white"
               }`}
             >
@@ -263,7 +300,7 @@ export function LyricsView({
                   onClick={() => void updateLyricsOffset(offsetMs - OFFSET_STEP_MS)}
                   aria-label="Shift lyrics -0.5 seconds"
                   className={`flex h-6 w-6 items-center justify-center rounded-full transition-colors ${
-                    isLight ? "hover:bg-slate-900/[0.08]" : "hover:bg-white/[0.10]"
+                    isLight ? "hover:bg-[var(--bg-hover)]" : "hover:bg-white/[0.10]"
                   }`}
                 >
                   <Minus className="h-3 w-3" />
@@ -286,7 +323,7 @@ export function LyricsView({
                   onClick={() => void updateLyricsOffset(offsetMs + OFFSET_STEP_MS)}
                   aria-label="Shift lyrics +0.5 seconds"
                   className={`flex h-6 w-6 items-center justify-center rounded-full transition-colors ${
-                    isLight ? "hover:bg-slate-900/[0.08]" : "hover:bg-white/[0.10]"
+                    isLight ? "hover:bg-[var(--bg-hover)]" : "hover:bg-white/[0.10]"
                   }`}
                 >
                   <Plus className="h-3 w-3" />
@@ -379,7 +416,7 @@ export function LyricsView({
           </div>
           <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--progress-track)]">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-[#1A2751] via-[#28427B] to-[#5C7DB3] transition-all duration-300"
+              className="h-full rounded-full bg-[var(--accent-color)] transition-all duration-300"
               style={{ width: `${Math.max(8, activeJob?.progress ?? 15)}%` }}
             />
           </div>
@@ -402,9 +439,8 @@ export function LyricsView({
       ) : lyricsLoading ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-8 text-center">
           <Loader2
-            className={`h-7 w-7 animate-spin ${
-              isFullscreen ? "text-[#5C7DB3]" : "text-[var(--accent-text)]"
-            }`}
+            className="h-7 w-7 animate-spin"
+            style={{ color: isFullscreen ? fsAccent.text : "var(--accent-text)" }}
           />
           <p
             className={`text-xs font-medium ${
@@ -423,7 +459,7 @@ export function LyricsView({
                 : "border-[var(--border-subtle)] bg-[var(--bg-glass)]"
             }`}
           >
-            <div className="marble-blue-accent mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full border border-[#7185A8]/45 text-[#F2F4F8]">
+            <div className="adaptive-accent mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full border border-[var(--accent-border)]">
               <Mic2 className="h-6 w-6" />
             </div>
             <h3
@@ -460,7 +496,7 @@ export function LyricsView({
                 type="button"
                 disabled={isTranscribing}
                 onClick={() => setAutoDetectOpen(true)}
-                className="marble-blue-accent inline-flex items-center justify-center gap-2 rounded-full border border-[#7185A8]/45 px-5 py-2.5 text-xs font-semibold text-[#F2F4F8] disabled:opacity-50"
+                className="adaptive-accent inline-flex items-center justify-center gap-2 rounded-full border border-[var(--accent-border)] px-5 py-2.5 text-xs font-semibold disabled:opacity-50"
               >
                 <Sparkles className="h-4 w-4" />
                 Auto-Detect Lyrics (AI)
@@ -497,10 +533,10 @@ export function LyricsView({
                           className={`group flex w-full items-baseline gap-4 py-1 text-left transition-all duration-300 ${
                             isInstActive
                               ? isLight
-                                ? "text-[#0F172A]"
+                                ? "text-[var(--text-primary)]"
                                 : "text-[#FFFFFF]"
                               : isLight
-                                ? "text-slate-900/35 hover:text-slate-900/75"
+                                ? "text-[var(--text-primary)]/35 hover:text-[var(--text-primary)]/75"
                                 : "text-white/40 hover:text-white/80"
                           }`}
                         >
@@ -553,9 +589,19 @@ export function LyricsView({
                                 : "text-[var(--text-primary)] opacity-48 hover:opacity-85"
                         }`}
                       >
-                        <span className="flex-1 text-2xl font-bold leading-[1.38] tracking-[-0.02em] sm:text-3xl xl:text-[2.15rem]">
-                          {item.rawText}
-                        </span>
+                        <div className="min-w-0 flex-1">
+                          <span className="block text-2xl font-bold leading-[1.35] tracking-[-0.02em] sm:text-3xl xl:text-[2.15rem]">
+                            {item.rawText}
+                          </span>
+                          {showRomanization && item.romanized && (
+                            <span
+                              data-romanized-line="true"
+                              className="mt-1 block text-xs font-normal leading-snug tracking-normal opacity-65 sm:text-sm"
+                            >
+                              {item.romanized}
+                            </span>
+                          )}
+                        </div>
                         <span
                           className={`shrink-0 text-xs tabular-nums opacity-0 transition-opacity group-hover:opacity-75 ${
                             isFullscreen
@@ -569,19 +615,29 @@ export function LyricsView({
                     );
                   })
                 : currentLyrics!.lines.map((line, idx) => (
-                    <p
+                    <div
                       key={idx}
                       ref={(el) => {
                         itemRefs.current.set(`plain-${idx}`, el);
                       }}
-                      className={`text-2xl font-bold leading-[1.42] tracking-[-0.02em] sm:text-3xl ${
+                      className={
                         isFullscreen
                           ? "text-[#FFFFFF]/90"
                           : "text-[var(--text-primary)]/90"
-                      }`}
+                      }
                     >
-                      {line.text}
-                    </p>
+                      <p className="text-2xl font-bold leading-[1.4] tracking-[-0.02em] sm:text-3xl">
+                        {line.text}
+                      </p>
+                      {showRomanization && line.romanized && (
+                        <p
+                          data-romanized-line="true"
+                          className="mt-1 text-xs font-normal leading-snug opacity-65 sm:text-sm"
+                        >
+                          {line.romanized}
+                        </p>
+                      )}
+                    </div>
                   ))}
             </div>
           </div>

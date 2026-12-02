@@ -118,7 +118,7 @@ export function PlaylistsView({
                         onPlayPlaylist(pl);
                       }}
                       aria-label={`Play ${pl.name}`}
-                      className="marble-blue-accent absolute bottom-2.5 right-2.5 flex h-10 w-10 translate-y-1.5 items-center justify-center rounded-full border border-[#7185A8]/45 text-[#F2F4F8] opacity-0 shadow-lg transition-all duration-150 hover:scale-105 group-hover:translate-y-0 group-hover:opacity-100"
+                      className="adaptive-accent absolute bottom-2.5 right-2.5 flex h-10 w-10 translate-y-1.5 items-center justify-center rounded-full border border-[var(--accent-border)] opacity-0 shadow-lg transition-all duration-150 hover:scale-105 group-hover:translate-y-0 group-hover:opacity-100"
                     >
                       <Play className="h-4 w-4 translate-x-[1px] fill-current" />
                     </button>

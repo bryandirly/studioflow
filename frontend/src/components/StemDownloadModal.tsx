@@ -328,7 +328,7 @@ export function StemDownloadModal({
             type="button"
             disabled={selectedList.length === 0 || downloading}
             onClick={() => void handleDownload()}
-            className="marble-blue-accent inline-flex items-center gap-2 rounded-full border border-[#7185A8]/45 px-5 py-2 text-xs font-bold text-[#F2F4F8] shadow-md transition-transform hover:scale-[1.02] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:scale-100"
+            className="adaptive-accent inline-flex items-center gap-2 rounded-full border border-[var(--accent-border)] px-5 py-2 text-xs font-bold shadow-md transition-transform hover:scale-[1.02] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:scale-100"
           >
             {downloading ? (
               <>

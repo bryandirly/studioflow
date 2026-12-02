@@ -25,6 +25,7 @@ import type {
 import { api, getCoverUrl } from "@/lib/api";
 import type { EnharmonicPreference } from "@/lib/chordTranspose";
 import {
+  applyAdaptiveThemeVars,
   ArtworkPalette,
   DEFAULT_ARTWORK_PALETTE,
   extractArtworkPalette,
@@ -33,6 +34,7 @@ import {
   createDefaultStemMixerState,
   StemMixerChannelState,
 } from "@/lib/stemAudioEngine";
+import { matchesShortcut, useShortcuts } from "@/context/ShortcutsContext";
 import { useTheme } from "@/context/ThemeContext";
 import { useToast } from "@/context/ToastContext";
 
@@ -67,6 +69,68 @@ function shuffleTracks<T>(items: T[]): T[] {
 }
 
 const CHORD_OFFSET_STORAGE_KEY = "studioflow-chord-offset-ms";
+const ROMANIZATION_STORAGE_KEY = "studioflow-show-romanization";
+
+// Cached raster 512x512 JPEG/PNG data URLs per cover URL for reliable Windows 11 SMTC artwork
+const smtcArtworkCache = new Map<string, MediaImage[]>();
+
+async function resolveSmtcArtwork(coverUrl: string | null): Promise<MediaImage[]> {
+  if (typeof window === "undefined") return [];
+  const fallbackIconUrl = `${window.location.origin}/studioflow-icon.png`;
+  const fallbackList: MediaImage[] = [
+    { src: fallbackIconUrl, sizes: "256x256", type: "image/png" },
+    { src: fallbackIconUrl, sizes: "512x512", type: "image/png" },
+  ];
+
+  if (!coverUrl) return fallbackList;
+  const cached = smtcArtworkCache.get(coverUrl);
+  if (cached) return cached;
+
+  // Render square 512x512 JPEG data URI so Chromium's Windows SMTC bridge displays cover art
+  // reliably across custom ports/origins, falling back to absolute loopback cover URL if needed.
+  try {
+    const dataUrl = await new Promise<string | null>((resolve) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        try {
+          const size = 512;
+          const canvas = document.createElement("canvas");
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(null);
+            return;
+          }
+          ctx.fillStyle = "#121212";
+          ctx.fillRect(0, 0, size, size);
+          const scale = Math.max(size / img.naturalWidth, size / img.naturalHeight);
+          const dw = img.naturalWidth * scale;
+          const dh = img.naturalHeight * scale;
+          ctx.drawImage(img, (size - dw) / 2, (size - dh) / 2, dw, dh);
+          resolve(canvas.toDataURL("image/jpeg", 0.88));
+        } catch {
+          resolve(null);
+        }
+      };
+      img.onerror = () => resolve(null);
+      img.src = coverUrl;
+    });
+
+    const result: MediaImage[] = dataUrl
+      ? [
+          { src: dataUrl, sizes: "512x512", type: "image/jpeg" },
+          { src: coverUrl, sizes: "512x512", type: "image/jpeg" },
+        ]
+      : [{ src: coverUrl, sizes: "512x512", type: "image/jpeg" }];
+
+    smtcArtworkCache.set(coverUrl, result);
+    return result;
+  } catch {
+    return [{ src: coverUrl, sizes: "512x512", type: "image/jpeg" }];
+  }
+}
 
 export type StemPresetName =
   | "all"
@@ -122,13 +186,17 @@ interface PlayerCoreContextValue {
   playbackSpeed: number;
   enharmonicPref: EnharmonicPreference;
   chordOffsetMs: number;
+  showRomanization: boolean;
   getPreciseAudioTime: () => number;
   setChordOffsetMs: (ms: number) => void;
   stepChordOffset: (deltaMs: number) => void;
   resetChordOffset: () => void;
+  setShowRomanization: (show: boolean) => void;
+  toggleRomanization: () => void;
   setIsWaveformOpen: React.Dispatch<React.SetStateAction<boolean>>;
   toggleWaveform: () => void;
   setIsFullscreenOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  toggleFullscreen: () => void;
   setIsLyricsOpen: React.Dispatch<React.SetStateAction<boolean>>;
   toggleLyrics: () => void;
   setIsChordsOpen: React.Dispatch<React.SetStateAction<boolean>>;
@@ -209,6 +277,7 @@ const PlaybackTimeContext = createContext<PlaybackTimeContextValue>({
 export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const { showToast } = useToast();
   const { resolvedTheme } = useTheme();
+  const { shortcuts, isRecordingShortcut } = useShortcuts();
 
   const [currentTrack, setCurrentTrack] = useState<Track | null>(null);
   const [userQueue, setUserQueue] = useState<Track[]>([]);
@@ -235,7 +304,9 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     DEFAULT_ARTWORK_PALETTE
   );
   const [isWaveformOpen, setIsWaveformOpen] = useState<boolean>(false);
-  const [isFullscreenOpen, setIsFullscreenOpen] = useState<boolean>(false);
+  const [isFullscreenOpen, setIsFullscreenOpenRaw] = useState<boolean>(false);
+  const isFullscreenOpenRef = useRef<boolean>(false);
+  isFullscreenOpenRef.current = isFullscreenOpen;
   const [isLyricsOpen, setIsLyricsOpen] = useState<boolean>(false);
   const [isChordsOpen, setIsChordsOpen] = useState<boolean>(false);
   const [isStemsOpen, setIsStemsOpen] = useState<boolean>(false);
@@ -274,6 +345,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const [enharmonicPref, setEnharmonicPrefState] =
     useState<EnharmonicPreference>("sharps");
   const [chordOffsetMs, setChordOffsetMsState] = useState<number>(0);
+  const [showRomanization, setShowRomanizationState] = useState<boolean>(true);
 
   // Live refs so audio event listeners never read stale React closures
   const controllerRef = useRef<AudioController | null>(null);
@@ -313,6 +385,12 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       if (Number.isFinite(parsedOffset) && parsedOffset >= -1000 && parsedOffset <= 1000) {
         setChordOffsetMsState(Math.round(parsedOffset / 50) * 50);
       }
+    }
+    const savedRom = window.localStorage.getItem(ROMANIZATION_STORAGE_KEY);
+    if (savedRom === "0" || savedRom === "false") {
+      setShowRomanizationState(false);
+    } else if (savedRom === "1" || savedRom === "true") {
+      setShowRomanizationState(true);
     }
   }, []);
 
@@ -524,13 +602,95 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   }, [currentTrack?.id, currentTrack?.cover_url]);
 
   useEffect(() => {
-    const root = document.documentElement;
-    const stops =
-      resolvedTheme === "light" ? artworkPalette.light : artworkPalette.dark;
-    root.style.setProperty("--ambient-dominant", stops.dominant);
-    root.style.setProperty("--ambient-accent", stops.accent);
-    root.style.setProperty("--ambient-deep", stops.deep);
+    applyAdaptiveThemeVars(artworkPalette, resolvedTheme);
   }, [artworkPalette, resolvedTheme]);
+
+  // True OS Fullscreen synchronization (Electron IPC + browser Fullscreen API fallback)
+  const syncOsFullscreen = useCallback((nextOpen: boolean) => {
+    if (typeof window === "undefined") return;
+    const desktop = window.studioflowDesktop;
+    if (desktop?.setFullScreen) {
+      void desktop.setFullScreen(nextOpen).catch(() => {});
+      return;
+    }
+    try {
+      if (nextOpen) {
+        if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+          void document.documentElement.requestFullscreen().catch(() => {});
+        }
+      } else if (document.fullscreenElement && document.exitFullscreen) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    } catch {
+      // Non-blocking fallback
+    }
+  }, []);
+
+  const setIsFullscreenOpen: React.Dispatch<React.SetStateAction<boolean>> =
+    useCallback(
+      (action) => {
+        setIsFullscreenOpenRaw((prev) => {
+          const next = typeof action === "function" ? action(prev) : action;
+          if (next !== prev) {
+            syncOsFullscreen(next);
+          }
+          return next;
+        });
+      },
+      [syncOsFullscreen]
+    );
+
+  const toggleFullscreen = useCallback(() => {
+    if (!currentTrackRef.current && !isFullscreenOpenRef.current) return;
+    setIsFullscreenOpen((prev) => !prev);
+  }, [setIsFullscreenOpen]);
+
+  // Listen for external OS fullscreen exit (Windows taskbar / F11 / browser Esc)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const desktop = window.studioflowDesktop;
+    if (desktop?.onFullScreenChange) {
+      return desktop.onFullScreenChange((isFull) => {
+        if (!isFull && isFullscreenOpenRef.current) {
+          setIsFullscreenOpenRaw(false);
+        }
+      });
+    }
+    const handleBrowserFsChange = () => {
+      if (!document.fullscreenElement && isFullscreenOpenRef.current) {
+        setIsFullscreenOpenRaw(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", handleBrowserFsChange);
+    return () => {
+      document.removeEventListener("fullscreenchange", handleBrowserFsChange);
+    };
+  }, []);
+
+  const setShowRomanization = useCallback((show: boolean) => {
+    setShowRomanizationState(show);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(ROMANIZATION_STORAGE_KEY, show ? "1" : "0");
+      } catch {
+        // Non-blocking
+      }
+    }
+  }, []);
+
+  const toggleRomanization = useCallback(() => {
+    setShowRomanizationState((prev) => {
+      const next = !prev;
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem(ROMANIZATION_STORAGE_KEY, next ? "1" : "0");
+        } catch {
+          // Non-blocking
+        }
+      }
+      return next;
+    });
+  }, []);
 
   const registerController = useCallback((controller: AudioController | null) => {
     controllerRef.current = controller;
@@ -1495,10 +1655,194 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       transposeSemitones === 0
   );
 
-  // Global keyboard shortcuts (Space, Left/Right Arrow, L, M, Escape)
+  // Native Windows 11 Quick Settings & Lock Screen Media Controls (SMTC via navigator.mediaSession)
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (!currentTrack) {
+      try {
+        ms.metadata = null;
+        ms.playbackState = "none";
+      } catch {
+        // Non-blocking
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const coverUrl = getCoverUrl(currentTrack);
+    const title = currentTrack.title || "Untitled Track";
+    const artist = currentTrack.artist || "Unknown Artist";
+    const album =
+      currentTrack.album && currentTrack.album !== "Unknown Album"
+        ? currentTrack.album
+        : "StudioFlow";
+
+    // Immediately set metadata with absolute cover URL (or icon) so SMTC appears instantly
+    try {
+      const immediateArt: MediaImage[] = coverUrl
+        ? [{ src: coverUrl, sizes: "512x512", type: "image/jpeg" }]
+        : [
+            {
+              src: `${window.location.origin}/studioflow-icon.png`,
+              sizes: "256x256",
+              type: "image/png",
+            },
+          ];
+      ms.metadata = new MediaMetadata({
+        title,
+        artist,
+        album,
+        artwork: immediateArt,
+      });
+    } catch {
+      // Non-blocking
+    }
+
+    // Upgrade to cached 512x512 raster data URI so Chromium SMTC reliably renders artwork on Windows 11
+    void resolveSmtcArtwork(coverUrl).then((artwork) => {
+      if (cancelled || currentTrackRef.current?.id !== currentTrack.id) return;
+      try {
+        ms.metadata = new MediaMetadata({
+          title,
+          artist,
+          album,
+          artwork,
+        });
+      } catch {
+        // Non-blocking
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTrack?.id, currentTrack?.title, currentTrack?.artist, currentTrack?.album, currentTrack?.cover_url]);
+
+  // Sync SMTC playbackState ("playing" | "paused" | "none")
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    try {
+      navigator.mediaSession.playbackState = !currentTrack
+        ? "none"
+        : isPlaying
+          ? "playing"
+          : "paused";
+    } catch {
+      // Non-blocking
+    }
+  }, [currentTrack?.id, isPlaying]);
+
+  // Sync SMTC position state safely (guarded against NaN/Infinity/0 duration)
+  const lastSmtcPosUpdateRef = useRef<number>(0);
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (typeof ms.setPositionState !== "function") return;
+    if (!currentTrack || !Number.isFinite(duration) || duration <= 0) return;
+
+    const now = performance.now();
+    // Throttle routine 60fps currentTime ticks to every 1.2s while always letting seek/rate/play jumps pass
+    if (isPlaying && now - lastSmtcPosUpdateRef.current < 1200) return;
+    lastSmtcPosUpdateRef.current = now;
+
+    const safePos = Math.max(0, Math.min(duration, Number.isFinite(currentTime) ? currentTime : 0));
+    const safeRate =
+      Number.isFinite(playbackSpeed) && playbackSpeed > 0 ? playbackSpeed : 1.0;
+
+    try {
+      ms.setPositionState({
+        duration,
+        playbackRate: safeRate,
+        position: safePos,
+      });
+    } catch {
+      // Ignore browser/platform setPositionState validation quirks
+    }
+  }, [currentTrack?.id, duration, playbackSpeed, isPlaying, currentTime]);
+
+  // Register all Windows SMTC / hardware media key action handlers safely
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    const ms = navigator.mediaSession;
+    const setHandler = (
+      action: MediaSessionAction,
+      handler: MediaSessionActionHandler | null
+    ) => {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        // Unsupported action on this runtime
+      }
+    };
+
+    setHandler("play", () => {
+      if (!currentTrackRef.current) return;
+      controllerRef.current?.play();
+      setIsPlaying(true);
+    });
+    setHandler("pause", () => {
+      controllerRef.current?.pause();
+      setIsPlaying(false);
+    });
+    setHandler("previoustrack", () => {
+      playPrevious();
+    });
+    setHandler("nexttrack", () => {
+      playNext(false);
+    });
+    setHandler("seekbackward", (details) => {
+      if (!currentTrackRef.current) return;
+      const offset =
+        typeof details?.seekOffset === "number" && details.seekOffset > 0
+          ? details.seekOffset
+          : 5;
+      seekBy(-offset);
+    });
+    setHandler("seekforward", (details) => {
+      if (!currentTrackRef.current) return;
+      const offset =
+        typeof details?.seekOffset === "number" && details.seekOffset > 0
+          ? details.seekOffset
+          : 5;
+      seekBy(offset);
+    });
+    setHandler("seekto", (details) => {
+      if (!currentTrackRef.current) return;
+      if (typeof details?.seekTime === "number" && Number.isFinite(details.seekTime)) {
+        lastSmtcPosUpdateRef.current = 0;
+        seekTo(details.seekTime);
+      }
+    });
+    setHandler("stop", () => {
+      controllerRef.current?.pause();
+      setIsPlaying(false);
+      if (currentTrackRef.current) {
+        seekTo(0);
+      }
+    });
+
+    return () => {
+      const actions: MediaSessionAction[] = [
+        "play",
+        "pause",
+        "previoustrack",
+        "nexttrack",
+        "seekbackward",
+        "seekforward",
+        "seekto",
+        "stop",
+      ];
+      actions.forEach((act) => setHandler(act, null));
+    };
+  }, [playPrevious, playNext, seekBy, seekTo]);
+
+  // Global customizable keyboard shortcuts (blocked while typing or recording shortcuts)
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.code === "Escape" && isFullscreenOpen) {
+      if (isRecordingShortcut) return;
+
+      if (event.code === "Escape" && isFullscreenOpenRef.current) {
         event.preventDefault();
         setIsFullscreenOpen(false);
         return;
@@ -1514,33 +1858,63 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       ) {
         return;
       }
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
 
-      if (event.code === "Space") {
+      if (matchesShortcut(event, shortcuts.playPause)) {
         if (!currentTrackRef.current) return;
         event.preventDefault();
         togglePlay();
-      } else if (event.code === "ArrowRight") {
+      } else if (matchesShortcut(event, shortcuts.nextTrack)) {
+        if (!currentTrackRef.current) return;
+        event.preventDefault();
+        playNext(false);
+      } else if (matchesShortcut(event, shortcuts.prevTrack)) {
+        if (!currentTrackRef.current) return;
+        event.preventDefault();
+        playPrevious();
+      } else if (matchesShortcut(event, shortcuts.seekForward)) {
         if (!currentTrackRef.current) return;
         event.preventDefault();
         seekBy(5);
-      } else if (event.code === "ArrowLeft") {
+      } else if (matchesShortcut(event, shortcuts.seekBackward)) {
         if (!currentTrackRef.current) return;
         event.preventDefault();
         seekBy(-5);
-      } else if (event.key.toLowerCase() === "l") {
+      } else if (matchesShortcut(event, shortcuts.toggleFullscreen)) {
+        if (!currentTrackRef.current && !isFullscreenOpenRef.current) return;
+        event.preventDefault();
+        toggleFullscreen();
+      } else if (matchesShortcut(event, shortcuts.toggleABLoop)) {
         if (!currentTrackRef.current) return;
         event.preventDefault();
         toggleABLoop();
-      } else if (event.key.toLowerCase() === "m") {
+      } else if (matchesShortcut(event, shortcuts.toggleMute)) {
         event.preventDefault();
         toggleMute();
+      } else if (matchesShortcut(event, shortcuts.volumeUp)) {
+        event.preventDefault();
+        setVolume(Math.min(1, Math.round((volume + 0.05) * 100) / 100));
+      } else if (matchesShortcut(event, shortcuts.volumeDown)) {
+        event.preventDefault();
+        setVolume(Math.max(0, Math.round((volume - 0.05) * 100) / 100));
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isFullscreenOpen, togglePlay, seekBy, toggleABLoop, toggleMute]);
+  }, [
+    isRecordingShortcut,
+    shortcuts,
+    volume,
+    setIsFullscreenOpen,
+    toggleFullscreen,
+    togglePlay,
+    playNext,
+    playPrevious,
+    seekBy,
+    toggleABLoop,
+    toggleMute,
+    setVolume,
+  ]);
 
   const coreValue = useMemo<PlayerCoreContextValue>(
     () => ({
@@ -1583,13 +1957,17 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       playbackSpeed,
       enharmonicPref,
       chordOffsetMs,
+      showRomanization,
       getPreciseAudioTime,
       setChordOffsetMs,
       stepChordOffset,
       resetChordOffset,
+      setShowRomanization,
+      toggleRomanization,
       setIsWaveformOpen,
       toggleWaveform,
       setIsFullscreenOpen,
+      toggleFullscreen,
       setIsLyricsOpen,
       toggleLyrics,
       setIsChordsOpen,
@@ -1694,11 +2072,16 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       playbackSpeed,
       enharmonicPref,
       chordOffsetMs,
+      showRomanization,
       getPreciseAudioTime,
       setChordOffsetMs,
       stepChordOffset,
       resetChordOffset,
+      setShowRomanization,
+      toggleRomanization,
       toggleWaveform,
+      setIsFullscreenOpen,
+      toggleFullscreen,
       toggleLyrics,
       toggleChords,
       toggleStems,

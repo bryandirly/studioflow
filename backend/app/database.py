@@ -65,6 +65,9 @@ def init_db() -> None:
                 audio_embedding BLOB,
                 embedding_model TEXT,
                 active_chord_mode TEXT NOT NULL DEFAULT 'normal',
+                title_manual INTEGER NOT NULL DEFAULT 0,
+                content_hash TEXT,
+                canonical_key TEXT,
                 created_at TEXT NOT NULL
             );
 
@@ -215,6 +218,9 @@ def init_db() -> None:
             ("audio_embedding", "BLOB"),
             ("embedding_model", "TEXT"),
             ("active_chord_mode", "TEXT NOT NULL DEFAULT 'normal'"),
+            ("title_manual", "INTEGER NOT NULL DEFAULT 0"),
+            ("content_hash", "TEXT"),
+            ("canonical_key", "TEXT"),
         ):
             if col_name not in tracks_cols:
                 conn.execute(f"ALTER TABLE tracks ADD COLUMN {col_name} {col_ddl}")
@@ -352,6 +358,10 @@ def init_db() -> None:
                 ON tracks (genre_source);
             CREATE INDEX IF NOT EXISTS idx_tracks_is_liked
                 ON tracks (is_liked);
+            CREATE INDEX IF NOT EXISTS idx_tracks_content_hash
+                ON tracks (content_hash);
+            CREATE INDEX IF NOT EXISTS idx_tracks_canonical_key
+                ON tracks (canonical_key);
             CREATE INDEX IF NOT EXISTS idx_track_chord_analyses_track_mode
                 ON track_chord_analyses (track_id, mode);
             CREATE INDEX IF NOT EXISTS idx_track_stems_track
@@ -366,6 +376,10 @@ def init_db() -> None:
 
         # One-time non-destructive seeding of customizable active genre taxonomy
         _seed_user_genres_if_needed(conn)
+
+        # One-time non-destructive v1.0.2 title normalization & canonical_key backfill
+        _clean_existing_titles_once(conn)
+        _backfill_canonical_keys(conn)
 
 
 _DEFAULT_CURATED_GENRES: tuple[str, ...] = (
@@ -437,6 +451,64 @@ def _seed_user_genres_if_needed(conn: sqlite3.Connection) -> None:
     conn.execute(
         "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('user_genres_seeded', '1')"
     )
+
+
+def _clean_existing_titles_once(conn: sqlite3.Connection) -> None:
+    """
+    One-time idempotent v1.0.2 migration: strip noisy video tags, extract feat./ft.
+    credits into `artist`, and remove redundant artist prefixes from existing
+    non-manually-edited tracks without touching any audio files.
+    """
+    already = conn.execute(
+        "SELECT value FROM app_meta WHERE key = 'titles_cleaned_v102'"
+    ).fetchone()
+    if already is not None:
+        return
+
+    from app.services.dedup_service import compute_canonical_key
+    from app.services.title_cleaner import clean_track_metadata
+
+    rows = conn.execute(
+        "SELECT id, title, artist, title_manual FROM tracks"
+    ).fetchall()
+    for row in rows:
+        if bool(row["title_manual"]):
+            continue
+        raw_title = str(row["title"] or "")
+        raw_artist = str(row["artist"] or "Unknown Artist")
+        new_title, new_artist = clean_track_metadata(raw_title, raw_artist)
+        ckey = compute_canonical_key(new_title, new_artist)
+        if new_title != raw_title or new_artist != raw_artist:
+            conn.execute(
+                "UPDATE tracks SET title = ?, artist = ?, canonical_key = ? WHERE id = ?",
+                (new_title, new_artist, ckey, row["id"]),
+            )
+        else:
+            conn.execute(
+                "UPDATE tracks SET canonical_key = ? WHERE id = ? AND (canonical_key IS NULL OR canonical_key = '')",
+                (ckey, row["id"]),
+            )
+
+    conn.execute(
+        "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('titles_cleaned_v102', '1')"
+    )
+
+
+def _backfill_canonical_keys(conn: sqlite3.Connection) -> None:
+    """Ensure every track row has an indexed `canonical_key` for instant duplicate checks."""
+    rows = conn.execute(
+        "SELECT id, title, artist FROM tracks WHERE canonical_key IS NULL OR TRIM(canonical_key) = ''"
+    ).fetchall()
+    if not rows:
+        return
+    from app.services.dedup_service import compute_canonical_key
+
+    for row in rows:
+        ckey = compute_canonical_key(row["title"], row["artist"])
+        conn.execute(
+            "UPDATE tracks SET canonical_key = ? WHERE id = ?",
+            (ckey, row["id"]),
+        )
 
 
 def _migrate_portable_storage_paths(conn: sqlite3.Connection) -> None:

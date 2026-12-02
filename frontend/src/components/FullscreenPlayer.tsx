@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import type { Job } from "@/types/studioflow";
 import { usePlayer } from "@/context/PlayerContext";
+import { useShortcuts } from "@/context/ShortcutsContext";
 import { getCoverUrl } from "@/lib/api";
 import { formatPreciseTime, formatTime } from "@/lib/format";
 import { Tooltip } from "@/components/Tooltip";
@@ -81,6 +82,8 @@ export function FullscreenPlayer({
 
   const [fsChordsOpen, setFsChordsOpen] = useState<boolean>(false);
   const [fsLyricsOpen, setFsLyricsOpen] = useState<boolean>(false);
+  const { getShortcutLabel } = useShortcuts();
+  const fsAccent = artworkPalette.accentDark;
 
   // Sync initial Full-Screen panel toggles with main workspace when opening Full-Screen
   useEffect(() => {
@@ -183,9 +186,18 @@ export function FullscreenPlayer({
             <button
               type="button"
               onClick={() => setFsChordsOpen((prev) => !prev)}
+              style={
+                fsChordsOpen
+                  ? {
+                      backgroundColor: fsAccent.color,
+                      borderColor: fsAccent.border,
+                      color: fsAccent.foreground,
+                    }
+                  : undefined
+              }
               className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-semibold backdrop-blur-md transition-colors ${
                 fsChordsOpen
-                  ? "marble-blue-accent border-[#7185A8]/60 text-[#FFFFFF]"
+                  ? ""
                   : "border-white/12 bg-[#1F1F1F]/80 text-[#FFFFFF] hover:bg-[#2A2A2A]"
               }`}
             >
@@ -201,9 +213,18 @@ export function FullscreenPlayer({
             <button
               type="button"
               onClick={() => setFsLyricsOpen((prev) => !prev)}
+              style={
+                fsLyricsOpen
+                  ? {
+                      backgroundColor: fsAccent.color,
+                      borderColor: fsAccent.border,
+                      color: fsAccent.foreground,
+                    }
+                  : undefined
+              }
               className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-semibold backdrop-blur-md transition-colors ${
                 fsLyricsOpen
-                  ? "marble-blue-accent border-[#7185A8]/60 text-[#FFFFFF]"
+                  ? ""
                   : "border-white/12 bg-[#1F1F1F]/80 text-[#FFFFFF] hover:bg-[#2A2A2A]"
               }`}
             >
@@ -212,7 +233,11 @@ export function FullscreenPlayer({
             </button>
           </Tooltip>
 
-          <Tooltip content="Minimize" shortcut="Esc" side="bottom">
+          <Tooltip
+            content="Exit Fullscreen"
+            shortcut={`Esc / ${getShortcutLabel("toggleFullscreen")}`}
+            side="bottom"
+          >
             <button
               type="button"
               onClick={() => setIsFullscreenOpen(false)}
@@ -327,14 +352,14 @@ export function FullscreenPlayer({
             >
               {hasLoopBounds && (
                 <div
-                  className={`pointer-events-none absolute inset-y-0 border-x ${
-                    abLoop.active
-                      ? "border-[#5C7DB3] bg-[#28427B]/40"
-                      : "border-white/40 bg-white/10"
-                  }`}
+                  className="pointer-events-none absolute inset-y-0 border-x"
                   style={{
                     left: `${loopStartPct}%`,
                     width: `${loopWidthPct}%`,
+                    borderColor: abLoop.active ? fsAccent.color : "rgba(255,255,255,0.4)",
+                    backgroundColor: abLoop.active
+                      ? `rgba(${fsAccent.rgb}, 0.28)`
+                      : "rgba(255,255,255,0.10)",
                   }}
                 />
               )}
@@ -345,10 +370,11 @@ export function FullscreenPlayer({
                 return (
                   <div
                     key={i}
-                    className={`flex-1 rounded-full transition-colors ${
-                      isPlayed ? "bg-[#5C7DB3]" : "bg-[#4D4D4D]"
-                    }`}
-                    style={{ height: `${Math.round(amp * 100)}%` }}
+                    className="flex-1 rounded-full transition-colors"
+                    style={{
+                      height: `${Math.round(amp * 100)}%`,
+                      backgroundColor: isPlayed ? fsAccent.color : "#4D4D4D",
+                    }}
                   />
                 );
               })}
@@ -357,7 +383,7 @@ export function FullscreenPlayer({
             <div className="flex items-center justify-between text-xs tabular-nums text-[#B3B3B3]">
               <span>{formatTime(currentTime)}</span>
               {(abLoop.start !== null || abLoop.end !== null) && (
-                <span className="font-semibold text-[#5C7DB3]">
+                <span className="font-semibold" style={{ color: fsAccent.text }}>
                   Loop: {formatPreciseTime(abLoop.start)}
                   {hasLoopBounds ? ` – ${formatPreciseTime(abLoop.end)}` : " – ..."}
                 </span>
@@ -372,7 +398,7 @@ export function FullscreenPlayer({
               {/* Pitch Transpose */}
               <div className="inline-flex items-center gap-0.5 rounded-full border border-white/12 bg-[#1F1F1F]/90 p-0.5">
                 <span className="inline-flex items-center gap-1 pl-2 pr-1 text-[10px] font-bold uppercase tracking-wider text-[#B3B3B3]">
-                  <SlidersHorizontal className="h-3 w-3 text-[#5C7DB3]" />
+                  <SlidersHorizontal className="h-3 w-3" style={{ color: fsAccent.text }} />
                   Pitch
                 </span>
                 <Tooltip content="Transpose down (-1 semitone)">
@@ -390,9 +416,14 @@ export function FullscreenPlayer({
                   <button
                     type="button"
                     onClick={resetTranspose}
+                    style={
+                      transposeSemitones !== 0
+                        ? { backgroundColor: fsAccent.color, color: fsAccent.foreground }
+                        : undefined
+                    }
                     className={`min-w-[44px] rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
                       transposeSemitones !== 0
-                        ? "bg-[#28427B] text-white"
+                        ? ""
                         : "text-[#FFFFFF] hover:bg-[#2A2A2A]"
                     }`}
                   >
@@ -416,7 +447,14 @@ export function FullscreenPlayer({
               </div>
 
               {isTransposing && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-[#7185A8]/45 bg-[#1A2751]/85 px-2.5 py-0.5 text-[10px] font-semibold text-[#F2F4F8]">
+                <span
+                  className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-semibold"
+                  style={{
+                    borderColor: fsAccent.border,
+                    backgroundColor: fsAccent.soft,
+                    color: fsAccent.text,
+                  }}
+                >
                   <Loader2 className="h-3 w-3 animate-spin" />
                   Tuning pitch...
                 </span>
@@ -425,7 +463,7 @@ export function FullscreenPlayer({
               {/* Playback Speed */}
               <div className="inline-flex items-center gap-0.5 rounded-full border border-white/12 bg-[#1F1F1F]/90 p-0.5">
                 <span className="inline-flex items-center gap-1 pl-2 pr-1 text-[10px] font-bold uppercase tracking-wider text-[#B3B3B3]">
-                  <Gauge className="h-3 w-3 text-[#5C7DB3]" />
+                  <Gauge className="h-3 w-3" style={{ color: fsAccent.text }} />
                   Speed
                 </span>
                 <Tooltip content="Playback speed slower (-0.05x)">
@@ -443,9 +481,14 @@ export function FullscreenPlayer({
                   <button
                     type="button"
                     onClick={resetPlaybackSpeed}
+                    style={
+                      Math.abs(playbackSpeed - 1) > 0.001
+                        ? { backgroundColor: fsAccent.color, color: fsAccent.foreground }
+                        : undefined
+                    }
                     className={`min-w-[46px] rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums ${
                       Math.abs(playbackSpeed - 1) > 0.001
-                        ? "bg-[#28427B] text-white"
+                        ? ""
                         : "text-[#FFFFFF] hover:bg-[#2A2A2A]"
                     }`}
                   >
@@ -488,14 +531,23 @@ export function FullscreenPlayer({
               </Tooltip>
               <Tooltip
                 content={abLoop.active ? "Disable A-B loop" : "Enable A-B loop"}
-                shortcut="L"
+                shortcut={getShortcutLabel("toggleABLoop")}
               >
                 <button
                   type="button"
                   onClick={toggleABLoop}
+                  style={
+                    abLoop.active
+                      ? {
+                          backgroundColor: fsAccent.color,
+                          borderColor: fsAccent.border,
+                          color: fsAccent.foreground,
+                        }
+                      : undefined
+                  }
                   className={`rounded-full px-3 py-1 text-xs font-bold transition-colors ${
                     abLoop.active
-                      ? "marble-blue-accent border border-[#7185A8]/45 text-[#F2F4F8]"
+                      ? "border"
                       : "bg-[#1F1F1F] text-[#FFFFFF] hover:bg-[#2A2A2A]"
                   }`}
                 >
@@ -528,18 +580,22 @@ export function FullscreenPlayer({
                   type="button"
                   onClick={toggleShuffle}
                   aria-label="Toggle shuffle"
+                  style={shuffle ? { color: fsAccent.text } : undefined}
                   className={`relative rounded-full p-1.5 transition-colors ${
-                    shuffle ? "text-[#5C7DB3]" : "text-[#B3B3B3] hover:text-[#FFFFFF]"
+                    shuffle ? "" : "text-[#B3B3B3] hover:text-[#FFFFFF]"
                   }`}
                 >
                   <Shuffle className="h-4 w-4" />
                   {shuffle && (
-                    <span className="absolute bottom-0 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#5C7DB3]" />
+                    <span
+                      className="absolute bottom-0 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full"
+                      style={{ backgroundColor: fsAccent.text }}
+                    />
                   )}
                 </button>
               </Tooltip>
 
-              <Tooltip content="Previous">
+              <Tooltip content="Previous" shortcut={getShortcutLabel("prevTrack")}>
                 <button
                   type="button"
                   onClick={playPrevious}
@@ -550,7 +606,10 @@ export function FullscreenPlayer({
                 </button>
               </Tooltip>
 
-              <Tooltip content={isPlaying ? "Pause" : "Play"} shortcut="Space">
+              <Tooltip
+                content={isPlaying ? "Pause" : "Play"}
+                shortcut={getShortcutLabel("playPause")}
+              >
                 <button
                   type="button"
                   onClick={togglePlay}
@@ -565,7 +624,7 @@ export function FullscreenPlayer({
                 </button>
               </Tooltip>
 
-              <Tooltip content="Next">
+              <Tooltip content="Next" shortcut={getShortcutLabel("nextTrack")}>
                 <button
                   type="button"
                   onClick={() => playNext(false)}
@@ -581,9 +640,10 @@ export function FullscreenPlayer({
                   type="button"
                   onClick={cycleRepeat}
                   aria-label={repeatTooltip}
+                  style={repeat !== "off" ? { color: fsAccent.text } : undefined}
                   className={`relative rounded-full p-1.5 transition-colors ${
                     repeat !== "off"
-                      ? "text-[#5C7DB3]"
+                      ? ""
                       : "text-[#B3B3B3] hover:text-[#FFFFFF]"
                   }`}
                 >
@@ -593,7 +653,10 @@ export function FullscreenPlayer({
                     <Repeat className="h-4 w-4" />
                   )}
                   {repeat !== "off" && (
-                    <span className="absolute bottom-0 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full bg-[#5C7DB3]" />
+                    <span
+                      className="absolute bottom-0 left-1/2 h-1 w-1 -translate-x-1/2 rounded-full"
+                      style={{ backgroundColor: fsAccent.text }}
+                    />
                   )}
                 </button>
               </Tooltip>
@@ -603,7 +666,7 @@ export function FullscreenPlayer({
             <div className="flex w-28 items-center gap-2">
               <Tooltip
                 content={isMuted || effectiveVolume === 0 ? "Unmute" : "Mute"}
-                shortcut="M"
+                shortcut={getShortcutLabel("toggleMute")}
               >
                 <button
                   type="button"
@@ -621,8 +684,11 @@ export function FullscreenPlayer({
               <div className="group relative flex h-4 flex-1 items-center">
                 <div className="h-1 w-full overflow-hidden rounded-full bg-[#4D4D4D]">
                   <div
-                    className="h-full rounded-full bg-[#FFFFFF] transition-colors group-hover:bg-[#5C7DB3]"
-                    style={{ width: `${effectiveVolume * 100}%` }}
+                    className="h-full rounded-full transition-colors"
+                    style={{
+                      width: `${effectiveVolume * 100}%`,
+                      backgroundColor: fsAccent.color,
+                    }}
                   />
                 </div>
                 <input

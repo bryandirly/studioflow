@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import localFont from "next/font/local";
 import { ThemeProvider } from "@/context/ThemeContext";
 import { ToastProvider } from "@/context/ToastContext";
+import { ShortcutsProvider } from "@/context/ShortcutsContext";
 import { PlayerProvider } from "@/context/PlayerContext";
 import "./globals.css";
 
@@ -65,7 +66,9 @@ export default function RootLayout({
       <body className="overflow-x-hidden bg-[var(--bg-base)] font-sans text-[var(--text-primary)] antialiased">
         <ThemeProvider>
           <ToastProvider>
-            <PlayerProvider>{children}</PlayerProvider>
+            <ShortcutsProvider>
+              <PlayerProvider>{children}</PlayerProvider>
+            </ShortcutsProvider>
           </ToastProvider>
         </ThemeProvider>
       </body>

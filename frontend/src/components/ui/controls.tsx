@@ -39,7 +39,7 @@ export function SegmentedControl<T extends string>({
   className = "",
 }: SegmentedControlProps<T>) {
   const trackCls = isLight
-    ? "border-slate-900/[0.08] bg-slate-900/[0.06]"
+    ? "border-[var(--border-panel)] bg-[var(--bg-elevated)]"
     : "border-white/[0.08] bg-white/[0.06]";
 
   const padCls =
@@ -64,10 +64,10 @@ export function SegmentedControl<T extends string>({
             className={`inline-flex items-center gap-1 rounded-full font-medium transition-colors disabled:opacity-45 ${padCls} ${
               active
                 ? isLight
-                  ? "bg-white text-slate-900 shadow-xs"
+                  ? "bg-[var(--bg-card)] text-[var(--text-primary)] shadow-xs"
                   : "bg-white/[0.16] text-white"
                 : isLight
-                  ? "text-slate-600 hover:text-slate-900"
+                  ? "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   : "text-white/60 hover:text-white"
             }`}
           >
@@ -126,20 +126,18 @@ export function ToolbarButton({
 }: ToolbarButtonProps) {
   let surface = "";
   if (variant === "primary") {
-    surface = isLight
-      ? "border-transparent bg-[#1A2751] text-white hover:bg-[#24366E]"
-      : "border-transparent bg-[#28427B] text-white hover:bg-[#325194]";
+    surface = "adaptive-accent border-transparent";
   } else if (variant === "danger") {
     surface = isLight
-      ? "border-slate-900/[0.08] bg-slate-900/[0.05] text-slate-600 hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-600"
+      ? "border-[var(--border-panel)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-red-500/30 hover:bg-red-500/10 hover:text-red-600"
       : "border-white/[0.08] bg-white/[0.07] text-white/65 hover:border-red-500/35 hover:bg-red-500/15 hover:text-red-400";
   } else if (active) {
     surface = isLight
-      ? "border-slate-900/[0.14] bg-white text-slate-900 shadow-xs"
+      ? "border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-primary)] shadow-xs"
       : "border-white/[0.16] bg-white/[0.16] text-white";
   } else {
     surface = isLight
-      ? "border-slate-900/[0.08] bg-slate-900/[0.06] text-slate-700 hover:bg-slate-900/[0.10] hover:text-slate-950"
+      ? "border-[var(--border-panel)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
       : "border-white/[0.08] bg-white/[0.07] text-white/80 hover:bg-white/[0.12] hover:text-white";
   }
 
@@ -177,10 +175,10 @@ export function MetaChip({
 }: MetaChipProps) {
   const cls = subtleAccent
     ? isLight
-      ? "border-slate-900/[0.12] bg-slate-900/[0.08] text-slate-900"
-      : "border-white/[0.14] bg-white/[0.12] text-white"
+      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+      : "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
     : isLight
-      ? "border-slate-900/[0.08] bg-slate-900/[0.05] text-slate-700"
+      ? "border-[var(--border-panel)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
       : "border-white/[0.08] bg-white/[0.06] text-white/80";
 
   return (

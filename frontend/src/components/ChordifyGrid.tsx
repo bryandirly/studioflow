@@ -469,7 +469,7 @@ export function ChordifyGrid({
             onClick={() => setManualScrollPaused(false)}
             className={`absolute bottom-4 right-4 inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-[11px] font-semibold shadow-xl backdrop-blur-md transition-transform hover:scale-105 ${
               isLight
-                ? "border-slate-900/15 bg-[#FFFFFF] text-[#0F172A] hover:bg-[#F4F5F7]"
+                ? "border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 : "border-white/15 bg-[#242424] text-[#F4F4F5] hover:bg-[#2E2E2E]"
             }`}
           >
@@ -580,7 +580,7 @@ export function ChordifyGrid({
           onClick={() => setManualScrollPaused(false)}
           className={`absolute bottom-5 right-6 inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-semibold shadow-xl backdrop-blur-md transition-transform hover:scale-105 ${
             isLight
-              ? "border-slate-900/15 bg-[#FFFFFF] text-[#0F172A] hover:bg-[#F4F5F7]"
+              ? "border-[var(--border-strong)] bg-[var(--bg-card)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               : "border-white/15 bg-[#242424] text-[#F4F4F5] hover:bg-[#2E2E2E]"
           }`}
         >

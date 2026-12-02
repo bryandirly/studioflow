@@ -14,10 +14,10 @@ interface PlaylistMosaicCoverProps {
 }
 
 const PLAYLIST_GRADIENTS = [
-  "from-[#28427B] to-[#121212]",
-  "from-[#344879] to-[#1A2751]",
-  "from-slate-600 to-slate-900",
-  "from-[#1A2751] to-[#242424]",
+  "from-stone-600 to-stone-900",
+  "from-neutral-600 to-neutral-900",
+  "from-zinc-600 to-zinc-900",
+  "from-amber-900/80 to-stone-900",
   "from-zinc-700 to-neutral-900",
 ];
 

@@ -5,6 +5,8 @@ import dynamic from "next/dynamic";
 import {
   ArrowLeft,
   Clock3,
+  Disc3,
+  HardDrive,
   Heart,
   Library,
   Link2,
@@ -18,6 +20,7 @@ import {
   UploadCloud,
   WifiOff,
   X,
+  Youtube,
 } from "lucide-react";
 import { api, getCoverUrl, resolveApiUrl } from "@/lib/api";
 import { formatTime, isSupportedAudioFile } from "@/lib/format";
@@ -942,6 +945,15 @@ export default function StudioFlowApp() {
           "success"
         );
       }
+      if (res.skipped_duplicates && res.skipped_duplicates.length > 0) {
+        showToast(
+          res.skipped_duplicates.length === 1
+            ? res.skipped_duplicates[0].message ||
+                `Already in your library: ${res.skipped_duplicates[0].title}`
+            : `Skipped ${res.skipped_duplicates.length} duplicate tracks already in your library.`,
+          "info"
+        );
+      }
       if (res.errors.length > 0) {
         showToast(res.errors[0].error, "error");
       }
@@ -1352,6 +1364,12 @@ export default function StudioFlowApp() {
             ? "playlists"
             : null;
 
+  const isSourceFilterActive =
+    activeView.type === "library" &&
+    (libraryFilter === "spotify" ||
+      libraryFilter === "youtube" ||
+      libraryFilter === "upload");
+
   const currentViewTitle =
     activeView.type === "artist"
       ? activeView.artistName
@@ -1361,7 +1379,13 @@ export default function StudioFlowApp() {
           ? activeView.genreName
           : activePlaylist
             ? activePlaylist.name
-            : "All Tracks";
+            : libraryFilter === "spotify"
+              ? "Spotify"
+              : libraryFilter === "youtube"
+                ? "YouTube"
+                : libraryFilter === "upload"
+                  ? "Local Files"
+                  : "All Tracks";
 
   const currentViewCategory =
     activeView.type === "artist"
@@ -1372,7 +1396,11 @@ export default function StudioFlowApp() {
           ? "Genre & Mood"
           : activePlaylist
             ? "Playlist"
-            : "Offline Library";
+            : libraryFilter === "spotify" || libraryFilter === "youtube"
+              ? "Imported Source"
+              : libraryFilter === "upload"
+                ? "Local Storage"
+                : "Offline Library";
 
   return (
     <div className="flex h-screen w-full max-w-full flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
@@ -1601,11 +1629,21 @@ export default function StudioFlowApp() {
                 onLibraryFolderChanged={() => {
                   setActiveView({ type: "library" });
                   void Promise.all([
+                    fetchTracks(),
                     fetchPlaylists(),
                     fetchArtists(),
                     fetchGenres(),
                     refreshTotalCount(),
                     fetchJobs(),
+                  ]);
+                }}
+                onLibraryMutated={() => {
+                  void Promise.all([
+                    fetchTracks(),
+                    fetchPlaylists(),
+                    fetchArtists(),
+                    fetchGenres(),
+                    refreshTotalCount(),
                   ]);
                 }}
               />
@@ -1698,7 +1736,7 @@ export default function StudioFlowApp() {
                     disabled={displayedTracks.length === 0}
                     onClick={handleHeroPlayClick}
                     aria-label={isPlayingCurrentList ? "Pause" : "Play all"}
-                    className="marble-blue-accent flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#7185A8]/45 text-[#F2F4F8] shadow-md transition-transform hover:scale-105 disabled:opacity-40"
+                    className="adaptive-accent flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--accent-border)] shadow-md transition-transform hover:scale-105 disabled:opacity-40"
                   >
                     {isPlayingCurrentList ? (
                       <Pause className="h-4 w-4 fill-current" />
@@ -1718,6 +1756,16 @@ export default function StudioFlowApp() {
 
               {/* Distinct StudioFlow Hero Header */}
               <div className="px-5 pb-6 pt-6 sm:px-7 sm:pt-8">
+                {isSourceFilterActive && (
+                  <button
+                    type="button"
+                    onClick={() => setLibraryFilter("all")}
+                    className="mb-4 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glass)] px-3 py-1 text-xs font-semibold text-[var(--text-secondary)] backdrop-blur-md transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    All Tracks
+                  </button>
+                )}
                 {activeView.type === "artist" && (
                   <button
                     type="button"
@@ -1774,13 +1822,13 @@ export default function StudioFlowApp() {
                   ) : activeView.type === "liked" ? (
                     <div
                       data-hero-kind="liked"
-                      className="flex h-36 w-36 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-gradient-to-br from-rose-500/85 to-[#28427B] text-white shadow-[0_16px_38px_rgba(0,0,0,0.28)] sm:h-44 sm:w-44"
+                      className="flex h-36 w-36 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-gradient-to-br from-rose-500/85 to-rose-900/90 text-white shadow-[0_16px_38px_rgba(0,0,0,0.28)] sm:h-44 sm:w-44"
                     >
                       <Heart className="h-16 w-16 fill-current" />
                     </div>
                   ) : (
                     <div
-                      data-hero-kind={activeView.type}
+                      data-hero-kind={isSourceFilterActive ? `source-${libraryFilter}` : activeView.type}
                       className={`flex h-36 w-36 shrink-0 items-center justify-center overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-[0_16px_38px_rgba(0,0,0,0.28)] sm:h-44 sm:w-44 ${
                         activeView.type === "artist"
                           ? "rounded-full"
@@ -1794,11 +1842,21 @@ export default function StudioFlowApp() {
                           className="h-full w-full object-cover"
                         />
                       ) : activeView.type === "artist" ? (
-                        <div className="marble-blue-accent flex h-full w-full items-center justify-center text-4xl font-bold text-[#F2F4F8]">
+                        <div className="adaptive-accent flex h-full w-full items-center justify-center text-4xl font-bold">
                           {getArtistInitials(activeView.artistName)}
                         </div>
+                      ) : isSourceFilterActive ? (
+                        <div className="flex h-full w-full items-center justify-center bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+                          {libraryFilter === "youtube" ? (
+                            <Youtube className="h-14 w-14 stroke-[1.75]" />
+                          ) : libraryFilter === "spotify" ? (
+                            <Disc3 className="h-14 w-14 stroke-[1.75]" />
+                          ) : (
+                            <HardDrive className="h-14 w-14 stroke-[1.75]" />
+                          )}
+                        </div>
                       ) : (
-                        <div className="marble-blue-accent flex h-full w-full items-center justify-center text-[#F2F4F8]">
+                        <div className="adaptive-accent flex h-full w-full items-center justify-center">
                           <Library className="h-16 w-16" />
                         </div>
                       )}
@@ -1852,7 +1910,7 @@ export default function StudioFlowApp() {
                         type="button"
                         disabled={displayedTracks.length === 0}
                         onClick={handleHeroPlayClick}
-                        className="marble-blue-accent inline-flex items-center gap-2 rounded-full border border-[#7185A8]/45 px-5 py-2.5 text-sm font-bold text-[#F2F4F8] shadow-[0_10px_24px_rgba(10,16,36,0.38)] transition-transform hover:scale-[1.03] disabled:opacity-40 disabled:hover:scale-100"
+                        className="adaptive-accent inline-flex items-center gap-2 rounded-full border border-[var(--accent-border)] px-5 py-2.5 text-sm font-bold shadow-[0_10px_24px_rgba(0,0,0,0.22)] transition-transform hover:scale-[1.03] disabled:opacity-40 disabled:hover:scale-100"
                       >
                         {isPlayingCurrentList ? (
                           <>
@@ -1982,16 +2040,6 @@ export default function StudioFlowApp() {
                         </>
                       )}
 
-                      {filterLabel && activeView.type === "library" && (
-                        <button
-                          type="button"
-                          onClick={() => setLibraryFilter("all")}
-                          className="inline-flex items-center gap-1.5 rounded-full bg-[var(--pill-primary-bg)] px-3.5 py-2 text-xs font-bold text-[var(--pill-primary-fg)] hover:opacity-90"
-                        >
-                          <span>{filterLabel}</span>
-                          <X className="h-3.5 w-3.5" />
-                        </button>
-                      )}
                     </div>
                   </div>
                 </div>

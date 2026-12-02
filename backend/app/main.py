@@ -17,6 +17,7 @@ from app.routers import (
     genres,
     health,
     jobs,
+    library,
     lyrics,
     playlists,
     sheets,
@@ -72,7 +73,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="StudioFlow API",
     description="Offline-first musician audio player, URL downloader, chords/lyrics, 6-stem mixer, sheet music, and adaptive AI library suite.",
-    version="1.0.1",
+    version="1.0.2",
     lifespan=lifespan,
 )
 
@@ -120,3 +121,4 @@ app.include_router(jobs.router, prefix="/api")
 app.include_router(stems.router, prefix="/api")
 app.include_router(sheets.router, prefix="/api")
 app.include_router(storage.router, prefix="/api")
+app.include_router(library.router, prefix="/api")

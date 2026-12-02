@@ -116,7 +116,7 @@ export function LyricsSearchModal({
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-panel)] px-6 py-4">
           <div className="flex min-w-0 items-center gap-2.5">
-            <div className="marble-blue-accent flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#7185A8]/45 text-[#F2F4F8]">
+            <div className="adaptive-accent flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--accent-border)]">
               <Globe className="h-4 w-4" />
             </div>
             <div className="min-w-0">
@@ -173,7 +173,7 @@ export function LyricsSearchModal({
           <button
             type="submit"
             disabled={loading || !query.trim()}
-            className="marble-blue-accent inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#7185A8]/45 px-5 py-2 text-xs font-bold text-[#F2F4F8] disabled:opacity-50"
+            className="adaptive-accent inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--accent-border)] px-5 py-2 text-xs font-bold disabled:opacity-50"
           >
             {loading ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -252,7 +252,7 @@ export function LyricsSearchModal({
                             {cand.track_name}
                           </h3>
                           {cand.has_synced ? (
-                            <span className="marble-blue-accent inline-flex shrink-0 items-center rounded-full border border-[#7185A8]/45 px-2.5 py-0.5 text-[10px] font-bold text-[#F2F4F8]">
+                            <span className="adaptive-accent inline-flex shrink-0 items-center rounded-full border border-[var(--accent-border)] px-2.5 py-0.5 text-[10px] font-bold">
                               Synced
                             </span>
                           ) : (
@@ -264,7 +264,7 @@ export function LyricsSearchModal({
                             <span
                               className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
                                 durationClose
-                                  ? "border border-[var(--accent-ring)] bg-[#1A2751]/15 text-[var(--accent-text)] dark:bg-[#1A2751]/60 dark:text-[#F2F4F8]"
+                                  ? "adaptive-accent-soft border"
                                   : "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
                               }`}
                             >

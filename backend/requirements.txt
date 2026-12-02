@@ -1,6 +1,7 @@
 absl-py==2.5.1
 annotated-doc==0.0.7
 annotated-types==0.8.0
+anyascii==0.3.3
 anyio==4.16.0
 audio-separator==0.49.1
 audioread==3.1.0
@@ -53,6 +54,7 @@ joblib==1.6.0
 jsonpickle==4.1.4
 julius==0.2.8
 kiwisolver==1.5.1
+korean-romanizer==0.28.0
 lameenc==1.9.0
 lazy-loader==0.6
 librosa==1.0.1
@@ -108,6 +110,7 @@ pykakasi==2.3.0
 pymongo==4.20.2
 pyotp==2.12.2
 pyparsing==3.3.3
+pypinyin==0.55.0
 python-dateutil==4.0.0
 python-dotenv==1.2.4
 python-multipart==0.0.34

@@ -49,7 +49,7 @@ export function UploadDropzone({
       }}
       className={`flex flex-col items-center justify-center rounded-2xl border border-dashed p-10 text-center backdrop-blur-md transition-colors ${
         isDragging
-          ? "border-[var(--accent-text)] bg-[#1A2751]/15"
+          ? "border-[var(--accent-text)] bg-[var(--accent-soft)]"
           : "border-[var(--border-strong)] bg-[var(--bg-glass)] hover:border-[var(--accent-text)]/60"
       }`}
     >

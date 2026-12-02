@@ -53,6 +53,7 @@ class TrackPeaksResponse(BaseModel):
 class UploadResponse(BaseModel):
     uploaded: list[TrackResponse]
     errors: list[dict[str, str]] = Field(default_factory=list)
+    skipped_duplicates: list[dict[str, str]] = Field(default_factory=list)
 
 
 class PlaylistCreateRequest(BaseModel):
@@ -139,6 +140,7 @@ class LyricLineResponse(BaseModel):
     start_time: Optional[float] = None
     end_time: Optional[float] = None
     text: str
+    romanized: Optional[str] = None
 
 
 class LyricsSearchCandidate(BaseModel):
@@ -405,3 +407,36 @@ class TrackSheetsListResponse(BaseModel):
 class GenerateSheetRequest(BaseModel):
     instrument: str = Field(..., pattern="^(piano|vocals|guitar|bass|other|full_mix)$")
     force: bool = False
+
+
+class CleanTitlesResponse(BaseModel):
+    updated_count: int = 0
+    total_scanned: int = 0
+    updated_titles: list[dict[str, str]] = Field(default_factory=list)
+
+
+class DuplicateTrackItem(BaseModel):
+    id: str
+    title: str
+    artist: str
+    duration_sec: float = 0.0
+    source_type: str = "upload"
+    is_liked: bool = False
+    created_at: str = ""
+
+
+class DuplicateGroupResponse(BaseModel):
+    keep: DuplicateTrackItem
+    duplicates: list[DuplicateTrackItem] = Field(default_factory=list)
+
+
+class DuplicatesListResponse(BaseModel):
+    groups: list[DuplicateGroupResponse] = Field(default_factory=list)
+    duplicate_track_count: int = 0
+
+
+class DeduplicateResponse(BaseModel):
+    groups_merged: int = 0
+    tracks_removed: int = 0
+    playlists_relinked: int = 0
+    bytes_freed: int = 0

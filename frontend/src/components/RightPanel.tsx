@@ -78,22 +78,22 @@ const STATUS_META: Record<
   },
   downloading: {
     label: "Downloading",
-    badgeClass: "border border-[#7185A8]/35 bg-[#1A2751]/90 text-[#F2F4F8]",
+    badgeClass: "adaptive-accent-soft border",
     active: true,
   },
   processing: {
     label: "Processing",
-    badgeClass: "border border-[#7185A8]/35 bg-[#28427B]/90 text-[#F2F4F8]",
+    badgeClass: "adaptive-accent-soft border",
     active: true,
   },
   running: {
     label: "Running",
-    badgeClass: "border border-[#7185A8]/35 bg-[#1A2751]/90 text-[#F2F4F8]",
+    badgeClass: "adaptive-accent-soft border",
     active: true,
   },
   completed: {
     label: "Completed",
-    badgeClass: "border border-[#7185A8]/40 bg-[#1A2751]/90 text-[#F2F4F8]",
+    badgeClass: "adaptive-accent-soft border",
     active: false,
   },
   failed: {
@@ -129,6 +129,7 @@ export function RightPanel({
     currentTrack,
     currentTime,
     currentLyrics,
+    showRomanization,
     currentAnalysis,
     transposeSemitones,
     enharmonicPref,
@@ -366,21 +367,38 @@ export function RightPanel({
                                 )
                               )
                             }
-                            className={`block w-full truncate text-left text-xs leading-relaxed transition-colors ${
+                            className={`block w-full text-left transition-colors ${
                               isActive
                                 ? "font-bold text-[var(--text-primary)]"
                                 : "font-medium text-[var(--text-secondary)] opacity-75 hover:opacity-100"
                             }`}
                           >
-                            {line.text}
+                            <span className="block truncate text-xs leading-relaxed">
+                              {line.text}
+                            </span>
+                            {showRomanization && line.romanized && (
+                              <span
+                                data-romanized-line="true"
+                                className="block truncate text-[10px] font-normal leading-tight opacity-65"
+                              >
+                                {line.romanized}
+                              </span>
+                            )}
                           </button>
                         ) : (
-                          <p
-                            key={index}
-                            className="truncate text-xs font-medium leading-relaxed text-[var(--text-secondary)]"
-                          >
-                            {line.text}
-                          </p>
+                          <div key={index}>
+                            <p className="truncate text-xs font-medium leading-relaxed text-[var(--text-secondary)]">
+                              {line.text}
+                            </p>
+                            {showRomanization && line.romanized && (
+                              <p
+                                data-romanized-line="true"
+                                className="truncate text-[10px] font-normal leading-tight text-[var(--text-subdued)]"
+                              >
+                                {line.romanized}
+                              </p>
+                            )}
+                          </div>
                         )
                       )}
                     </div>
@@ -602,7 +620,7 @@ export function RightPanel({
                       onClick={toggleWaveform}
                       className={`inline-flex items-center justify-center gap-1 rounded-full py-2 text-[11px] font-semibold transition-colors ${
                         isWaveformOpen
-                          ? "marble-blue-accent border border-[#7185A8]/45 text-[#F2F4F8]"
+                          ? "adaptive-accent border border-[var(--accent-border)]"
                           : "bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                       }`}
                     >
@@ -614,7 +632,7 @@ export function RightPanel({
                       onClick={toggleChords}
                       className={`inline-flex items-center justify-center gap-1 rounded-full py-2 text-[11px] font-semibold transition-colors ${
                         isChordsOpen
-                          ? "marble-blue-accent border border-[#7185A8]/45 text-[#F2F4F8]"
+                          ? "adaptive-accent border border-[var(--accent-border)]"
                           : "bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                       }`}
                     >
@@ -626,7 +644,7 @@ export function RightPanel({
                       onClick={toggleLyrics}
                       className={`inline-flex items-center justify-center gap-1 rounded-full py-2 text-[11px] font-semibold transition-colors ${
                         isLyricsOpen
-                          ? "marble-blue-accent border border-[#7185A8]/45 text-[#F2F4F8]"
+                          ? "adaptive-accent border border-[var(--accent-border)]"
                           : "bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                       }`}
                     >
@@ -641,7 +659,7 @@ export function RightPanel({
                       onClick={toggleStems}
                       className={`inline-flex items-center justify-center gap-1.5 rounded-full py-2 text-[11px] font-semibold transition-colors ${
                         isStemsOpen
-                          ? "marble-blue-accent border border-[#7185A8]/45 text-[#F2F4F8]"
+                          ? "adaptive-accent border border-[var(--accent-border)]"
                           : "bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                       }`}
                     >
@@ -653,7 +671,7 @@ export function RightPanel({
                       onClick={toggleSheet}
                       className={`inline-flex items-center justify-center gap-1.5 rounded-full py-2 text-[11px] font-semibold transition-colors ${
                         isSheetOpen
-                          ? "marble-blue-accent border border-[#7185A8]/45 text-[#F2F4F8]"
+                          ? "adaptive-accent border border-[var(--accent-border)]"
                           : "bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                       }`}
                     >
@@ -1050,13 +1068,13 @@ export function RightPanel({
                           className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${meta.badgeClass}`}
                         >
                           {job.status === "completed" ? (
-                            <CheckCircle2 className="h-3 w-3 text-[#7185A8]" />
+                            <CheckCircle2 className="h-3 w-3 text-[var(--accent-text)]" />
                           ) : job.status === "failed" ? (
                             <AlertCircle className="h-3 w-3" />
                           ) : job.status === "queued" ? (
                             <Clock className="h-3 w-3" />
                           ) : (
-                            <Loader2 className="h-3 w-3 animate-spin text-[#7185A8]" />
+                            <Loader2 className="h-3 w-3 animate-spin text-[var(--accent-text)]" />
                           )}
                           {meta.label}
                         </span>
@@ -1085,7 +1103,7 @@ export function RightPanel({
                           className={`h-full rounded-full transition-all duration-300 ${
                             job.status === "failed"
                               ? "bg-red-500"
-                              : "bg-gradient-to-r from-[#1A2751] via-[#28427B] to-[#5C7DB3]"
+                              : "bg-[var(--accent-color)]"
                           }`}
                           style={{
                             width: `${Math.max(meta.active ? 6 : 0, job.progress)}%`,
@@ -1107,7 +1125,7 @@ export function RightPanel({
                         <button
                           type="button"
                           onClick={() => void onPlayTrackById(job.track_id!)}
-                          className="marble-blue-accent mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-[#7185A8]/45 px-3 py-1 text-[11px] font-bold text-[#F2F4F8] hover:scale-105"
+                          className="adaptive-accent mt-2.5 inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] px-3 py-1 text-[11px] font-bold hover:scale-105"
                         >
                           <Play className="h-3 w-3 fill-current" />
                           Play Track

@@ -231,25 +231,26 @@ export const Sidebar = React.memo(function Sidebar({
                 <button
                   type="button"
                   onClick={() => {
+                    onSelectFilter("all");
                     onSelectView({ type: "library" });
                     if (isMobileDrawer) onCloseMobile();
                   }}
                   className={`group flex w-full items-center rounded-xl p-2 text-left transition-colors ${
                     isCompact ? "justify-center" : "gap-3"
                   } ${
-                    activeView.type === "library"
+                    activeView.type === "library" && libraryFilter === "all"
                       ? "bg-[var(--bg-hover)]"
                       : "hover:bg-[var(--bg-elevated)]"
                   }`}
                 >
-                  <div className="marble-blue-accent flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#7185A8]/40 text-[#F2F4F8] shadow">
+                  <div className="adaptive-accent flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--accent-border)] shadow">
                     <Library className="h-5 w-5 stroke-[2.2]" />
                   </div>
                   {!isCompact && (
                     <div className="min-w-0 flex-1">
                       <p
                         className={`truncate text-sm font-semibold ${
-                          activeView.type === "library"
+                          activeView.type === "library" && libraryFilter === "all"
                             ? "text-[var(--accent-text)]"
                             : "text-[var(--text-primary)]"
                         }`}
@@ -283,7 +284,7 @@ export const Sidebar = React.memo(function Sidebar({
                       : "hover:bg-[var(--bg-elevated)]"
                   }`}
                 >
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-rose-400/30 bg-gradient-to-br from-rose-500/85 to-[#28427B] text-white shadow">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-rose-400/30 bg-gradient-to-br from-rose-500/85 to-rose-900/90 text-white shadow">
                     <Heart className="h-5 w-5 fill-current" />
                   </div>
                   {!isCompact && (
@@ -612,7 +613,7 @@ export const Sidebar = React.memo(function Sidebar({
                           className="h-full w-full object-cover"
                         />
                       ) : (
-                        <div className="marble-blue-accent flex h-full w-full items-center justify-center text-xs font-bold text-[#F2F4F8]">
+                        <div className="adaptive-accent flex h-full w-full items-center justify-center text-xs font-bold">
                           {getArtistInitials(artist.name)}
                         </div>
                       )}

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
   CheckCircle2,
+  CopyMinus,
   Download,
   FolderOpen,
   Loader2,
@@ -10,22 +11,33 @@ import {
   Moon,
   RefreshCw,
   RotateCcw,
+  Sparkles,
   Sun,
+  X,
 } from "lucide-react";
 import { api, setRuntimeApiBaseUrl } from "@/lib/api";
 import type {
   CacheStats,
   DesktopInfo,
   DesktopUpdateStatus,
+  DuplicatesListResponse,
   HealthResponse,
 } from "@/types/studioflow";
 import { usePlayer } from "@/context/PlayerContext";
+import {
+  eventToShortcutCombo,
+  formatShortcutLabel,
+  SHORTCUT_META,
+  ShortcutAction,
+  useShortcuts,
+} from "@/context/ShortcutsContext";
 import { ThemeMode, useTheme } from "@/context/ThemeContext";
 import { useToast } from "@/context/ToastContext";
 import { ToolbarButton } from "@/components/ui/controls";
 
 interface SettingsViewProps {
   onLibraryFolderChanged?: () => void;
+  onLibraryMutated?: () => void;
 }
 
 const THEME_OPTIONS: Array<{
@@ -37,35 +49,37 @@ const THEME_OPTIONS: Array<{
   {
     id: "light",
     label: "Light",
-    description: "Light appearance",
+    description: "Soft warm paper",
     icon: Sun,
   },
   {
     id: "dark",
     label: "Dark",
-    description: "Dark appearance",
+    description: "Obsidian dark",
     icon: Moon,
   },
   {
     id: "system",
     label: "System",
-    description: "Match system",
+    description: "Match OS theme",
     icon: Monitor,
   },
 ];
 
-const SHORTCUTS: Array<[string, string]> = [
-  ["Play or pause", "Space"],
-  ["Seek backward or forward 5s", "← / →"],
-  ["Toggle A-B loop", "L"],
-  ["Mute or unmute", "M"],
-  ["Exit full-screen player", "Esc"],
-];
-
-export function SettingsView({ onLibraryFolderChanged }: SettingsViewProps) {
+export function SettingsView({
+  onLibraryFolderChanged,
+  onLibraryMutated,
+}: SettingsViewProps) {
   const { mode, resolvedTheme, setThemeMode } = useTheme();
   const { setStemMixerEnabled, refreshCurrentStems } = usePlayer();
+  const {
+    shortcuts,
+    setIsRecordingShortcut,
+    setShortcut,
+    resetShortcuts,
+  } = useShortcuts();
   const { showToast } = useToast();
+
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [desktopInfo, setDesktopInfo] = useState<DesktopInfo | null>(null);
@@ -79,6 +93,18 @@ export function SettingsView({ onLibraryFolderChanged }: SettingsViewProps) {
   const [lastClearedMixerText, setLastClearedMixerText] = useState<
     string | null
   >(null);
+  const [cleaningTitles, setCleaningTitles] = useState(false);
+  const [lastCleanedTitlesText, setLastCleanedTitlesText] = useState<
+    string | null
+  >(null);
+  const [duplicatesInfo, setDuplicatesInfo] =
+    useState<DuplicatesListResponse | null>(null);
+  const [dedupModalOpen, setDedupModalOpen] = useState(false);
+  const [deduplicating, setDeduplicating] = useState(false);
+  const [lastDedupText, setLastDedupText] = useState<string | null>(null);
+  const [recordingAction, setRecordingAction] =
+    useState<ShortcutAction | null>(null);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -90,15 +116,15 @@ export function SettingsView({ onLibraryFolderChanged }: SettingsViewProps) {
     try {
       const desktopBridge =
         typeof window !== "undefined" ? window.studioflowDesktop : undefined;
-      const [healthData, cacheData, infoData] = await Promise.all([
+      const [healthData, cacheData, dupData, infoData] = await Promise.all([
         api.getHealth(),
         api.getStorageCache().catch(() => null),
+        api.listLibraryDuplicates().catch(() => null),
         desktopBridge ? desktopBridge.getDesktopInfo().catch(() => null) : null,
       ]);
       setHealth(healthData);
-      if (cacheData) {
-        setCacheStats(cacheData);
-      }
+      if (cacheData) setCacheStats(cacheData);
+      if (dupData) setDuplicatesInfo(dupData);
       if (infoData) {
         setDesktopInfo(infoData);
         setUpdateStatus((prev) =>
@@ -127,6 +153,52 @@ export function SettingsView({ onLibraryFolderChanged }: SettingsViewProps) {
       setUpdateStatus(status);
     });
   }, []);
+
+  // Capture key press while rebinding a shortcut
+  useEffect(() => {
+    setIsRecordingShortcut(recordingAction !== null);
+    if (!recordingAction) return;
+
+    const handleKeyCapture = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+
+      if (event.code === "Escape") {
+        setRecordingAction(null);
+        return;
+      }
+
+      const combo = eventToShortcutCombo(event);
+      if (!combo) return; // Ignore standalone Shift/Ctrl/Alt presses
+
+      const { conflictAction } = setShortcut(recordingAction, combo);
+      const targetMeta = SHORTCUT_META.find((m) => m.action === recordingAction);
+      if (conflictAction) {
+        const conflictMeta = SHORTCUT_META.find(
+          (m) => m.action === conflictAction
+        );
+        showToast(
+          `Assigned ${formatShortcutLabel(combo)} to ${targetMeta?.label ?? recordingAction} (unbound ${conflictMeta?.label ?? conflictAction}).`,
+          "info"
+        );
+      } else {
+        showToast(
+          `${targetMeta?.label ?? recordingAction} set to ${formatShortcutLabel(combo)}.`,
+          "success"
+        );
+      }
+      setRecordingAction(null);
+    };
+
+    const handleWindowBlur = () => setRecordingAction(null);
+    window.addEventListener("keydown", handleKeyCapture, true);
+    window.addEventListener("blur", handleWindowBlur);
+    return () => {
+      window.removeEventListener("keydown", handleKeyCapture, true);
+      window.removeEventListener("blur", handleWindowBlur);
+      setIsRecordingShortcut(false);
+    };
+  }, [recordingAction, setIsRecordingShortcut, setShortcut, showToast]);
 
   const handleChangeLibraryFolder = async () => {
     const bridge =
@@ -207,9 +279,7 @@ export function SettingsView({ onLibraryFolderChanged }: SettingsViewProps) {
     try {
       const res = await api.clearStorageCache();
       const updated = await api.getStorageCache().catch(() => null);
-      if (updated) {
-        setCacheStats(updated);
-      }
+      if (updated) setCacheStats(updated);
       const message =
         res.cleared_files > 0
           ? `Freed ${res.freed_mb.toFixed(1)} MB (${res.cleared_files} temporary ${res.cleared_files === 1 ? "file" : "files"} removed).`
@@ -237,9 +307,7 @@ export function SettingsView({ onLibraryFolderChanged }: SettingsViewProps) {
       setStemMixerEnabled(false);
       const res = await api.clearSavedMixerStems();
       const updated = await api.getStorageCache().catch(() => null);
-      if (updated) {
-        setCacheStats(updated);
-      }
+      if (updated) setCacheStats(updated);
       await refreshCurrentStems();
       const message =
         res.cleared_files > 0
@@ -257,11 +325,65 @@ export function SettingsView({ onLibraryFolderChanged }: SettingsViewProps) {
     }
   };
 
+  const handleCleanTrackTitles = async () => {
+    setCleaningTitles(true);
+    setLastCleanedTitlesText(null);
+    try {
+      const res = await api.cleanLibraryTitles(false);
+      const message =
+        res.updated_count > 0
+          ? `Cleaned ${res.updated_count} ${res.updated_count === 1 ? "track title" : "track titles"} (scanned ${res.total_scanned}).`
+          : `All ${res.total_scanned} track titles are already clean.`;
+      setLastCleanedTitlesText(message);
+      showToast(message, "success");
+      const updatedDups = await api.listLibraryDuplicates().catch(() => null);
+      if (updatedDups) setDuplicatesInfo(updatedDups);
+      if (res.updated_count > 0) {
+        onLibraryMutated?.();
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to clean track titles.",
+        "error"
+      );
+    } finally {
+      setCleaningTitles(false);
+    }
+  };
+
+  const handleConfirmDeduplicate = async () => {
+    setDeduplicating(true);
+    setLastDedupText(null);
+    try {
+      const res = await api.deduplicateLibrary();
+      setDedupModalOpen(false);
+      const updatedDups = await api.listLibraryDuplicates().catch(() => null);
+      if (updatedDups) setDuplicatesInfo(updatedDups);
+      const freedMb = (res.bytes_freed / (1024 * 1024)).toFixed(1);
+      const message =
+        res.tracks_removed > 0
+          ? `Merged ${res.tracks_removed} duplicate ${res.tracks_removed === 1 ? "track" : "tracks"} (freed ${freedMb} MB).`
+          : "No duplicates found.";
+      setLastDedupText(message);
+      showToast(message, "success");
+      if (res.tracks_removed > 0) {
+        onLibraryMutated?.();
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Failed to merge duplicates.",
+        "error"
+      );
+    } finally {
+      setDeduplicating(false);
+    }
+  };
+
   const cardSurface = isLight
-    ? "border-slate-900/[0.08] bg-white"
+    ? "border-[var(--border-panel)] bg-[var(--bg-card)]"
     : "border-white/[0.08] bg-white/[0.03]";
   const dividerClass = isLight
-    ? "divide-slate-900/[0.08]"
+    ? "divide-[var(--border-panel)]"
     : "divide-white/[0.08]";
 
   const audioEngineLabel = health
@@ -276,12 +398,14 @@ export function SettingsView({ onLibraryFolderChanged }: SettingsViewProps) {
     ? `${cacheStats.mixer_stems_mb.toFixed(1)} MB · ${cacheStats.mixer_stems_tracks} ${cacheStats.mixer_stems_tracks === 1 ? "track" : "tracks"}`
     : "0.0 MB · 0 tracks";
 
+  const duplicateCount = duplicatesInfo?.duplicate_track_count ?? 0;
+
   const displayedLibraryPath =
     desktopInfo?.dataDir || health?.storage_path || "";
 
   const appVersionLabel = desktopInfo?.version
     ? `StudioFlow v${desktopInfo.version}`
-    : "StudioFlow v1.0.1";
+    : "StudioFlow v1.0.2";
 
   const updateSubtext = (() => {
     if (!desktopInfo?.isDesktop) {
@@ -319,7 +443,7 @@ export function SettingsView({ onLibraryFolderChanged }: SettingsViewProps) {
             Settings
           </h1>
           <p className="mt-1 text-sm text-[var(--text-secondary)]">
-            Appearance, audio engine, updates, and local storage preferences.
+            Appearance, audio engine, updates, shortcuts, and local storage.
           </p>
         </div>
         <ToolbarButton
@@ -349,23 +473,15 @@ export function SettingsView({ onLibraryFolderChanged }: SettingsViewProps) {
                 aria-pressed={selected}
                 className={`flex items-center gap-3 rounded-2xl border px-4 py-3.5 text-left transition-colors ${
                   selected
-                    ? isLight
-                      ? "border-slate-900/30 bg-slate-900/[0.06] text-slate-950"
-                      : "border-white/30 bg-white/[0.10] text-white"
-                    : isLight
-                      ? "border-slate-900/[0.08] bg-white text-slate-800 hover:bg-slate-900/[0.03]"
-                      : "border-white/[0.08] bg-white/[0.03] text-white/85 hover:bg-white/[0.06]"
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                    : `${cardSurface} text-[var(--text-primary)] hover:bg-[var(--bg-hover)]`
                 }`}
               >
                 <div
                   className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
                     selected
-                      ? isLight
-                        ? "bg-slate-900/[0.10] text-slate-950"
-                        : "bg-white/[0.14] text-white"
-                      : isLight
-                        ? "bg-slate-900/[0.05] text-slate-600"
-                        : "bg-white/[0.06] text-white/65"
+                      ? "adaptive-accent"
+                      : "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
                   }`}
                 >
                   <Icon className="h-4 w-4" />
@@ -499,7 +615,7 @@ export function SettingsView({ onLibraryFolderChanged }: SettingsViewProps) {
         </section>
       )}
 
-      {/* Section 3: Storage */}
+      {/* Section 3: Storage & Library Hygiene */}
       {health && (
         <section className="space-y-3">
           <h2 className="text-xs font-medium text-[var(--text-secondary)]">
@@ -577,42 +693,235 @@ export function SettingsView({ onLibraryFolderChanged }: SettingsViewProps) {
                 </ToolbarButton>
               </div>
             </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-[var(--text-primary)]">
+                  Track Titles
+                </p>
+                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                  Strip video noise tags, move feat. credits to Artist, and remove redundant prefixes
+                </p>
+                {lastCleanedTitlesText && (
+                  <p className="mt-1.5 inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]" />
+                    <span>{lastCleanedTitlesText}</span>
+                  </p>
+                )}
+              </div>
+              <ToolbarButton
+                isLight={isLight}
+                onClick={() => void handleCleanTrackTitles()}
+                disabled={cleaningTitles}
+              >
+                {cleaningTitles ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" />
+                )}
+                <span>Clean Track Titles</span>
+              </ToolbarButton>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-[var(--text-primary)]">
+                  Remove Duplicates
+                </p>
+                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                  {duplicateCount === 0
+                    ? "No duplicates found"
+                    : `${duplicateCount} duplicate ${duplicateCount === 1 ? "track" : "tracks"} found across ${duplicatesInfo?.groups.length ?? 0} ${(duplicatesInfo?.groups.length ?? 0) === 1 ? "group" : "groups"}`}
+                </p>
+                {lastDedupText && (
+                  <p className="mt-1.5 inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]" />
+                    <span>{lastDedupText}</span>
+                  </p>
+                )}
+              </div>
+              <ToolbarButton
+                isLight={isLight}
+                onClick={() => setDedupModalOpen(true)}
+                disabled={duplicateCount === 0 || deduplicating}
+              >
+                {deduplicating ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CopyMinus className="h-3.5 w-3.5" />
+                )}
+                <span>Clean Up</span>
+              </ToolbarButton>
+            </div>
           </div>
 
           <p className="px-1 text-xs leading-relaxed text-[var(--text-subdued)]">
             Original tracks, playlists, lyrics, chord analyses, and sheet music
-            are never affected.
+            are never affected unless you explicitly confirm merging duplicates.
           </p>
         </section>
       )}
 
-      {/* Section 4: Keyboard Shortcuts */}
+      {/* Section 4: Customizable Keyboard Shortcuts */}
       <section className="space-y-3">
-        <h2 className="text-xs font-medium text-[var(--text-secondary)]">
-          Keyboard Shortcuts
-        </h2>
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-xs font-medium text-[var(--text-secondary)]">
+              Keyboard Shortcuts
+            </h2>
+            <p className="mt-0.5 text-xs text-[var(--text-subdued)]">
+              Click any shortcut to rebind. Press Esc to cancel recording.
+            </p>
+          </div>
+          <ToolbarButton
+            isLight={isLight}
+            onClick={() => {
+              setRecordingAction(null);
+              resetShortcuts();
+              showToast("Keyboard shortcuts reset to defaults.", "info");
+            }}
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>Reset Defaults</span>
+          </ToolbarButton>
+        </div>
+
         <div
           className={`divide-y rounded-2xl border ${cardSurface} ${dividerClass}`}
         >
-          {SHORTCUTS.map(([label, key]) => (
-            <div
-              key={label}
-              className="flex items-center justify-between gap-4 px-5 py-3 text-sm"
-            >
-              <span className="text-[var(--text-secondary)]">{label}</span>
-              <kbd
-                className={`rounded-lg border px-2.5 py-0.5 text-xs font-medium text-[var(--text-primary)] ${
-                  isLight
-                    ? "border-slate-900/[0.10] bg-slate-900/[0.04]"
-                    : "border-white/[0.10] bg-white/[0.06]"
-                }`}
+          {SHORTCUT_META.map((item) => {
+            const isRecording = recordingAction === item.action;
+            const combo = shortcuts[item.action] ?? "";
+            const label = formatShortcutLabel(combo);
+            return (
+              <div
+                key={item.action}
+                className="flex items-center justify-between gap-4 px-5 py-3 text-sm"
               >
-                {key}
-              </kbd>
+                <div className="min-w-0">
+                  <p className="font-medium text-[var(--text-primary)]">
+                    {item.label}
+                  </p>
+                  <p className="text-xs text-[var(--text-subdued)]">
+                    {item.description}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-shortcut-action={item.action}
+                  onClick={() =>
+                    setRecordingAction((prev) =>
+                      prev === item.action ? null : item.action
+                    )
+                  }
+                  className={`shrink-0 rounded-lg border px-3 py-1 text-xs font-semibold transition-all ${
+                    isRecording
+                      ? "border-[var(--accent-color)] bg-[var(--accent-soft)] text-[var(--accent-text)] ring-2 ring-[var(--accent-ring)]"
+                      : "border-[var(--border-panel)] bg-[var(--bg-elevated)] text-[var(--text-primary)] hover:border-[var(--accent-border)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  {isRecording ? "Press a key..." : label}
+                </button>
+              </div>
+            );
+          })}
+
+          <div className="flex items-center justify-between gap-4 px-5 py-3 text-sm">
+            <div className="min-w-0">
+              <p className="font-medium text-[var(--text-primary)]">
+                Exit Fullscreen / Cancel
+              </p>
+              <p className="text-xs text-[var(--text-subdued)]">
+                Always active for exiting fullscreen or closing dialogs
+              </p>
             </div>
-          ))}
+            <kbd className="shrink-0 rounded-lg border border-[var(--border-panel)] bg-[var(--bg-elevated)] px-3 py-1 text-xs font-medium text-[var(--text-secondary)]">
+              Esc
+            </kbd>
+          </div>
         </div>
       </section>
+
+      {/* Safe Confirmation Modal for Duplicate Track Merger */}
+      {dedupModalOpen && duplicatesInfo && duplicatesInfo.groups.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-overlay)] p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm duplicate merge"
+          onClick={() => {
+            if (!deduplicating) setDedupModalOpen(false);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg overflow-hidden rounded-2xl border border-[var(--border-panel)] bg-[var(--bg-card)] shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-[var(--border-panel)] px-5 py-4">
+              <div>
+                <h3 className="text-base font-bold text-[var(--text-primary)]">
+                  Merge {duplicateCount} Duplicate{" "}
+                  {duplicateCount === 1 ? "Track" : "Tracks"}
+                </h3>
+                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                  Playlist memberships, likes, and lyrics will be preserved on each kept track.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={deduplicating}
+                onClick={() => setDedupModalOpen(false)}
+                aria-label="Close duplicate confirmation"
+                className="rounded-full p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mb-scroll max-h-72 divide-y divide-[var(--border-panel)] overflow-y-auto px-5 py-2">
+              {duplicatesInfo.groups.map((group) => (
+                <div key={group.keep.id} className="space-y-1.5 py-3 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-semibold text-[var(--text-primary)]">
+                      Keep: {group.keep.title}
+                    </span>
+                    <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent-text)]">
+                      {group.keep.artist}
+                    </span>
+                  </div>
+                  {group.duplicates.map((dup) => (
+                    <p
+                      key={dup.id}
+                      className="truncate pl-2 text-[var(--text-secondary)]"
+                    >
+                      Remove duplicate: {dup.title} ({dup.artist})
+                    </p>
+                  ))}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-[var(--border-panel)] bg-[var(--bg-panel)] px-5 py-3.5">
+              <ToolbarButton
+                isLight={isLight}
+                disabled={deduplicating}
+                onClick={() => setDedupModalOpen(false)}
+              >
+                Cancel
+              </ToolbarButton>
+              <button
+                type="button"
+                disabled={deduplicating}
+                onClick={() => void handleConfirmDeduplicate()}
+                className="adaptive-accent inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold disabled:opacity-50"
+              >
+                {deduplicating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>Merge &amp; Clean Up</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

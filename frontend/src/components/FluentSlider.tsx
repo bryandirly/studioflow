@@ -151,18 +151,16 @@ export function FluentSlider({
   }, []);
 
   // Rail + fill colors (clean studio monochrome; dimmed subtly when muted/non-soloed)
-  const railClass = isLight ? "bg-slate-900/[0.13]" : "bg-white/[0.14]";
+  const railClass = isLight ? "bg-[var(--progress-track)]" : "bg-white/[0.14]";
   const fillClass = isInactive
     ? isLight
-      ? "bg-slate-400/70"
+      ? "bg-[var(--text-subdued)]/45"
       : "bg-white/25"
-    : isLight
-      ? "bg-[#0F172A]"
-      : "bg-[#F4F4F5]";
+    : "bg-[var(--accent-color)]";
 
   // Outer thumb ring & concentric inner dot styling
   const outerThumbClass = isLight
-    ? "bg-[#FFFFFF] ring-1 ring-slate-900/[0.18] shadow-[0_1px_4px_rgba(15,23,42,0.18)]"
+    ? "bg-[var(--bg-card)] ring-1 ring-[var(--border-strong)] shadow-[0_1px_4px_rgba(28,26,23,0.18)]"
     : isInactive
       ? "bg-[#2A2A2D] ring-1 ring-white/[0.12] shadow-[0_1px_4px_rgba(0,0,0,0.55)]"
       : "bg-[#353538] ring-1 ring-white/[0.18] shadow-[0_1px_5px_rgba(0,0,0,0.72)]";

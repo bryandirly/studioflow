@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import hashlib
 import logging
 from pathlib import Path
 import sqlite3
@@ -27,6 +28,7 @@ from app.services.cache_manager import (
     delete_track_peaks,
     touch_transposed_file,
 )
+from app.services.dedup_service import compute_canonical_key, find_existing_duplicate
 from app.services.genre_service import (
     auto_classify_genre_background,
     ensure_track_embedding_background,
@@ -36,6 +38,7 @@ from app.services.lyrics import auto_fetch_lyrics_for_track
 from app.services.metadata import extract_audio_metadata
 from app.services.peaks import get_or_generate_peaks
 from app.services.streaming import build_audio_stream_response
+from app.services.title_cleaner import clean_track_metadata
 from app.services.transpose import clear_track_caches, render_transposed_audio
 
 router = APIRouter(prefix="/tracks", tags=["Tracks"])
@@ -221,6 +224,7 @@ async def upload_tracks(
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     uploaded_tracks: list[TrackResponse] = []
     errors: list[dict[str, str]] = []
+    skipped_duplicates: list[dict[str, str]] = []
 
     for upload in incoming:
         original_name = upload.filename or "untitled"
@@ -241,11 +245,13 @@ async def upload_tracks(
         dest_path = AUDIO_DIR / f"{track_id}{ext}"
 
         try:
+            sha256 = hashlib.sha256()
             with dest_path.open("wb") as out_file:
                 while True:
                     chunk = await upload.read(1024 * 1024)  # 1 MB chunks
                     if not chunk:
                         break
+                    sha256.update(chunk)
                     out_file.write(chunk)
 
             if dest_path.stat().st_size == 0:
@@ -253,27 +259,59 @@ async def upload_tracks(
                 errors.append({"filename": original_name, "error": "Uploaded file is empty."})
                 continue
 
+            content_hash = sha256.hexdigest()
             meta = extract_audio_metadata(dest_path, original_name, track_id)
-            rel_audio_path = dest_path.relative_to(STORAGE_DIR).as_posix()
-            created_at = datetime.now(timezone.utc).isoformat()
+            clean_title, clean_artist = clean_track_metadata(meta.title, meta.artist)
+            canonical_key = compute_canonical_key(clean_title, clean_artist)
 
             with db_session() as conn:
+                dup = find_existing_duplicate(
+                    conn,
+                    title=clean_title,
+                    artist=clean_artist,
+                    duration_sec=meta.duration_sec,
+                    content_hash=content_hash,
+                )
+                if dup is not None:
+                    # Clean up the temporary audio & extracted cover files without creating a duplicate row
+                    dest_path.unlink(missing_ok=True)
+                    if meta.cover_rel_path:
+                        try:
+                            resolve_storage_path(meta.cover_rel_path).unlink(missing_ok=True)
+                        except Exception:
+                            pass
+                    skipped_duplicates.append(
+                        {
+                            "filename": original_name,
+                            "existing_track_id": dup.track_id,
+                            "title": dup.title,
+                            "artist": dup.artist,
+                            "reason": dup.reason,
+                            "message": f"Already in your library: {dup.title}",
+                        }
+                    )
+                    continue
+
+                rel_audio_path = dest_path.relative_to(STORAGE_DIR).as_posix()
+                created_at = datetime.now(timezone.utc).isoformat()
                 conn.execute(
                     """
                     INSERT INTO tracks (
                         id, title, artist, album, duration_sec, file_path, cover_path,
-                        source_type, source_url, created_at
+                        source_type, source_url, content_hash, canonical_key, created_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 'upload', NULL, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'upload', NULL, ?, ?, ?)
                     """,
                     (
                         track_id,
-                        meta.title,
-                        meta.artist,
+                        clean_title,
+                        clean_artist,
                         meta.album,
                         meta.duration_sec,
                         rel_audio_path,
                         meta.cover_rel_path,
+                        content_hash,
+                        canonical_key,
                         created_at,
                     ),
                 )
@@ -285,12 +323,12 @@ async def upload_tracks(
             if row is not None:
                 uploaded_tracks.append(row_to_track_response(row))
                 # Best-effort non-blocking LRCLIB lyrics lookup when title & artist metadata exist
-                if meta.title and meta.artist and meta.artist != "Unknown Artist":
+                if clean_title and clean_artist and clean_artist != "Unknown Artist":
                     background_tasks.add_task(
                         auto_fetch_lyrics_for_track,
                         track_id,
-                        meta.title,
-                        meta.artist,
+                        clean_title,
+                        clean_artist,
                         meta.album,
                         meta.duration_sec,
                     )
@@ -303,10 +341,14 @@ async def upload_tracks(
         finally:
             await upload.close()
 
-    if not uploaded_tracks and errors:
+    if not uploaded_tracks and not skipped_duplicates and errors:
         raise HTTPException(status_code=400, detail=errors[0]["error"])
 
-    return UploadResponse(uploaded=uploaded_tracks, errors=errors)
+    return UploadResponse(
+        uploaded=uploaded_tracks,
+        errors=errors,
+        skipped_duplicates=skipped_duplicates,
+    )
 
 
 @router.patch("/{track_id}", response_model=TrackResponse)
@@ -362,13 +404,29 @@ def update_track(
                 new_genre_conf = None
                 new_genre_source = None
 
+        title_was_manually_edited = (
+            payload.title is not None and new_title != str(existing["title"] or "")
+        )
+        new_canonical_key = compute_canonical_key(new_title, new_artist)
         conn.execute(
             """
             UPDATE tracks
-            SET title = ?, artist = ?, album = ?, genre = ?, genre_confidence = ?, genre_source = ?
+            SET title = ?, artist = ?, album = ?, genre = ?, genre_confidence = ?,
+                genre_source = ?, canonical_key = ?,
+                title_manual = CASE WHEN ? THEN 1 ELSE title_manual END
             WHERE id = ?
             """,
-            (new_title, new_artist, new_album, new_genre, new_genre_conf, new_genre_source, track_id),
+            (
+                new_title,
+                new_artist,
+                new_album,
+                new_genre,
+                new_genre_conf,
+                new_genre_source,
+                new_canonical_key,
+                1 if title_was_manually_edited else 0,
+                track_id,
+            ),
         )
         updated = conn.execute(
             f"SELECT {TRACK_PUBLIC_COLUMNS} FROM tracks WHERE id = ?",

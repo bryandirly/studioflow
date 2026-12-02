@@ -24,6 +24,53 @@ export interface Track {
 export interface UploadResponse {
   uploaded: Track[];
   errors: Array<{ filename: string; error: string }>;
+  skipped_duplicates?: Array<{
+    filename: string;
+    existing_track_id: string;
+    title: string;
+    artist: string;
+    reason: string;
+    message: string;
+  }>;
+}
+
+export interface CleanTitlesResponse {
+  updated_count: number;
+  total_scanned: number;
+  updated_titles: Array<{
+    id: string;
+    old_title: string;
+    new_title: string;
+    old_artist: string;
+    new_artist: string;
+  }>;
+}
+
+export interface DuplicateTrackItem {
+  id: string;
+  title: string;
+  artist: string;
+  duration_sec: number;
+  source_type: string;
+  is_liked: boolean;
+  created_at: string;
+}
+
+export interface DuplicateGroup {
+  keep: DuplicateTrackItem;
+  duplicates: DuplicateTrackItem[];
+}
+
+export interface DuplicatesListResponse {
+  groups: DuplicateGroup[];
+  duplicate_track_count: number;
+}
+
+export interface DeduplicateResponse {
+  groups_merged: number;
+  tracks_removed: number;
+  playlists_relinked: number;
+  bytes_freed: number;
 }
 
 export interface Playlist {
@@ -170,6 +217,7 @@ export interface LyricLine {
   start_time: number | null;
   end_time: number | null;
   text: string;
+  romanized?: string | null;
 }
 
 export interface TrackLyrics {
@@ -401,6 +449,11 @@ export interface StudioFlowDesktopBridge {
   onUpdateStatus: (listener: (status: DesktopUpdateStatus) => void) => () => void;
   selectLibraryFolder: () => Promise<SelectLibraryFolderResult>;
   openExternal: (url: string) => Promise<void>;
+  setFullScreen?: (flag: boolean) => Promise<boolean>;
+  isFullScreen?: () => Promise<boolean>;
+  onFullScreenChange?: (listener: (isFull: boolean) => void) => () => void;
+  getShortcuts?: () => Promise<Record<string, string> | null>;
+  saveShortcuts?: (shortcuts: Record<string, string>) => Promise<boolean>;
 }
 
 declare global {

@@ -20,6 +20,24 @@
   initial-value: #000000;
 }
 
+@property --accent-color {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #a39a8e;
+}
+
+@property --accent-hover {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #b5aca0;
+}
+
+@property --accent-deep {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #7b7369;
+}
+
 :root,
 [data-theme="dark"] {
   /* Dark Mode — Neutral Obsidian Charcoal Surfaces */
@@ -28,11 +46,11 @@
   --bg-elevated: #1f1f1f;
   --bg-card: #242424;
   --bg-hover: #2a2a2a;
-  --bg-glass: rgba(18, 18, 18, 0.68);
-  --bg-glass-strong: rgba(18, 18, 18, 0.88);
+  --bg-glass: rgba(18, 18, 18, 0.72);
+  --bg-glass-strong: rgba(18, 18, 18, 0.90);
   --bg-overlay: rgba(0, 0, 0, 0.78);
   --bg-tooltip: #282828;
-  --bg-badge-neutral: rgba(255, 255, 255, 0.1);
+  --bg-badge-neutral: rgba(255, 255, 255, 0.10);
 
   --text-primary: #ffffff;
   --text-secondary: #b3b3b3;
@@ -47,15 +65,17 @@
   --pill-primary-fg: #000000;
   --pill-primary-hover: #ececec;
 
-  /* Deep Navy / Steel-Blue Accent System */
-  --accent-navy-deep: #0a1024;
-  --accent-navy: #1a2751;
-  --accent-navy-mid: #28427b;
-  --accent-navy-hover: #344879;
-  --accent-text: #5c7db3;
-  --accent-text-soft: #7185a8;
-  --accent-silver: #b7c4d9;
-  --accent-ring: rgba(113, 133, 168, 0.45);
+  /* Cover-Adaptive Dynamic Accent Tokens (Default: Refined Studio Taupe/Slate) */
+  --accent-rgb: 163, 154, 142;
+  --accent-color: #a39a8e;
+  --accent-hover: #b5aca0;
+  --accent-deep: #7b7369;
+  --accent-soft: rgba(163, 154, 142, 0.16);
+  --accent-border: rgba(163, 154, 142, 0.36);
+  --accent-ring: rgba(163, 154, 142, 0.42);
+  --accent-text: #c2b9ad;
+  --accent-text-soft: #a39a8e;
+  --accent-foreground: #161618;
 
   --scroll-thumb: rgba(255, 255, 255, 0.16);
   --scroll-thumb-hover: rgba(255, 255, 255, 0.36);
@@ -68,49 +88,51 @@
 }
 
 [data-theme="light"] {
-  /* Light Mode — Alabaster Marble Studio */
-  --bg-base: #e8edf4;
-  --bg-panel: #ffffff;
-  --bg-elevated: #f1f4f9;
-  --bg-card: #f6f8fb;
-  --bg-hover: #e2e8f0;
-  --bg-glass: rgba(255, 255, 255, 0.78);
-  --bg-glass-strong: rgba(255, 255, 255, 0.92);
-  --bg-overlay: rgba(15, 23, 42, 0.48);
-  --bg-tooltip: #ffffff;
-  --bg-badge-neutral: rgba(15, 23, 42, 0.07);
+  /* Light Mode — Soft Low-Glare Warm Studio Paper (Zero Pure #FFFFFF Glare) */
+  --bg-base: #e6e2da;
+  --bg-panel: #efece6;
+  --bg-elevated: #e2ddd4;
+  --bg-card: #f5f3ee;
+  --bg-hover: #e7e3db;
+  --bg-glass: rgba(239, 236, 230, 0.84);
+  --bg-glass-strong: rgba(239, 236, 230, 0.94);
+  --bg-overlay: rgba(28, 26, 23, 0.48);
+  --bg-tooltip: #f5f3ee;
+  --bg-badge-neutral: rgba(28, 26, 23, 0.07);
 
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-subdued: #64748b;
+  --text-primary: #1c1b18;
+  --text-secondary: #5c5851;
+  --text-subdued: #7d786f;
 
-  --border-panel: rgba(15, 23, 42, 0.08);
-  --border-subtle: rgba(15, 23, 42, 0.08);
-  --border-strong: rgba(15, 23, 42, 0.16);
-  --progress-track: #cbd5e1;
+  --border-panel: rgba(28, 26, 23, 0.10);
+  --border-subtle: rgba(28, 26, 23, 0.10);
+  --border-strong: rgba(28, 26, 23, 0.18);
+  --progress-track: #cfc9be;
 
-  --pill-primary-bg: #0f172a;
-  --pill-primary-fg: #ffffff;
-  --pill-primary-hover: #1e293b;
+  --pill-primary-bg: #1c1b18;
+  --pill-primary-fg: #f5f3ee;
+  --pill-primary-hover: #302e29;
 
-  /* Signature Deep Navy Blue Accents (high contrast on light surfaces) */
-  --accent-navy-deep: #0a1024;
-  --accent-navy: #1a2751;
-  --accent-navy-mid: #28427b;
-  --accent-navy-hover: #344879;
-  --accent-text: #1a2751;
-  --accent-text-soft: #28427b;
-  --accent-silver: #94a3b8;
-  --accent-ring: rgba(26, 39, 81, 0.35);
+  /* Cover-Adaptive Dynamic Accent Tokens (Default: Deep Studio Charcoal-Taupe) */
+  --accent-rgb: 94, 88, 79;
+  --accent-color: #5e584f;
+  --accent-hover: #4c473f;
+  --accent-deep: #423e37;
+  --accent-soft: rgba(94, 88, 79, 0.12);
+  --accent-border: rgba(94, 88, 79, 0.28);
+  --accent-ring: rgba(94, 88, 79, 0.35);
+  --accent-text: #4b463f;
+  --accent-text-soft: #666056;
+  --accent-foreground: #f8f8f8;
 
-  --scroll-thumb: rgba(15, 23, 42, 0.18);
-  --scroll-thumb-hover: rgba(15, 23, 42, 0.38);
-  --panel-shadow: 0 8px 26px rgba(15, 23, 42, 0.07);
+  --scroll-thumb: rgba(28, 26, 23, 0.18);
+  --scroll-thumb-hover: rgba(28, 26, 23, 0.36);
+  --panel-shadow: 0 8px 26px rgba(28, 26, 23, 0.08);
 
-  /* Adaptive Artwork Gradient Defaults (Light) */
-  --ambient-dominant: #f6f8fb;
-  --ambient-accent: #eaf0f8;
-  --ambient-deep: #e8edf4;
+  /* Adaptive Artwork Gradient Defaults (Warm Paper) */
+  --ambient-dominant: #efece6;
+  --ambient-accent: #e7e3db;
+  --ambient-deep: #e6e2da;
 }
 
 @theme inline {
@@ -156,8 +178,8 @@
   }
 
   ::selection {
-    background-color: #344879;
-    color: #f2f4f8;
+    background-color: var(--accent-color);
+    color: var(--accent-foreground);
   }
 
   img,
@@ -191,7 +213,48 @@
       background-color 220ms ease;
   }
 
-  /* 100% Offline Subtle Marble Panel Texture (Obsidian in Dark / Alabaster in Light) */
+  /* Cover-adaptive solid accent pill / button / active control */
+  .adaptive-accent {
+    background-color: var(--accent-color);
+    color: var(--accent-foreground);
+    transition:
+      --accent-color 350ms ease,
+      --accent-hover 350ms ease,
+      --accent-deep 350ms ease,
+      background-color 350ms ease,
+      color 350ms ease,
+      border-color 350ms ease,
+      filter 180ms ease,
+      transform 180ms ease,
+      box-shadow 220ms ease;
+  }
+
+  .adaptive-accent:hover:not(:disabled) {
+    background-color: var(--accent-hover);
+  }
+
+  /* Subtle translucent cover-adaptive active badge / tab / button */
+  .adaptive-accent-soft {
+    background-color: var(--accent-soft);
+    color: var(--accent-text);
+    border-color: var(--accent-border);
+    transition:
+      background-color 350ms ease,
+      color 350ms ease,
+      border-color 350ms ease;
+  }
+
+  /* Preserved strictly for the circular StudioFlow brand emblem logo in TopBar */
+  .brand-emblem {
+    background-color: #1a2751;
+    background-image:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220' viewBox='0 0 220 220'%3E%3Cdefs%3E%3Cfilter id='bm'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.025 0.04' numOctaves='3' seed='11'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='220' height='220' filter='url(%23bm)' opacity='0.16'/%3E%3Cg fill='none' stroke='%23B7C4D9' stroke-linecap='round'%3E%3Cpath d='M-15 65 C 45 45, 90 105, 155 70 S 210 40, 240 60' stroke-width='1.5' opacity='0.34'/%3E%3Cpath d='M-10 155 C 55 130, 110 185, 175 140 S 215 120, 235 135' stroke-width='1.1' opacity='0.28'/%3E%3Cpath d='M35 -10 C 70 55, 125 110, 180 230' stroke-width='1.2' opacity='0.25'/%3E%3C/g%3E%3C/svg%3E"),
+      linear-gradient(135deg, #0a1024 0%, #1a2751 34%, #28427b 72%, #344879 100%);
+    background-size: cover, 100% 100%;
+    color: #f8fafc;
+  }
+
+  /* 100% Offline Subtle Panel Texture (Obsidian in Dark / Warm Matte Paper in Light) */
   .marble-panel,
   .marble-dark-panel {
     position: relative;
@@ -206,45 +269,28 @@
     border-radius: inherit;
     pointer-events: none;
     z-index: 0;
-    opacity: 0.085;
+    opacity: 0.075;
     mix-blend-mode: screen;
     background-size: 620px 620px, 100% 100%;
     background-repeat: repeat, no-repeat;
     background-image:
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600' viewBox='0 0 600 600'%3E%3Cdefs%3E%3Cfilter id='m' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.012 0.022' numOctaves='4' seed='7' result='n'/%3E%3CfeColorMatrix type='matrix' values='0.7 0 0 0 0  0 0.78 0 0 0  0 0 0.9 0 0  0 0 0 0.55 0' in='n' result='c'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='600' height='600' filter='url(%23m)' opacity='0.55'/%3E%3Cg fill='none' stroke='%23B7C4D9' stroke-linecap='round'%3E%3Cpath d='M-40 120 C 90 150, 170 65, 290 140 S 470 230, 640 185' stroke-width='1.4' opacity='0.55'/%3E%3Cpath d='M-20 340 C 120 290, 220 390, 360 320 S 510 260, 640 315' stroke-width='1.1' opacity='0.42'/%3E%3Cpath d='M40 -30 C 110 95, 195 190, 260 310 S 410 510, 520 630' stroke-width='1.6' opacity='0.48'/%3E%3Cpath d='M220 -20 C 260 110, 345 170, 415 290 S 520 450, 610 590' stroke-width='0.9' opacity='0.38'/%3E%3Cpath d='M-30 510 C 115 470, 210 545, 340 480 S 490 420, 630 475' stroke-width='1.2' opacity='0.4'/%3E%3C/g%3E%3C/svg%3E"),
-      radial-gradient(circle at 18% 12%, rgba(183, 196, 217, 0.22), transparent 55%);
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600' viewBox='0 0 600 600'%3E%3Cdefs%3E%3Cfilter id='m' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.012 0.022' numOctaves='4' seed='7' result='n'/%3E%3CfeColorMatrix type='matrix' values='0.78 0 0 0 0  0 0.76 0 0 0  0 0 0.74 0 0  0 0 0 0.5 0' in='n' result='c'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='600' height='600' filter='url(%23m)' opacity='0.5'/%3E%3Cg fill='none' stroke='%23C8C2B8' stroke-linecap='round'%3E%3Cpath d='M-40 120 C 90 150, 170 65, 290 140 S 470 230, 640 185' stroke-width='1.3' opacity='0.48'/%3E%3Cpath d='M-20 340 C 120 290, 220 390, 360 320 S 510 260, 640 315' stroke-width='1.0' opacity='0.38'/%3E%3Cpath d='M40 -30 C 110 95, 195 190, 260 310 S 410 510, 520 630' stroke-width='1.5' opacity='0.42'/%3E%3Cpath d='M220 -20 C 260 110, 345 170, 415 290 S 520 450, 610 590' stroke-width='0.9' opacity='0.34'/%3E%3Cpath d='M-30 510 C 115 470, 210 545, 340 480 S 490 420, 630 475' stroke-width='1.1' opacity='0.36'/%3E%3C/g%3E%3C/svg%3E"),
+      radial-gradient(circle at 18% 12%, rgba(var(--accent-rgb), 0.14), transparent 55%);
   }
 
   [data-theme="light"] .marble-panel::before,
   [data-theme="light"] .marble-dark-panel::before {
-    opacity: 0.085;
+    opacity: 0.06;
     mix-blend-mode: multiply;
     background-image:
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600' viewBox='0 0 600 600'%3E%3Cdefs%3E%3Cfilter id='ml' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.011 0.021' numOctaves='4' seed='9' result='n'/%3E%3CfeColorMatrix type='matrix' values='0.52 0 0 0 0  0 0.6 0 0 0  0 0 0.72 0 0  0 0 0 0.45 0' in='n' result='c'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='600' height='600' filter='url(%23ml)' opacity='0.45'/%3E%3Cg fill='none' stroke='%2394A3B8' stroke-linecap='round'%3E%3Cpath d='M-40 120 C 90 150, 170 65, 290 140 S 470 230, 640 185' stroke-width='1.6' opacity='0.65'/%3E%3Cpath d='M-20 340 C 120 290, 220 390, 360 320 S 510 260, 640 315' stroke-width='1.2' opacity='0.52'/%3E%3Cpath d='M40 -30 C 110 95, 195 190, 260 310 S 410 510, 520 630' stroke-width='1.7' opacity='0.55'/%3E%3Cpath d='M220 -20 C 260 110, 345 170, 415 290 S 520 450, 610 590' stroke-width='1.0' opacity='0.45'/%3E%3Cpath d='M-30 510 C 115 470, 210 545, 340 480 S 490 420, 630 475' stroke-width='1.3' opacity='0.48'/%3E%3C/g%3E%3C/svg%3E"),
-      radial-gradient(circle at 82% 8%, rgba(148, 163, 184, 0.2), transparent 55%);
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600' viewBox='0 0 600 600'%3E%3Cdefs%3E%3Cfilter id='ml' x='0' y='0' width='100%25' height='100%25'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.011 0.021' numOctaves='4' seed='9' result='n'/%3E%3CfeColorMatrix type='matrix' values='0.64 0 0 0 0  0 0.60 0 0 0  0 0 0.54 0 0  0 0 0 0.42 0' in='n' result='c'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='600' height='600' filter='url(%23ml)' opacity='0.42'/%3E%3Cg fill='none' stroke='%23A89F91' stroke-linecap='round'%3E%3Cpath d='M-40 120 C 90 150, 170 65, 290 140 S 470 230, 640 185' stroke-width='1.4' opacity='0.55'/%3E%3Cpath d='M-20 340 C 120 290, 220 390, 360 320 S 510 260, 640 315' stroke-width='1.1' opacity='0.44'/%3E%3Cpath d='M40 -30 C 110 95, 195 190, 260 310 S 410 510, 520 630' stroke-width='1.5' opacity='0.48'/%3E%3Cpath d='M220 -20 C 260 110, 345 170, 415 290 S 520 450, 610 590' stroke-width='0.9' opacity='0.38'/%3E%3Cpath d='M-30 510 C 115 470, 210 545, 340 480 S 490 420, 630 475' stroke-width='1.2' opacity='0.42'/%3E%3C/g%3E%3C/svg%3E"),
+      radial-gradient(circle at 82% 8%, rgba(var(--accent-rgb), 0.08), transparent 55%);
   }
 
   .marble-panel > *,
   .marble-dark-panel > * {
     position: relative;
     z-index: 1;
-  }
-
-  /* 100% Offline Deep Navy Blue Marble Finish for Hero Play Pill, Logo & Solid Blue Accents */
-  .marble-blue-accent {
-    background-color: #1a2751;
-    background-image:
-      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220' viewBox='0 0 220 220'%3E%3Cdefs%3E%3Cfilter id='bm'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.025 0.04' numOctaves='3' seed='11'/%3E%3C/filter%3E%3C/defs%3E%3Crect width='220' height='220' filter='url(%23bm)' opacity='0.16'/%3E%3Cg fill='none' stroke='%23B7C4D9' stroke-linecap='round'%3E%3Cpath d='M-15 65 C 45 45, 90 105, 155 70 S 210 40, 240 60' stroke-width='1.5' opacity='0.34'/%3E%3Cpath d='M-10 155 C 55 130, 110 185, 175 140 S 215 120, 235 135' stroke-width='1.1' opacity='0.28'/%3E%3Cpath d='M35 -10 C 70 55, 125 110, 180 230' stroke-width='1.2' opacity='0.25'/%3E%3C/g%3E%3C/svg%3E"),
-      linear-gradient(135deg, #0a1024 0%, #1a2751 34%, #28427b 72%, #344879 100%);
-    background-size: cover, 100% 100%;
-    transition:
-      filter 180ms ease,
-      transform 180ms ease,
-      box-shadow 180ms ease;
-  }
-
-  .marble-blue-accent:hover:not(:disabled) {
-    filter: brightness(1.16);
   }
 }
 
