@@ -311,6 +311,7 @@ export default function StudioFlowApp() {
       centerScrollRef.current.scrollTop = 0;
     }
     setScrolledPastHero(false);
+    setRenamingActiveGenre(false);
   }, [activeView, isLyricsOpen, isChordsOpen, isStemsOpen, isSheetOpen]);
 
   const clampLeftWidth = useCallback(
@@ -398,6 +399,15 @@ export default function StudioFlowApp() {
     if (activeView.type !== "artist") return null;
     return artists.find((a) => a.key === activeView.artistKey) ?? null;
   }, [activeView, artists]);
+
+  const activeGenreSummary = useMemo(() => {
+    if (activeView.type !== "genre") return null;
+    const key = activeView.genreName.trim().toLowerCase();
+    return genres.find((g) => g.name.trim().toLowerCase() === key) ?? null;
+  }, [activeView, genres]);
+
+  const [renamingActiveGenre, setRenamingActiveGenre] = useState(false);
+  const [activeGenreRenameValue, setActiveGenreRenameValue] = useState("");
 
   const activeJobsCount = useMemo(
     () => jobs.filter(isActiveJob).length,
@@ -955,9 +965,16 @@ export default function StudioFlowApp() {
   ) => {
     try {
       const updated = await api.updateTrack(trackId, payload);
-      setTracks((prev) =>
-        prev.map((t) => (t.id === updated.id ? updated : t))
-      );
+      setTracks((prev) => {
+        if (
+          activeView.type === "genre" &&
+          (updated.genre ?? "").trim().toLowerCase() !==
+            activeView.genreName.trim().toLowerCase()
+        ) {
+          return prev.filter((t) => t.id !== updated.id);
+        }
+        return prev.map((t) => (t.id === updated.id ? updated : t));
+      });
       syncTrackUpdate(updated);
       await Promise.all([fetchArtists(), fetchGenres()]);
       showToast("Track metadata updated.", "success");
@@ -969,6 +986,164 @@ export default function StudioFlowApp() {
       throw err;
     }
   };
+
+  const handleMoveTrackGenre = useCallback(
+    async (track: Track, targetGenre: string) => {
+      const cleaned = targetGenre.trim();
+      if (!cleaned) return;
+
+      const optimisticTrack: Track = {
+        ...track,
+        genre: cleaned,
+        genre_confidence: 1.0,
+        genre_source: "manual",
+      };
+
+      setTracks((prev) => {
+        if (
+          activeView.type === "genre" &&
+          cleaned.toLowerCase() !== activeView.genreName.trim().toLowerCase()
+        ) {
+          return prev.filter((t) => t.id !== track.id);
+        }
+        return prev.map((t) => (t.id === track.id ? optimisticTrack : t));
+      });
+      syncTrackUpdate(optimisticTrack);
+
+      try {
+        const updated = await api.updateTrack(track.id, { genre: cleaned });
+        const finalGenre = updated.genre ?? cleaned;
+        setTracks((prev) => {
+          if (
+            activeView.type === "genre" &&
+            finalGenre.toLowerCase() !==
+              activeView.genreName.trim().toLowerCase()
+          ) {
+            return prev.filter((t) => t.id !== updated.id);
+          }
+          return prev.map((t) => (t.id === updated.id ? updated : t));
+        });
+        syncTrackUpdate(updated);
+        showToast(`Moved to ${finalGenre} — AI will learn from this`, "success");
+        await fetchGenres();
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Failed to move track genre.",
+          "error"
+        );
+        await Promise.all([fetchTracks(), fetchGenres()]);
+      }
+    },
+    [activeView, fetchGenres, fetchTracks, showToast, syncTrackUpdate]
+  );
+
+  const handleCreateGenre = useCallback(
+    async (name: string) => {
+      try {
+        const created = await api.createGenre(name);
+        await fetchGenres();
+        showToast(`Added genre "${created.name}".`, "success");
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Failed to create genre.",
+          "error"
+        );
+        throw err;
+      }
+    },
+    [fetchGenres, showToast]
+  );
+
+  const handleRenameGenre = useCallback(
+    async (genreId: string, newName: string) => {
+      try {
+        const res = await api.renameGenre(genreId, newName);
+        if (
+          activeView.type === "genre" &&
+          activeView.genreName.trim().toLowerCase() ===
+            res.previous_name.trim().toLowerCase()
+        ) {
+          setActiveView({ type: "genre", genreName: res.genre.name });
+        }
+        setTracks((prev) =>
+          prev.map((t) =>
+            (t.genre ?? "").trim().toLowerCase() ===
+            res.previous_name.trim().toLowerCase()
+              ? { ...t, genre: res.genre.name }
+              : t
+          )
+        );
+        if (
+          currentTrack &&
+          (currentTrack.genre ?? "").trim().toLowerCase() ===
+            res.previous_name.trim().toLowerCase()
+        ) {
+          syncTrackUpdate({ ...currentTrack, genre: res.genre.name });
+        }
+        await fetchGenres();
+        showToast(`Renamed genre to "${res.genre.name}".`, "success");
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Failed to rename genre.",
+          "error"
+        );
+        throw err;
+      }
+    },
+    [activeView, currentTrack, fetchGenres, showToast, syncTrackUpdate]
+  );
+
+  const handleDeleteGenre = useCallback(
+    async (genreId: string, genreName: string) => {
+      const confirmed = window.confirm(
+        `Remove genre "${genreName}" from your list? Your audio files will remain in your Library and any songs in this genre will become unclassified.`
+      );
+      if (!confirmed) return;
+      try {
+        await api.deleteGenre(genreId);
+        if (
+          activeView.type === "genre" &&
+          activeView.genreName.trim().toLowerCase() ===
+            genreName.trim().toLowerCase()
+        ) {
+          setActiveView({ type: "genres" });
+        }
+        setTracks((prev) =>
+          prev.map((t) =>
+            (t.genre ?? "").trim().toLowerCase() ===
+            genreName.trim().toLowerCase()
+              ? {
+                  ...t,
+                  genre: null,
+                  genre_confidence: null,
+                  genre_source: null,
+                }
+              : t
+          )
+        );
+        if (
+          currentTrack &&
+          (currentTrack.genre ?? "").trim().toLowerCase() ===
+            genreName.trim().toLowerCase()
+        ) {
+          syncTrackUpdate({
+            ...currentTrack,
+            genre: null,
+            genre_confidence: null,
+            genre_source: null,
+          });
+        }
+        await fetchGenres();
+        showToast(`Removed genre "${genreName}".`, "info");
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Failed to remove genre.",
+          "error"
+        );
+      }
+    },
+    [activeView, currentTrack, fetchGenres, showToast, syncTrackUpdate]
+  );
 
   const handleDeleteTrack = async (track: Track) => {
     const confirmed = window.confirm(
@@ -1483,6 +1658,9 @@ export default function StudioFlowApp() {
                 }}
                 onPlayGenre={(genreName) => void handlePlayGenre(genreName)}
                 onAutoClassify={(force) => void handleAutoClassifyGenres(force)}
+                onCreateGenre={handleCreateGenre}
+                onRenameGenre={handleRenameGenre}
+                onDeleteGenre={handleDeleteGenre}
               />
             </div>
           ) : (
@@ -1728,6 +1906,82 @@ export default function StudioFlowApp() {
                         </>
                       )}
 
+                      {activeView.type === "genre" && activeGenreSummary?.id && (
+                        <>
+                          {renamingActiveGenre ? (
+                            <form
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                const next = activeGenreRenameValue.trim();
+                                if (!next) return;
+                                await handleRenameGenre(
+                                  activeGenreSummary.id!,
+                                  next
+                                );
+                                setRenamingActiveGenre(false);
+                              }}
+                              className="inline-flex items-center gap-1.5"
+                            >
+                              <input
+                                type="text"
+                                autoFocus
+                                maxLength={100}
+                                value={activeGenreRenameValue}
+                                onChange={(e) =>
+                                  setActiveGenreRenameValue(e.target.value)
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Escape") {
+                                    setRenamingActiveGenre(false);
+                                  }
+                                }}
+                                className="w-44 select-text rounded-full border border-[var(--accent-text)] bg-[var(--bg-card)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] outline-none"
+                              />
+                              <button
+                                type="submit"
+                                className="rounded-full bg-[var(--pill-primary-bg)] px-3 py-1.5 text-xs font-bold text-[var(--pill-primary-fg)]"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRenamingActiveGenre(false)}
+                                className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glass)] px-2.5 py-1.5 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                              >
+                                Cancel
+                              </button>
+                            </form>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveGenreRenameValue(activeGenreSummary.name);
+                                setRenamingActiveGenre(true);
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glass)] px-3.5 py-2 text-xs font-semibold text-[var(--text-secondary)] backdrop-blur-md transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                              <span>Rename</span>
+                            </button>
+                          )}
+                          {genres.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleDeleteGenre(
+                                  activeGenreSummary.id!,
+                                  activeGenreSummary.name
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glass)] px-3.5 py-2 text-xs font-semibold text-[var(--text-secondary)] backdrop-blur-md transition-colors hover:border-red-500/35 hover:bg-red-500/15 hover:text-red-500"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Remove</span>
+                            </button>
+                          )}
+                        </>
+                      )}
+
                       {filterLabel && activeView.type === "library" && (
                         <button
                           type="button"
@@ -1845,16 +2099,19 @@ export default function StudioFlowApp() {
                   <TrackList
                     tracks={displayedTracks}
                     playlists={playlists}
+                    genres={genres}
                     contextLabel={currentViewTitle}
                     activePlaylistId={
                       activeView.type === "playlist"
                         ? activeView.playlistId
                         : undefined
                     }
+                    isGenreView={activeView.type === "genre"}
                     stickyHeaderOffsetClass="top-14"
                     isScrolled={scrolledPastHero}
                     onSelectArtist={openArtistByName}
                     onSelectGenre={openGenreByName}
+                    onMoveTrackGenre={handleMoveTrackGenre}
                     onToggleLike={(trackId) => void handleToggleLike(trackId)}
                     onEditTrack={(track) => setEditingTrack(track)}
                     onDeleteTrack={handleDeleteTrack}
@@ -1899,11 +2156,13 @@ export default function StudioFlowApp() {
           jobs={jobs}
           activeJobsCount={activeJobsCount}
           playlists={playlists}
+          genres={genres}
           onSelectTab={setRightPanelTab}
           onClose={() => setRightPanelOpen(false)}
           onEditTrack={(track) => setEditingTrack(track)}
           onSelectArtist={openArtistByName}
           onSelectGenre={openGenreByName}
+          onMoveTrackGenre={handleMoveTrackGenre}
           onToggleLike={(trackId) => void handleToggleLike(trackId)}
           onAddToPlaylist={handleAddToPlaylist}
           onOpenCreatePlaylist={(trackId) => openCreatePlaylistModal(trackId)}
@@ -1933,6 +2192,7 @@ export default function StudioFlowApp() {
       {/* Modals */}
       <EditMetadataModal
         track={editingTrack}
+        availableGenres={genres.map((g) => g.name)}
         onClose={() => setEditingTrack(null)}
         onSave={handleSaveMetadata}
       />

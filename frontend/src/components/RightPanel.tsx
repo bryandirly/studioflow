@@ -23,7 +23,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import type { Job, JobStatus, Playlist, Track } from "@/types/studioflow";
+import type { GenreSummary, Job, JobStatus, Playlist, Track } from "@/types/studioflow";
 import { usePlayer } from "@/context/PlayerContext";
 import { useTheme } from "@/context/ThemeContext";
 import { getCoverUrl } from "@/lib/api";
@@ -40,6 +40,7 @@ import {
 import { ArtistLinks } from "@/components/ArtistLinks";
 import { QueueCoverStack } from "@/components/QueueCoverStack";
 import { Tooltip } from "@/components/Tooltip";
+import { WrongGenrePopover } from "@/components/WrongGenrePopover";
 
 export type RightPanelTab = "now_playing" | "queue" | "downloads";
 
@@ -51,11 +52,13 @@ interface RightPanelProps {
   jobs: Job[];
   activeJobsCount: number;
   playlists?: Playlist[];
+  genres?: GenreSummary[];
   onSelectTab: (tab: RightPanelTab) => void;
   onClose: () => void;
   onEditTrack: (track: Track) => void;
   onSelectArtist?: (artistName: string) => void;
   onSelectGenre?: (genreName: string) => void;
+  onMoveTrackGenre?: (track: Track, targetGenre: string) => Promise<void>;
   onToggleLike?: (trackId: string) => void;
   onAddToPlaylist?: (playlistId: string, trackId: string) => Promise<void>;
   onOpenCreatePlaylist?: (initialTrackId?: string) => void;
@@ -108,11 +111,13 @@ export function RightPanel({
   jobs,
   activeJobsCount,
   playlists = [],
+  genres = [],
   onSelectTab,
   onClose,
   onEditTrack,
   onSelectArtist,
   onSelectGenre,
+  onMoveTrackGenre,
   onToggleLike,
   onAddToPlaylist,
   onOpenCreatePlaylist,
@@ -279,9 +284,12 @@ export function RightPanel({
                 />
 
                 {/* Track Title, Clickable Individual Artists & Like Toggle */}
-                <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start justify-between gap-2.5">
                   <div className="min-w-0 flex-1">
-                    <h3 className="truncate text-xl font-bold tracking-[-0.02em] text-[var(--text-primary)]">
+                    <h3
+                      title={currentTrack.title}
+                      className="line-clamp-2 text-lg font-bold leading-snug tracking-[-0.02em] text-[var(--text-primary)]"
+                    >
                       {currentTrack.title}
                     </h3>
                     <ArtistLinks
@@ -290,8 +298,8 @@ export function RightPanel({
                       className="mt-0.5 text-sm font-medium text-[var(--text-secondary)]"
                     />
                   </div>
-                  <div className="mt-0.5 flex shrink-0 items-center gap-1">
-                    {onToggleLike && (
+                  {onToggleLike && (
+                    <div className="mt-0.5 shrink-0">
                       <Tooltip
                         content={
                           currentTrack.is_liked
@@ -318,15 +326,8 @@ export function RightPanel({
                           />
                         </button>
                       </Tooltip>
-                    )}
-                    <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glass)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] backdrop-blur-md">
-                      {currentTrack.source_type === "youtube"
-                        ? "YouTube"
-                        : currentTrack.source_type === "spotify"
-                          ? "Spotify"
-                          : "Local"}
-                    </span>
-                  </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Compact Lyrics Preview Card (when lyrics exist for active track) */}
@@ -478,35 +479,56 @@ export function RightPanel({
 
                   <dl className="mt-3 space-y-2 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="text-[var(--text-secondary)]">Album</dt>
-                      <dd className="truncate font-medium text-[var(--text-primary)]">
+                      <dt className="shrink-0 text-[var(--text-secondary)]">Album</dt>
+                      <dd
+                        title={currentTrack.album}
+                        className="truncate font-medium text-[var(--text-primary)]"
+                      >
                         {currentTrack.album}
                       </dd>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="text-[var(--text-secondary)]">Genre</dt>
-                      <dd className="truncate font-medium text-[var(--text-primary)]">
+                      <dt className="shrink-0 text-[var(--text-secondary)]">Genre</dt>
+                      <dd className="flex min-w-0 items-center justify-end gap-1.5 font-medium text-[var(--text-primary)]">
                         {currentTrack.genre ? (
                           onSelectGenre ? (
                             <button
                               type="button"
                               onClick={() => onSelectGenre(currentTrack.genre!)}
-                              className="hover:text-[var(--accent-text)] hover:underline"
+                              className="truncate hover:text-[var(--accent-text)] hover:underline"
                             >
                               {currentTrack.genre}
                             </button>
                           ) : (
-                            currentTrack.genre
+                            <span className="truncate">{currentTrack.genre}</span>
                           )
                         ) : (
                           <span className="text-[var(--text-subdued)]">
                             Unclassified
                           </span>
                         )}
+                        {onMoveTrackGenre && (
+                          <WrongGenrePopover
+                            track={currentTrack}
+                            genres={genres}
+                            onMoveTrackGenre={onMoveTrackGenre}
+                            variant="inline-link"
+                          />
+                        )}
                       </dd>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <dt className="text-[var(--text-secondary)]">Duration</dt>
+                      <dt className="shrink-0 text-[var(--text-secondary)]">Source</dt>
+                      <dd className="font-medium text-[var(--text-primary)]">
+                        {currentTrack.source_type === "youtube"
+                          ? "YouTube"
+                          : currentTrack.source_type === "spotify"
+                            ? "Spotify"
+                            : "Local File"}
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <dt className="shrink-0 text-[var(--text-secondary)]">Duration</dt>
                       <dd className="font-medium tabular-nums text-[var(--text-primary)]">
                         {formatTime(currentTrack.duration_sec)}
                       </dd>
@@ -692,19 +714,20 @@ export function RightPanel({
                               )}
                             </div>
                             <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <p className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                                  {item.track.title}
-                                </p>
+                              <p
+                                title={item.track.title}
+                                className="truncate text-xs font-semibold text-[var(--text-primary)]"
+                              >
+                                {item.track.title}
+                              </p>
+                              <div className="flex min-w-0 items-center gap-1 text-[11px] text-[var(--text-secondary)]">
+                                <span className="truncate">{item.track.artist}</span>
                                 {item.source === "user" && (
-                                  <span className="shrink-0 rounded-full bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[var(--accent-text)]">
-                                    Queued
+                                  <span className="shrink-0 text-[10px] font-semibold text-[var(--accent-text)]">
+                                    · Queued
                                   </span>
                                 )}
                               </div>
-                              <p className="truncate text-[11px] text-[var(--text-secondary)]">
-                                {item.track.artist}
-                              </p>
                             </div>
                             <span className="shrink-0 text-[11px] tabular-nums text-[var(--text-secondary)]">
                               {formatTime(item.track.duration_sec)}

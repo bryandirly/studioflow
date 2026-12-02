@@ -26,6 +26,7 @@ Architecture:
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import logging
 from pathlib import Path
 import re
@@ -33,6 +34,7 @@ import sqlite3
 import subprocess
 import threading
 from typing import Any, Optional
+import uuid
 
 from app.config import MODELS_CLAP_DIR, configure_model_cache_env, ensure_storage_dirs, resolve_storage_path
 from app.database import db_session
@@ -73,20 +75,20 @@ _GENRE_CLAP_PROMPTS: dict[str, tuple[str, str]] = {
         "contemporary radio pop music with melodic chorus and clean drums",
     ),
     "Heartbreak / Sad": (
-        "sad melancholic heartbreak ballad song with emotional slow vocals and sorrowful piano",
-        "mournful bittersweet emotional ballad about breakup and longing",
+        "sad melancholic heartbreak pop ballad with emotional solo singing voice sorrowful piano and longing melody",
+        "emotional breakup ballad song with slow heartfelt vocals gentle piano strings and bittersweet mood",
     ),
     "Romantic / Chill": (
-        "warm romantic chill love song with gentle tender vocals and relaxed mellow atmosphere",
-        "soft intimate romantic slow jam with soothing warm arrangement",
+        "warm romantic pop love song ballad with tender intimate solo vocals soft piano or acoustic guitar",
+        "gentle soothing romantic love ballad with relaxed mellow tempo and sweet heartfelt vocal delivery",
     ),
     "K-Drama OST": (
         "Korean drama television soundtrack ballad with expressive emotional vocals and lush strings",
         "melodic Korean OST piano and strings ballad from a romantic drama",
     ),
     "Worship / Praise": (
-        "contemporary Christian worship and praise anthem with uplifting choir reverent vocals and soaring pads",
-        "live church gospel worship song with emotional praise chorus and electric guitar swells",
+        "church congregational gospel choir singing Christian hallelujah praise hymn with pipe organ and tambourine",
+        "live Sunday church worship congregation singing praise anthem with gospel choir harmonies and church band",
     ),
     "Soundtrack / Cinematic": (
         "epic cinematic film score soundtrack with orchestral strings brass and dramatic swells",
@@ -101,8 +103,8 @@ _GENRE_CLAP_PROMPTS: dict[str, tuple[str, str]] = {
         "smooth jazz lounge or neo-soul groove with swung drums and rich jazz harmony",
     ),
     "Acoustic / Folk": (
-        "acoustic folk singer-songwriter track with strummed acoustic guitar natural organic tone",
-        "unplugged acoustic ballad with fingerpicked guitar and intimate vocal",
+        "intimate acoustic cover or folk singer-songwriter track with acoustic guitar or solo piano and raw live vocal",
+        "unplugged live open-mic acoustic ballad with fingerpicked guitar soft piano and expressive natural voice",
     ),
     "Indie / Alternative": (
         "indie alternative rock pop song with atmospheric guitars warm bedroom production",
@@ -181,7 +183,7 @@ _HEARTBREAK_KEYWORDS = (
     "never meant to be", "walk away", "fade away", "empty bed", "regret",
     "patah hati", "air mata", "kehilangan", "menangis", "luka", "terluka",
     "sakit hati", "pergi", "bukan untukku", "berpisah", "tinggalkan",
-    "6, 8, 12", "6 8 12", "back at one",
+    "terlalu cinta", "long distance", "ldr", "6, 8, 12", "6 8 12", "back at one",
 )
 
 _ROMANTIC_KEYWORDS = (
@@ -189,6 +191,7 @@ _ROMANTIC_KEYWORDS = (
     "never felt this way", "forever with you", "hold me close", "my heart",
     "darling", "sweetheart", "romantic", "love you", "kamu yang kutunggu",
     "kutunggu", "cinta", "sayang", "kekasih", "bahagia bersamamu", "selamanya",
+    "change my love for you", "좋아해", "고백",
 )
 
 _RNB_ARTISTS = (
@@ -197,7 +200,7 @@ _RNB_ARTISTS = (
     "leehi", "lee hi", "glenn fredly", "raisa", "tulus", "afgan", "marcell",
     "yovie widianto", "khalid", "giveon", "bruno major", "h.e.r.", "ne-yo",
     "chris brown", "maria carey", "mariah carey", "whitney houston", "toni braxton",
-    "babymetal", "babyface", "kehlani", "summer walker", "bryson tiller",
+    "babyface", "kehlani", "summer walker", "bryson tiller", "rossa",
 )
 
 _clap_lock = threading.Lock()
@@ -217,6 +220,66 @@ def canonicalize_genre_name(raw_genre: Optional[str]) -> Optional[str]:
     if not cleaned:
         return None
     return _CURATED_GENRE_LOOKUP.get(cleaned.lower(), cleaned)
+
+
+def get_active_user_genres(conn: Optional[sqlite3.Connection] = None) -> list[str]:
+    """
+    Return the user's active customizable genre taxonomy from SQLite (`user_genres`),
+    ordered by `sort_order ASC, LOWER(name) ASC`. Falls back to `CURATED_GENRES` only
+    if the table has zero rows.
+    """
+    def _query(c: sqlite3.Connection) -> list[str]:
+        rows = c.execute(
+            """
+            SELECT name
+            FROM user_genres
+            WHERE name IS NOT NULL AND TRIM(name) != ''
+            ORDER BY sort_order ASC, LOWER(name) ASC
+            """
+        ).fetchall()
+        names = [str(r["name"]).strip() for r in rows if str(r["name"] or "").strip()]
+        return names if names else list(CURATED_GENRES)
+
+    if conn is not None:
+        return _query(conn)
+    with db_session() as session_conn:
+        return _query(session_conn)
+
+
+def ensure_user_genre_exists(conn: sqlite3.Connection, raw_genre: str) -> Optional[str]:
+    """
+    Ensure `raw_genre` exists in `user_genres` (case-insensitive) and return its
+    canonical stored name. Used when users manually type or move a track to a custom genre.
+    """
+    cleaned = (raw_genre or "").strip()
+    if not cleaned:
+        return None
+    existing = conn.execute(
+        "SELECT name FROM user_genres WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1",
+        (cleaned,),
+    ).fetchone()
+    if existing is not None:
+        return str(existing["name"]).strip()
+
+    canonical = canonicalize_genre_name(cleaned) or cleaned
+    max_order_row = conn.execute(
+        "SELECT COALESCE(MAX(sort_order), -1) AS max_order FROM user_genres"
+    ).fetchone()
+    next_order = int(max_order_row["max_order"] if max_order_row is not None else -1) + 1
+    is_curated = 1 if canonical.lower() in _CURATED_GENRE_LOOKUP else 0
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO user_genres (id, name, is_curated, sort_order, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (str(uuid.uuid4()), canonical, is_curated, next_order, now_iso),
+    )
+    stored = conn.execute(
+        "SELECT name FROM user_genres WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1",
+        (canonical,),
+    ).fetchone()
+    return str(stored["name"]).strip() if stored is not None else canonical
 
 
 def encode_embedding(vec: Any) -> bytes:
@@ -326,7 +389,7 @@ def compute_few_shot_memory_scores(
 
         raw_sim = 0.5 * centroid_sim + 0.5 * topk_sim
         sim_strength = float(max(0.0, min(1.0, (raw_sim - 0.20) / 0.80)))
-        alpha = min(0.55, 0.22 + 0.08 * (count - 1))
+        alpha = min(0.60, 0.28 + 0.09 * (count - 1))
         results[genre] = (alpha, sim_strength)
 
     return results
@@ -412,34 +475,90 @@ def blend_adaptive_genre_scores(
     target_embedding: Optional[Any] = None,
     manual_embeddings_by_genre: Optional[dict[str, list[Any]]] = None,
     artist_boosts: Optional[dict[str, float]] = None,
+    strict_candidates: bool = True,
 ) -> tuple[str, float, dict[str, float]]:
     """
     Combine base Zero-Shot CLAP/fallback + metadata context scores with Few-Shot
     Audio Embedding Memory and Individual Artist Affinity into final genre scores.
+
+    When `strict_candidates=True` (default), predictions are strictly restricted to
+    `candidate_genres` (the user's active `user_genres` taxonomy) so deleted genres
+    can never be predicted again while all active custom genres participate fully.
     """
-    # Ensure all genres referenced by memory or artist boosts are included as candidates
     ordered_genres: list[str] = []
-    seen_low: set[str] = set()
-    for g in (
+    active_lookup: dict[str, str] = {}
+
+    raw_source_list = (
         list(candidate_genres)
-        + list((manual_embeddings_by_genre or {}).keys())
-        + list((artist_boosts or {}).keys())
-    ):
-        canon = canonicalize_genre_name(g)
-        if not canon:
+        if (strict_candidates and candidate_genres)
+        else (
+            list(candidate_genres)
+            + list((manual_embeddings_by_genre or {}).keys())
+            + list((artist_boosts or {}).keys())
+        )
+    )
+    for g in raw_source_list:
+        cleaned = (g or "").strip()
+        if not cleaned:
             continue
-        low = canon.lower()
-        if low not in seen_low:
-            seen_low.add(low)
-            ordered_genres.append(canon)
+        low = cleaned.lower()
+        if low not in active_lookup:
+            active_lookup[low] = cleaned
+            ordered_genres.append(cleaned)
 
     if not ordered_genres:
         ordered_genres = list(CURATED_GENRES)
+        active_lookup = {g.lower(): g for g in ordered_genres}
+
+    # Normalize incoming dicts onto active_lookup keys (dropping inactive/deleted genres)
+    filtered_audio: dict[str, float] = {}
+    for g, val in (audio_scores or {}).items():
+        mapped = active_lookup.get((g or "").strip().lower())
+        if mapped:
+            filtered_audio[mapped] = float(val)
+
+    filtered_context: dict[str, float] = {}
+    for g, val in (context_boosts or {}).items():
+        mapped = active_lookup.get((g or "").strip().lower())
+        if mapped:
+            filtered_context[mapped] = filtered_context.get(mapped, 0.0) + float(val)
+
+    filtered_memory_vecs: dict[str, list[Any]] = {}
+    for g, vecs in (manual_embeddings_by_genre or {}).items():
+        mapped = active_lookup.get((g or "").strip().lower())
+        if mapped:
+            filtered_memory_vecs.setdefault(mapped, []).extend(vecs)
+
+    filtered_artist: dict[str, float] = {}
+    for g, boost in (artist_boosts or {}).items():
+        mapped = active_lookup.get((g or "").strip().lower())
+        if mapped:
+            filtered_artist[mapped] = max(filtered_artist.get(mapped, 0.0), float(boost))
+
+    # 2. Few-Shot Audio Embedding Memory blend (Centroid + Top-3 NN)
+    memory_scores = compute_few_shot_memory_scores(
+        target_embedding,
+        filtered_memory_vecs,
+    )
+
+    # Calibrated Worship / Praise guardrail:
+    # Prevent zero-shot CLAP from over-capturing generic piano/acoustic love ballads into
+    # "Worship / Praise" unless worship/gospel cues exist in metadata/lyrics/ID3 OR the
+    # user's adaptive memory / artist affinity actively corroborates Worship / Praise.
+    worship_key = active_lookup.get("worship / praise")
+    if worship_key and len(ordered_genres) > 1:
+        has_context_worship = filtered_context.get(worship_key, 0.0) >= 0.12
+        has_artist_worship = filtered_artist.get(worship_key, 0.0) >= 0.05
+        worship_mem = memory_scores.get(worship_key)
+        has_memory_worship = bool(worship_mem and worship_mem[1] >= 0.45)
+        if not (has_context_worship or has_artist_worship or has_memory_worship):
+            if worship_key in filtered_audio:
+                filtered_audio[worship_key] *= 0.35
 
     # 1. Normalized base probability distribution (Audio + Local Context)
     base_raw: dict[str, float] = {}
     for g in ordered_genres:
-        raw_val = audio_scores.get(g, 0.0) * audio_weight + context_boosts.get(g, 0.0)
+        raw_val = filtered_audio.get(g, 0.0) * audio_weight + filtered_context.get(g, 0.0)
         base_raw[g] = max(0.0, float(raw_val))
 
     base_total = sum(base_raw.values())
@@ -449,11 +568,6 @@ def blend_adaptive_genre_scores(
         uniform = 1.0 / len(ordered_genres)
         base_probs = {g: uniform for g in ordered_genres}
 
-    # 2. Few-Shot Audio Embedding Memory blend (Centroid + Top-3 NN)
-    memory_scores = compute_few_shot_memory_scores(
-        target_embedding,
-        manual_embeddings_by_genre or {},
-    )
     blended: dict[str, float] = {}
     for g in ordered_genres:
         if g in memory_scores:
@@ -463,12 +577,9 @@ def blend_adaptive_genre_scores(
             blended[g] = base_probs[g]
 
     # 3. Bounded Individual Artist Affinity prior
-    for g, boost in (artist_boosts or {}).items():
-        canon = canonicalize_genre_name(g)
-        if not canon:
-            continue
+    for g, boost in filtered_artist.items():
         clamped = min(MAX_ARTIST_AFFINITY_BOOST, max(0.0, float(boost)))
-        blended[canon] = blended.get(canon, 0.0) + clamped
+        blended[g] = blended.get(g, 0.0) + clamped
 
     total = sum(blended.values()) or 1.0
     normalized = {g: val / total for g, val in blended.items()}
@@ -929,9 +1040,13 @@ def _compute_context_boosts(
     elif any(kw in meta_blob for kw in _SOUNDTRACK_KEYWORDS):
         boosts["Soundtrack / Cinematic"] += 0.36
 
-    # 4. R&B / Soul artist cues
-    if any(rnb_art in artist_low for rnb_art in _RNB_ARTISTS):
+    # 4. R&B / Soul artist cues (also check title for "Artist - Song" YouTube uploads)
+    if any(rnb_art in artist_low or rnb_art in title.lower() for rnb_art in _RNB_ARTISTS):
         boosts["R&B / Soul"] += 0.24
+
+    # Live open-mic / acoustic cover cues
+    if any(w in meta_blob for w in ("open mic", "오픈마이크", "acoustic cover", "unplugged", "cover by")):
+        boosts["Acoustic / Folk"] += 0.14
 
     # 5. Heartbreak / Sad vs Romantic / Chill cues
     hb_hits = sum(1 for kw in _HEARTBREAK_KEYWORDS if kw in full_blob)
@@ -964,13 +1079,23 @@ def _load_manual_learning_memory(
     conn: sqlite3.Connection,
     *,
     exclude_track_id: str,
+    active_genres: Optional[list[str]] = None,
 ) -> tuple[dict[str, list[tuple[str, Any]]], list[tuple[str, str]], list[str]]:
     """
     Load the user's manual genre corrections from SQLite (excluding `exclude_track_id`):
     - `embeddings_by_model_and_genre`: `{embedding_model: [(canonical_genre, vec), ...]}`
     - `manual_artist_rows`: `[(raw_artist, canonical_genre), ...]`
     - `custom_genres`: ordered list of non-curated custom genre names
+
+    When `active_genres` is provided, only manual corrections belonging to currently
+    active `user_genres` are returned (and mapped to their exact active casing).
     """
+    active_lookup = (
+        {g.strip().lower(): g.strip() for g in active_genres if g and g.strip()}
+        if active_genres
+        else None
+    )
+
     rows = conn.execute(
         """
         SELECT artist, genre, audio_embedding, embedding_model
@@ -990,9 +1115,17 @@ def _load_manual_learning_memory(
     seen_custom_low: set[str] = set()
 
     for row in rows:
-        canon = canonicalize_genre_name(row["genre"])
-        if not canon:
+        raw_name = (row["genre"] or "").strip()
+        if not raw_name:
             continue
+        if active_lookup is not None:
+            canon = active_lookup.get(raw_name.lower())
+            if not canon:
+                continue
+        else:
+            canon = canonicalize_genre_name(raw_name)
+            if not canon:
+                continue
         low = canon.lower()
         if low not in _CURATED_GENRE_LOOKUP and low not in seen_custom_low:
             seen_custom_low.add(low)
@@ -1122,9 +1255,11 @@ def classify_track_genre(
                 (track_id,),
             ).fetchone()
 
-        manual_by_model, manual_artist_rows, custom_genres = _load_manual_learning_memory(
+        candidate_genres = get_active_user_genres(conn)
+        manual_by_model, manual_artist_rows, _ = _load_manual_learning_memory(
             conn,
             exclude_track_id=track_id,
+            active_genres=candidate_genres,
         )
 
     audio_path = resolve_storage_path(row["file_path"])
@@ -1141,7 +1276,6 @@ def classify_track_genre(
             detected_lang = lyrics_row["detected_language"]
 
     embedded_genre = _read_embedded_genre_tag(audio_path)
-    candidate_genres = list(CURATED_GENRES) + custom_genres
 
     # Reuse cached audio embedding if it already matches CLAP (avoids audio re-decode)
     cached_model = (row["embedding_model"] or "").strip()

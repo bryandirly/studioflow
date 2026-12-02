@@ -191,11 +191,34 @@ class ArtistSummary(BaseModel):
 
 
 class GenreSummary(BaseModel):
+    id: Optional[str] = None
     name: str
     track_count: int
     total_duration_sec: float
     cover_url: Optional[str] = None
     is_curated: bool = True
+
+
+class GenreCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+
+
+class GenreRenameRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+
+
+class GenreRenameResponse(BaseModel):
+    genre: GenreSummary
+    previous_name: str
+    updated_tracks: int = 0
+
+
+class GenreDeleteResponse(BaseModel):
+    deleted: bool = True
+    id: str
+    name: str
+    cleared_tracks: int = 0
+    reassigned_to: Optional[str] = None
 
 
 class GenresListResponse(BaseModel):

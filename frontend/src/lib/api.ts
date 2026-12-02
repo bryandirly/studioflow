@@ -6,6 +6,8 @@ import type {
   ChordMode,
   DownloadCreateResponse,
   GenreClassifyResponse,
+  GenreDeleteResponse,
+  GenreRenameResponse,
   GenresListResponse,
   GenreSummary,
   HealthResponse,
@@ -167,6 +169,31 @@ export const api = {
   },
 
   listGenreTaxonomy: () => requestJson<string[]>("/api/genres/taxonomy"),
+
+  createGenre: (name: string) =>
+    requestJson<GenreSummary>("/api/genres", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+
+  renameGenre: (genreId: string, name: string) =>
+    requestJson<GenreRenameResponse>(
+      `/api/genres/${encodeURIComponent(genreId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ name }),
+      }
+    ),
+
+  deleteGenre: (genreId: string, reassignTo?: string) => {
+    const qs = reassignTo?.trim()
+      ? `?reassign_to=${encodeURIComponent(reassignTo.trim())}`
+      : "";
+    return requestJson<GenreDeleteResponse>(
+      `/api/genres/${encodeURIComponent(genreId)}${qs}`,
+      { method: "DELETE" }
+    );
+  },
 
   classifyTrackGenre: (trackId: string, force = true) =>
     requestJson<GenreClassifyResponse>(

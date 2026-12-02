@@ -30,6 +30,7 @@ from app.services.cache_manager import (
 from app.services.genre_service import (
     auto_classify_genre_background,
     ensure_track_embedding_background,
+    ensure_user_genre_exists,
 )
 from app.services.lyrics import auto_fetch_lyrics_for_track
 from app.services.metadata import extract_audio_metadata
@@ -350,7 +351,8 @@ def update_track(
         if payload.genre is not None:
             cleaned_genre = payload.genre.strip()
             if cleaned_genre:
-                new_genre = cleaned_genre
+                canonical_genre = ensure_user_genre_exists(conn, cleaned_genre) or cleaned_genre
+                new_genre = canonical_genre
                 new_genre_conf = 1.0
                 new_genre_source = "manual"
                 if not bool(_row_get(existing, "has_embedding", 0)):

@@ -1,7 +1,18 @@
 "use client";
 
-import React, { useMemo } from "react";
-import { Loader2, Play, RefreshCw, Sparkles, Tag } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import {
+  Check,
+  Loader2,
+  Pencil,
+  Play,
+  Plus,
+  RefreshCw,
+  Sparkles,
+  Tag,
+  Trash2,
+  X,
+} from "lucide-react";
 import type { GenreSummary, Job } from "@/types/studioflow";
 import { formatTime } from "@/lib/format";
 import { Tooltip } from "@/components/Tooltip";
@@ -17,6 +28,9 @@ interface GenresViewProps {
   onSelectGenre: (genreName: string) => void;
   onPlayGenre: (genreName: string) => void;
   onAutoClassify: (force?: boolean) => void;
+  onCreateGenre?: (name: string) => Promise<void>;
+  onRenameGenre?: (genreId: string, newName: string) => Promise<void>;
+  onDeleteGenre?: (genreId: string, genreName: string) => Promise<void>;
 }
 
 export function GenresView({
@@ -30,7 +44,18 @@ export function GenresView({
   onSelectGenre,
   onPlayGenre,
   onAutoClassify,
+  onCreateGenre,
+  onRenameGenre,
+  onDeleteGenre,
 }: GenresViewProps) {
+  const [creatingOpen, setCreatingOpen] = useState(false);
+  const [newGenreName, setNewGenreName] = useState("");
+  const [creatingSubmitting, setCreatingSubmitting] = useState(false);
+
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [renameSubmitting, setRenameSubmitting] = useState(false);
+
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return genres;
@@ -38,9 +63,49 @@ export function GenresView({
   }, [genres, searchQuery]);
 
   const busy = Boolean(activeGenreJob || triggeringClassify);
+  const populatedCount = useMemo(
+    () => genres.filter((g) => g.track_count > 0).length,
+    [genres]
+  );
+
+  const handleCreateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = newGenreName.trim();
+    if (!cleaned || !onCreateGenre || creatingSubmitting) return;
+    setCreatingSubmitting(true);
+    try {
+      await onCreateGenre(cleaned);
+      setNewGenreName("");
+      setCreatingOpen(false);
+    } finally {
+      setCreatingSubmitting(false);
+    }
+  };
+
+  const handleRenameSubmit = async (
+    e: React.FormEvent,
+    genreId: string,
+    originalName: string
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const cleaned = renameValue.trim();
+    if (!cleaned || !onRenameGenre || renameSubmitting) return;
+    if (cleaned === originalName) {
+      setRenamingId(null);
+      return;
+    }
+    setRenameSubmitting(true);
+    try {
+      await onRenameGenre(genreId, cleaned);
+      setRenamingId(null);
+    } finally {
+      setRenameSubmitting(false);
+    }
+  };
 
   return (
-    <div className="px-5 pb-10 pt-6 sm:px-7 sm:pt-8">
+    <div className="@container px-5 pb-10 pt-6 sm:px-7 sm:pt-8">
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
@@ -51,7 +116,9 @@ export function GenresView({
           </h1>
           <p className="mt-1.5 text-sm tabular-nums text-[var(--text-secondary)]">
             {genres.length}{" "}
-            {genres.length === 1 ? "category" : "categories"} · 100% offline AI
+            {genres.length === 1 ? "active genre" : "active genres"}
+            {populatedCount > 0 ? ` (${populatedCount} with songs)` : ""} · 100%
+            offline AI
             {manualCorrectionCount > 0 ? (
               <span className="text-[var(--text-subdued)]">
                 {" "}
@@ -63,8 +130,21 @@ export function GenresView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onCreateGenre && (
+            <Tooltip content="Add a custom genre to your active list and offline AI classifier">
+              <button
+                type="button"
+                onClick={() => setCreatingOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-2 text-xs font-semibold text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>New Genre</span>
+              </button>
+            </Tooltip>
+          )}
+
           {aiClassifiedCount > 0 && (
-            <Tooltip content="Re-evaluate AI-tagged tracks using your manual corrections. Manually edited genres stay locked.">
+            <Tooltip content="Re-evaluate AI-tagged tracks using your active genre list & manual corrections. Manually edited genres stay locked.">
               <button
                 type="button"
                 disabled={busy}
@@ -77,7 +157,7 @@ export function GenresView({
             </Tooltip>
           )}
 
-          <Tooltip content="Classify untagged tracks offline using local AI audio & context analysis (preserves manual edits)">
+          <Tooltip content="Classify untagged tracks offline using your active genre list & local AI (preserves manual edits)">
             <button
               type="button"
               disabled={busy}
@@ -98,6 +178,49 @@ export function GenresView({
           </Tooltip>
         </div>
       </div>
+
+      {/* Inline Custom Genre Creator */}
+      {creatingOpen && onCreateGenre && (
+        <form
+          onSubmit={handleCreateSubmit}
+          className="mb-5 flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--border-panel)] bg-[var(--bg-card)]/90 px-4 py-3"
+        >
+          <Tag className="h-4 w-4 shrink-0 text-[var(--accent-text)]" />
+          <input
+            type="text"
+            autoFocus
+            maxLength={100}
+            value={newGenreName}
+            onChange={(e) => setNewGenreName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setCreatingOpen(false);
+                setNewGenreName("");
+              }
+            }}
+            placeholder="New genre name (e.g. J-Pop, 90s Ballad, Piano Solo)..."
+            className="min-w-[200px] flex-1 select-text rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-1.5 text-sm text-[var(--text-primary)] placeholder-[var(--text-subdued)] outline-none focus:border-[var(--accent-text)]"
+          />
+          <button
+            type="submit"
+            disabled={!newGenreName.trim() || creatingSubmitting}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[var(--pill-primary-bg)] px-4 py-1.5 text-xs font-bold text-[var(--pill-primary-fg)] transition-opacity hover:opacity-90 disabled:opacity-40"
+          >
+            {creatingSubmitting ? "Adding..." : "Add Genre"}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCreatingOpen(false);
+              setNewGenreName("");
+            }}
+            aria-label="Cancel creating genre"
+            className="rounded-full p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </form>
+      )}
 
       {activeGenreJob && (
         <div className="mb-5 rounded-2xl border border-[var(--border-panel)] bg-[var(--bg-glass-strong)] px-4 py-3">
@@ -129,12 +252,12 @@ export function GenresView({
           <h2 className="text-base font-bold text-[var(--text-primary)]">
             {searchQuery.trim()
               ? "No matching genres"
-              : "No genres assigned yet"}
+              : "No genres configured yet"}
           </h2>
           <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[var(--text-secondary)]">
             {searchQuery.trim()
               ? "Try a different search keyword."
-              : "Run Auto-Classify Genres to organize your library offline across 15 curated categories — from R&B / Soul and Worship / Praise to K-Drama OST and Heartbreak / Sad."}
+              : "Add a custom genre above or run Auto-Classify Genres to organize your library offline."}
           </p>
           {!searchQuery.trim() && (
             <button
@@ -153,52 +276,156 @@ export function GenresView({
           )}
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
-          {filtered.map((genre) => (
-            <div
-              key={genre.name}
-              onClick={() => onSelectGenre(genre.name)}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  onSelectGenre(genre.name);
-                }
-              }}
-              className="group relative flex cursor-pointer items-center gap-3.5 rounded-2xl border border-[var(--border-panel)] bg-[var(--bg-card)]/75 p-3.5 transition-all hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]/80"
-            >
-              <div className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
-                <Tag className="h-5 w-5 transition-opacity group-hover:opacity-0" />
-                <Tooltip content={`Play ${genre.name}`}>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onPlayGenre(genre.name);
-                    }}
-                    aria-label={`Play ${genre.name}`}
-                    className="marble-blue-accent absolute inset-0 flex items-center justify-center text-[#F2F4F8] opacity-0 transition-opacity group-hover:opacity-100"
-                  >
-                    <Play className="h-4 w-4 translate-x-[1px] fill-current" />
-                  </button>
-                </Tooltip>
-              </div>
+        <div className="grid grid-cols-1 gap-3.5 @[520px]:grid-cols-2 @[880px]:grid-cols-3 @[1180px]:grid-cols-4">
+          {filtered.map((genre) => {
+            const isRenaming = Boolean(genre.id && renamingId === genre.id);
+            const isEmpty = genre.track_count === 0;
+            return (
+              <div
+                key={genre.id ?? genre.name}
+                onClick={() => {
+                  if (!isRenaming) onSelectGenre(genre.name);
+                }}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (isRenaming) return;
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onSelectGenre(genre.name);
+                  }
+                }}
+                className={`group relative flex cursor-pointer items-center gap-3.5 rounded-2xl border border-[var(--border-panel)] bg-[var(--bg-card)]/75 p-3.5 transition-all hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)]/80 ${
+                  isEmpty ? "opacity-75 hover:opacity-100" : ""
+                }`}
+              >
+                <div className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]">
+                  <Tag
+                    className={`h-5 w-5 transition-opacity ${
+                      genre.track_count > 0 ? "group-hover:opacity-0" : ""
+                    }`}
+                  />
+                  {genre.track_count > 0 && (
+                    <Tooltip content={`Play ${genre.name}`}>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onPlayGenre(genre.name);
+                        }}
+                        aria-label={`Play ${genre.name}`}
+                        className="marble-blue-accent absolute inset-0 flex items-center justify-center text-[#F2F4F8] opacity-0 transition-opacity group-hover:opacity-100"
+                      >
+                        <Play className="h-4 w-4 translate-x-[1px] fill-current" />
+                      </button>
+                    </Tooltip>
+                  )}
+                </div>
 
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
-                  {genre.name}
-                </p>
-                <p className="mt-0.5 truncate text-xs tabular-nums text-[var(--text-secondary)]">
-                  {genre.track_count}{" "}
-                  {genre.track_count === 1 ? "song" : "songs"}
-                  {genre.total_duration_sec > 0
-                    ? ` • ${formatTime(genre.total_duration_sec)}`
-                    : ""}
-                </p>
+                <div className="min-w-0 flex-1">
+                  {isRenaming && genre.id ? (
+                    <form
+                      onSubmit={(e) =>
+                        void handleRenameSubmit(e, genre.id!, genre.name)
+                      }
+                      onClick={(e) => e.stopPropagation()}
+                      className="flex items-center gap-1"
+                    >
+                      <input
+                        type="text"
+                        autoFocus
+                        maxLength={100}
+                        value={renameValue}
+                        onChange={(e) => setRenameValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") {
+                            e.stopPropagation();
+                            setRenamingId(null);
+                          }
+                        }}
+                        className="min-w-0 flex-1 select-text rounded-lg border border-[var(--accent-text)] bg-[var(--bg-panel)] px-2 py-1 text-xs font-semibold text-[var(--text-primary)] outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!renameValue.trim() || renameSubmitting}
+                        aria-label="Save genre name"
+                        className="rounded-full p-1 text-[var(--accent-text)] hover:bg-[var(--bg-elevated)] disabled:opacity-40"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setRenamingId(null);
+                        }}
+                        aria-label="Cancel rename"
+                        className="rounded-full p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </form>
+                  ) : (
+                    <>
+                      <p
+                        title={genre.name}
+                        className="truncate text-sm font-semibold text-[var(--text-primary)]"
+                      >
+                        {genre.name}
+                      </p>
+                      <p className="mt-0.5 truncate text-xs tabular-nums text-[var(--text-secondary)]">
+                        {genre.track_count}{" "}
+                        {genre.track_count === 1 ? "song" : "songs"}
+                        {genre.total_duration_sec > 0
+                          ? ` • ${formatTime(genre.total_duration_sec)}`
+                          : ""}
+                      </p>
+                    </>
+                  )}
+                </div>
+
+                {/* Subtle Hover Rename / Remove Actions (floated so genre title never gets squeezed at rest) */}
+                {!isRenaming && genre.id && (onRenameGenre || onDeleteGenre) && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="pointer-events-none absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5 rounded-full bg-[var(--bg-hover)]/95 p-0.5 opacity-0 shadow-[-10px_0_12px_var(--bg-hover)] backdrop-blur-xs transition-opacity group-hover:pointer-events-auto group-hover:opacity-100"
+                  >
+                    {onRenameGenre && (
+                      <Tooltip content={`Rename ${genre.name}`}>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRenamingId(genre.id ?? null);
+                            setRenameValue(genre.name);
+                          }}
+                          aria-label={`Rename ${genre.name}`}
+                          className="rounded-full p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)]"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      </Tooltip>
+                    )}
+                    {onDeleteGenre && genres.length > 1 && (
+                      <Tooltip content={`Remove ${genre.name}`}>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void onDeleteGenre(genre.id!, genre.name);
+                          }}
+                          aria-label={`Remove ${genre.name}`}
+                          className="rounded-full p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-red-500/15 hover:text-red-500"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </Tooltip>
+                    )}
+                  </div>
+                )}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

@@ -270,15 +270,21 @@ function createMainWindow(iconPath) {
 
 async function bootAppServices() {
   const { frontendDir } = getResourcePaths();
-  sendSplashStatus({ message: "Starting audio engine..." });
+  // Milestone 1 (18%): splash window ready
+  sendSplashStatus({ progress: 0.18, stage: "window-ready" });
 
   try {
+    // Milestone 2 (45%): launching local Python / FastAPI audio engine
+    sendSplashStatus({ progress: 0.45, stage: "starting-engine" });
     const backend = await backendManager.start({
       dataDir: activeDataDir,
       preferredPort: 8000,
     });
     activeApiBaseUrl = backend.apiBaseUrl;
     activeRuntimeMode = backend.runtimeMode;
+
+    // Milestone 3 (78%): audio engine healthy, preparing library & static UI server
+    sendSplashStatus({ progress: 0.78, stage: "loading-library" });
 
     // In dev mode, load Next dev server if STUDIOFLOW_DEV_URL is passed; otherwise serve compiled static export
     let appUrl;
@@ -294,6 +300,10 @@ async function bootAppServices() {
       const uiBase = await startStaticUiServer(frontendDir);
       appUrl = `${uiBase}/?api=${encodeURIComponent(activeApiBaseUrl)}`;
     }
+
+    // Milestone 4 (100%): smooth completion + fade out into main StudioFlow workspace
+    sendSplashStatus({ progress: 1.0, stage: "ready", done: true });
+    await new Promise((resolve) => setTimeout(resolve, 260));
 
     if (mainWindow && !mainWindow.isDestroyed()) {
       await mainWindow.loadURL(appUrl);

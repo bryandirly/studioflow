@@ -1,6 +1,6 @@
 {
   "name": "studioflow",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "StudioFlow — Offline-first Musician Audio Player & AI Analysis Suite",
   "scripts": {

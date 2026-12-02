@@ -1,7 +1,9 @@
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import json
 import sqlite3
 from typing import Iterator
+import uuid
 
 from app.config import DB_PATH, ensure_storage_dirs, normalize_portable_storage_path
 
@@ -180,6 +182,22 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_track_sheets_track
                 ON track_sheets (track_id);
+
+            CREATE TABLE IF NOT EXISTS app_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS user_genres (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                is_curated INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_user_genres_sort
+                ON user_genres (sort_order ASC, name ASC);
             """
         )
 
@@ -345,6 +363,80 @@ def init_db() -> None:
 
         # Ensure all persisted file paths remain portable (relative to STUDIOFLOW_DATA_DIR)
         _migrate_portable_storage_paths(conn)
+
+        # One-time non-destructive seeding of customizable active genre taxonomy
+        _seed_user_genres_if_needed(conn)
+
+
+_DEFAULT_CURATED_GENRES: tuple[str, ...] = (
+    "Pop",
+    "Heartbreak / Sad",
+    "Romantic / Chill",
+    "K-Drama OST",
+    "Worship / Praise",
+    "Soundtrack / Cinematic",
+    "R&B / Soul",
+    "Jazz / Neo-Soul",
+    "Acoustic / Folk",
+    "Indie / Alternative",
+    "Rock",
+    "Classical / Instrumental",
+    "Hip-Hop / Rap",
+    "Electronic / Lo-Fi",
+    "Upbeat / Energetic",
+)
+
+
+def _seed_user_genres_if_needed(conn: sqlite3.Connection) -> None:
+    """
+    Seed `user_genres` exactly once (tracked via `app_meta`) with the 15 curated genres
+    plus any custom genres already assigned on existing tracks. Because seeding is guarded
+    by `app_meta`, genres intentionally removed by the user will never reappear on restart.
+    """
+    seeded = conn.execute(
+        "SELECT value FROM app_meta WHERE key = 'user_genres_seeded'"
+    ).fetchone()
+    if seeded is not None:
+        return
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    curated_low = {g.lower() for g in _DEFAULT_CURATED_GENRES}
+
+    for idx, name in enumerate(_DEFAULT_CURATED_GENRES):
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO user_genres (id, name, is_curated, sort_order, created_at)
+            VALUES (?, ?, 1, ?, ?)
+            """,
+            (str(uuid.uuid4()), name, idx, now_iso),
+        )
+
+    # Preserve any custom genres already present on existing tracks
+    existing_custom = conn.execute(
+        """
+        SELECT DISTINCT TRIM(genre) AS genre_name
+        FROM tracks
+        WHERE genre IS NOT NULL AND TRIM(genre) != ''
+        ORDER BY LOWER(TRIM(genre)) ASC
+        """
+    ).fetchall()
+    next_order = len(_DEFAULT_CURATED_GENRES)
+    for row in existing_custom:
+        name = str(row["genre_name"] or "").strip()
+        if not name or name.lower() in curated_low:
+            continue
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO user_genres (id, name, is_curated, sort_order, created_at)
+            VALUES (?, ?, 0, ?, ?)
+            """,
+            (str(uuid.uuid4()), name, next_order, now_iso),
+        )
+        next_order += 1
+
+    conn.execute(
+        "INSERT OR REPLACE INTO app_meta (key, value) VALUES ('user_genres_seeded', '1')"
+    )
 
 
 def _migrate_portable_storage_paths(conn: sqlite3.Connection) -> None:

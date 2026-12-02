@@ -281,7 +281,7 @@ export function SettingsView({ onLibraryFolderChanged }: SettingsViewProps) {
 
   const appVersionLabel = desktopInfo?.version
     ? `StudioFlow v${desktopInfo.version}`
-    : "StudioFlow v1.0.0";
+    : "StudioFlow v1.0.1";
 
   const updateSubtext = (() => {
     if (!desktopInfo?.isDesktop) {

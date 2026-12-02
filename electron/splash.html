@@ -5,87 +5,336 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>StudioFlow</title>
     <style>
+      @font-face {
+        font-family: "Figtree";
+        src: url("./assets/fonts/figtree-latin-400-normal.woff2") format("woff2");
+        font-weight: 400;
+        font-style: normal;
+        font-display: block;
+      }
+      @font-face {
+        font-family: "Figtree";
+        src: url("./assets/fonts/figtree-latin-500-normal.woff2") format("woff2");
+        font-weight: 500;
+        font-style: normal;
+        font-display: block;
+      }
+      @font-face {
+        font-family: "Figtree";
+        src: url("./assets/fonts/figtree-latin-600-normal.woff2") format("woff2");
+        font-weight: 600;
+        font-style: normal;
+        font-display: block;
+      }
+      @font-face {
+        font-family: "Figtree";
+        src: url("./assets/fonts/figtree-latin-700-normal.woff2") format("woff2");
+        font-weight: 700;
+        font-style: normal;
+        font-display: block;
+      }
+
       * {
         box-sizing: border-box;
         user-select: none;
         -webkit-user-select: none;
       }
+
       html,
       body {
         margin: 0;
         height: 100%;
         background: #0b0b0d;
-        color: #f3f4f6;
-        font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+        color: #f2f4f8;
+        font-family: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        font-variant-numeric: lining-nums;
+        font-feature-settings: "zero" 0, "lnum" 1;
+        -webkit-font-smoothing: antialiased;
         display: flex;
         align-items: center;
         justify-content: center;
         overflow: hidden;
       }
+
       .shell {
         width: 100%;
-        max-width: 440px;
-        padding: 32px;
+        max-width: 420px;
+        padding: 36px 28px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
         text-align: center;
+        opacity: 1;
+        transform: translateY(0);
+        transition: opacity 240ms ease, transform 240ms ease;
       }
-      .logo {
-        width: 56px;
-        height: 56px;
-        border-radius: 16px;
-        margin: 0 auto 18px;
+
+      .shell.leaving {
+        opacity: 0;
+        transform: translateY(-4px);
+      }
+
+      .emblem-stage {
+        position: relative;
+        width: 108px;
+        height: 108px;
         display: flex;
         align-items: center;
         justify-content: center;
-        background: linear-gradient(135deg, #0a1024 0%, #1a2751 45%, #28427b 100%);
-        border: 1px solid rgba(113, 133, 168, 0.35);
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+        margin-bottom: 24px;
       }
-      .logo img {
-        width: 34px;
-        height: 34px;
-      }
-      h1 {
-        margin: 0;
-        font-size: 20px;
-        font-weight: 700;
-        letter-spacing: -0.02em;
-      }
-      .status {
-        margin: 10px 0 0;
-        font-size: 13px;
-        color: #9ca3af;
-        line-height: 1.5;
-      }
-      .spinner {
-        width: 20px;
-        height: 20px;
-        margin: 22px auto 0;
-        border: 2px solid rgba(255, 255, 255, 0.14);
-        border-top-color: #7185a8;
+
+      .emblem-glow {
+        position: absolute;
+        inset: -26px;
         border-radius: 999px;
-        animation: spin 0.85s linear infinite;
+        background: radial-gradient(
+          circle,
+          rgba(45, 74, 140, 0.36) 0%,
+          rgba(30, 49, 102, 0.14) 48%,
+          rgba(11, 11, 13, 0) 74%
+        );
+        filter: blur(12px);
+        animation: ambientBreath 3.6s ease-in-out infinite;
+        pointer-events: none;
       }
-      @keyframes spin {
-        to {
-          transform: rotate(360deg);
+
+      @keyframes ambientBreath {
+        0%,
+        100% {
+          opacity: 0.72;
+          transform: scale(0.96);
+        }
+        50% {
+          opacity: 1;
+          transform: scale(1.06);
         }
       }
+
+      .emblem-svg {
+        position: relative;
+        z-index: 1;
+        width: 104px;
+        height: 104px;
+        filter: drop-shadow(0 16px 34px rgba(0, 0, 0, 0.56));
+      }
+
+      /* Direct acoustic wave animation on the 5 internal StudioFlow equalizer bars */
+      .sf-bar {
+        transform-box: fill-box;
+        transform-origin: center;
+        will-change: transform, opacity;
+      }
+
+      .sf-bar-1 {
+        animation: waveOuterA 1.55s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+        animation-delay: -0.1s;
+      }
+      .sf-bar-2 {
+        animation: waveInnerA 1.38s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+        animation-delay: -0.34s;
+      }
+      .sf-bar-3 {
+        animation: waveCenter 1.48s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+        animation-delay: -0.62s;
+      }
+      .sf-bar-4 {
+        animation: waveInnerB 1.42s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+        animation-delay: -0.88s;
+      }
+      .sf-bar-5 {
+        animation: waveOuterB 1.6s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+        animation-delay: -1.14s;
+      }
+
+      .shell.paused .sf-bar,
+      .shell.paused .emblem-glow,
+      .shell.paused .progress-track::after {
+        animation-play-state: paused;
+      }
+
+      @keyframes waveOuterA {
+        0%,
+        100% {
+          transform: scaleY(0.68);
+          opacity: 0.72;
+        }
+        42% {
+          transform: scaleY(1.42);
+          opacity: 0.94;
+        }
+        72% {
+          transform: scaleY(0.86);
+          opacity: 0.78;
+        }
+      }
+
+      @keyframes waveInnerA {
+        0%,
+        100% {
+          transform: scaleY(0.62);
+          opacity: 0.82;
+        }
+        46% {
+          transform: scaleY(1.12);
+          opacity: 1;
+        }
+        78% {
+          transform: scaleY(0.78);
+          opacity: 0.88;
+        }
+      }
+
+      @keyframes waveCenter {
+        0%,
+        100% {
+          transform: scaleY(0.64);
+          opacity: 0.88;
+        }
+        48% {
+          transform: scaleY(1.04);
+          opacity: 1;
+        }
+        76% {
+          transform: scaleY(0.76);
+          opacity: 0.93;
+        }
+      }
+
+      @keyframes waveInnerB {
+        0%,
+        100% {
+          transform: scaleY(0.66);
+          opacity: 0.82;
+        }
+        44% {
+          transform: scaleY(1.18);
+          opacity: 1;
+        }
+        74% {
+          transform: scaleY(0.8);
+          opacity: 0.88;
+        }
+      }
+
+      @keyframes waveOuterB {
+        0%,
+        100% {
+          transform: scaleY(0.72);
+          opacity: 0.72;
+        }
+        45% {
+          transform: scaleY(1.48);
+          opacity: 0.94;
+        }
+        75% {
+          transform: scaleY(0.88);
+          opacity: 0.78;
+        }
+      }
+
+      .brand {
+        margin: 0;
+        font-size: 21px;
+        font-weight: 700;
+        letter-spacing: -0.025em;
+        color: #f4f6fa;
+      }
+
+      .loading-row {
+        margin: 10px 0 0;
+        font-size: 13px;
+        font-weight: 500;
+        letter-spacing: 0.015em;
+        color: #8f9bb0;
+        line-height: 1.4;
+        display: inline-flex;
+        align-items: baseline;
+        justify-content: center;
+      }
+
+      /* Fixed 3ch width keeps "loading" completely stationary as dots cycle */
+      .loading-dots {
+        display: inline-block;
+        width: 3ch;
+        text-align: left;
+      }
+
+      .progress-wrap {
+        margin-top: 18px;
+        width: 204px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
+
+      .progress-track {
+        position: relative;
+        width: 204px;
+        height: 3px;
+        border-radius: 999px;
+        overflow: hidden;
+        background: rgba(255, 255, 255, 0.08);
+      }
+
+      .progress-track svg {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+
+      /* Subtle moving studio light sheen across the progress bar */
+      .progress-track::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        width: 44%;
+        background: linear-gradient(
+          90deg,
+          rgba(255, 255, 255, 0) 0%,
+          rgba(183, 196, 217, 0.34) 50%,
+          rgba(255, 255, 255, 0) 100%
+        );
+        transform: translateX(-140%);
+        animation: progressSheen 1.9s ease-in-out infinite;
+        pointer-events: none;
+      }
+
+      @keyframes progressSheen {
+        0% {
+          transform: translateX(-140%);
+        }
+        100% {
+          transform: translateX(340%);
+        }
+      }
+
       .error-box {
         display: none;
-        margin-top: 20px;
+        width: 100%;
+        margin-top: 22px;
         padding: 14px 16px;
         border-radius: 14px;
         border: 1px solid rgba(255, 255, 255, 0.1);
         background: rgba(255, 255, 255, 0.04);
         text-align: left;
       }
+
       .error-box.visible {
         display: block;
       }
+
+      .error-title {
+        margin: 0 0 6px;
+        font-size: 12px;
+        font-weight: 600;
+        color: #f2f4f8;
+      }
+
       .error-text {
         margin: 0;
         font-size: 12px;
-        color: #d1d5db;
+        color: #cbd5e1;
         white-space: pre-wrap;
         word-break: break-word;
         max-height: 130px;
@@ -93,13 +342,16 @@
         user-select: text;
         -webkit-user-select: text;
       }
+
       .actions {
         margin-top: 14px;
         display: flex;
         justify-content: flex-end;
         gap: 8px;
       }
+
       button {
+        font-family: inherit;
         border-radius: 999px;
         border: 1px solid rgba(255, 255, 255, 0.14);
         background: rgba(255, 255, 255, 0.06);
@@ -108,30 +360,116 @@
         font-weight: 600;
         padding: 7px 14px;
         cursor: pointer;
+        transition: background-color 150ms ease, opacity 150ms ease;
       }
+
       button:hover {
         background: rgba(255, 255, 255, 0.12);
       }
+
       button.primary {
         background: #ffffff;
         color: #09090b;
         border-color: #ffffff;
       }
+
       button.primary:hover {
         opacity: 0.92;
       }
     </style>
   </head>
   <body>
-    <div class="shell">
-      <div class="logo">
-        <img src="./assets/icon.png" alt="StudioFlow" />
+    <div id="shell" class="shell">
+      <div class="emblem-stage" aria-hidden="true">
+        <div class="emblem-glow"></div>
+        <!-- Derived directly from frontend/src/app/icon.svg -->
+        <svg
+          class="emblem-svg"
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 64 64"
+          width="104"
+          height="104"
+        >
+          <defs>
+            <linearGradient id="sf-bg" x1="10%" y1="10%" x2="90%" y2="90%">
+              <stop offset="0%" stop-color="#141F42" />
+              <stop offset="55%" stop-color="#1E3166" />
+              <stop offset="100%" stop-color="#2D4A8C" />
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="60" height="60" rx="18" fill="url(#sf-bg)" />
+          <rect
+            x="2.75"
+            y="2.75"
+            width="58.5"
+            height="58.5"
+            rx="17.25"
+            fill="none"
+            stroke="#8FA7D2"
+            stroke-opacity="0.32"
+            stroke-width="1.5"
+          />
+          <g fill="#FFFFFF">
+            <rect
+              class="sf-bar sf-bar-1"
+              x="14"
+              y="26"
+              width="5.5"
+              height="12"
+              rx="2.75"
+              opacity="0.78"
+            />
+            <rect
+              class="sf-bar sf-bar-2"
+              x="22"
+              y="18"
+              width="5.5"
+              height="28"
+              rx="2.75"
+              opacity="0.92"
+            />
+            <rect
+              class="sf-bar sf-bar-3"
+              x="30"
+              y="13"
+              width="5.5"
+              height="38"
+              rx="2.75"
+            />
+            <rect
+              class="sf-bar sf-bar-4"
+              x="38"
+              y="20"
+              width="5.5"
+              height="24"
+              rx="2.75"
+              opacity="0.92"
+            />
+            <rect
+              class="sf-bar sf-bar-5"
+              x="46"
+              y="27"
+              width="5.5"
+              height="10"
+              rx="2.75"
+              opacity="0.78"
+            />
+          </g>
+        </svg>
       </div>
-      <h1>StudioFlow</h1>
-      <p id="status" class="status">Starting audio engine...</p>
-      <div id="spinner" class="spinner"></div>
 
-      <div id="errorBox" class="error-box">
+      <h1 class="brand">StudioFlow</h1>
+
+      <p id="loadingRow" class="loading-row" aria-live="polite">
+        <span>loading</span><span id="loadingDots" class="loading-dots"></span>
+      </p>
+
+      <div id="progressWrap" class="progress-wrap">
+        <div id="progressTrack" class="progress-track"></div>
+      </div>
+
+      <div id="errorBox" class="error-box" role="alert">
+        <p id="errorTitle" class="error-title">Unable to start StudioFlow</p>
         <p id="errorText" class="error-text"></p>
         <div class="actions">
           <button id="setupBtn" type="button" style="display: none">
@@ -142,43 +480,169 @@
       </div>
     </div>
 
+    <script src="./node_modules/progressbar.js/dist/progressbar.min.js"></script>
     <script>
-      const statusEl = document.getElementById("status");
-      const spinnerEl = document.getElementById("spinner");
+      const shellEl = document.getElementById("shell");
+      const loadingRow = document.getElementById("loadingRow");
+      const loadingDots = document.getElementById("loadingDots");
+      const progressWrap = document.getElementById("progressWrap");
+      const progressTrack = document.getElementById("progressTrack");
       const errorBox = document.getElementById("errorBox");
+      const errorTitle = document.getElementById("errorTitle");
       const errorText = document.getElementById("errorText");
       const retryBtn = document.getElementById("retryBtn");
       const setupBtn = document.getElementById("setupBtn");
 
+      // Endless stationary "loading" dot cycle (~400ms per step)
+      const DOT_STEPS = ["", ".", "..", "..."];
+      let dotIdx = 0;
+      const dotTimer = window.setInterval(() => {
+        dotIdx = (dotIdx + 1) % DOT_STEPS.length;
+        loadingDots.textContent = DOT_STEPS[dotIdx];
+      }, 400);
+
+      // Sleek studio-blue ProgressBar.Line from progressbar.js
+      let progressBar = null;
+      let currentProgress = 0.08;
+      let targetMilestone = 0.18;
+      let hasError = false;
+
+      function initProgressBar() {
+        if (typeof window.ProgressBar !== "undefined") {
+          progressBar = new window.ProgressBar.Line(progressTrack, {
+            strokeWidth: 100,
+            trailWidth: 100,
+            easing: "easeInOut",
+            duration: 460,
+            color: "#5C7DB3",
+            trailColor: "transparent",
+            svgStyle: { width: "100%", height: "100%", display: "block" },
+          });
+
+          // Apply studio-blue gradient stroke inside the generated SVG
+          const svg = progressTrack.querySelector("svg");
+          if (svg) {
+            const ns = "http://www.w3.org/2000/svg";
+            const defs = document.createElementNS(ns, "defs");
+            const grad = document.createElementNS(ns, "linearGradient");
+            grad.setAttribute("id", "sf-progress-grad");
+            grad.setAttribute("x1", "0%");
+            grad.setAttribute("y1", "0%");
+            grad.setAttribute("x2", "100%");
+            grad.setAttribute("y2", "0%");
+
+            const stops = [
+              ["0%", "#2D4A8C"],
+              ["55%", "#5C7DB3"],
+              ["100%", "#9CB4DC"],
+            ];
+            for (const [offset, color] of stops) {
+              const s = document.createElementNS(ns, "stop");
+              s.setAttribute("offset", offset);
+              s.setAttribute("stop-color", color);
+              grad.appendChild(s);
+            }
+            defs.appendChild(grad);
+            svg.insertBefore(defs, svg.firstChild);
+            const pathEl = svg.querySelector("path:last-of-type");
+            if (pathEl) {
+              pathEl.setAttribute("stroke", "url(#sf-progress-grad)");
+            }
+          }
+
+          progressBar.set(0.06);
+          progressBar.animate(0.18, { duration: 420 });
+          currentProgress = 0.18;
+        }
+      }
+
+      function advanceProgress(value, duration = 460) {
+        const clamped = Math.max(0, Math.min(1, Number(value) || 0));
+        if (clamped > currentProgress) {
+          currentProgress = clamped;
+          if (progressBar) {
+            progressBar.animate(currentProgress, { duration });
+          }
+        }
+      }
+
+      function resetLoadingState() {
+        hasError = false;
+        shellEl.classList.remove("paused", "leaving");
+        errorBox.classList.remove("visible");
+        loadingRow.style.display = "inline-flex";
+        progressWrap.style.display = "flex";
+        currentProgress = 0.08;
+        targetMilestone = 0.2;
+        if (progressBar) {
+          progressBar.set(0.08);
+          progressBar.animate(0.18, { duration: 380 });
+          currentProgress = 0.18;
+        }
+      }
+
+      initProgressBar();
+
+      // Gentle trickle toward the next milestone cap so the bar feels fluid during cold WSL boot
+      const trickleTimer = window.setInterval(() => {
+        if (hasError || currentProgress >= 0.94) return;
+        const ceiling = Math.min(0.92, targetMilestone + 0.12);
+        if (currentProgress < ceiling) {
+          advanceProgress(Math.min(ceiling, currentProgress + 0.015), 520);
+        }
+      }, 650);
+
       if (window.studioflowDesktop && window.studioflowDesktop.onSplashStatus) {
         window.studioflowDesktop.onSplashStatus((payload) => {
-          if (payload.message) statusEl.textContent = payload.message;
+          if (!payload || typeof payload !== "object") return;
+
           if (payload.error) {
-            spinnerEl.style.display = "none";
+            hasError = true;
+            shellEl.classList.add("paused");
+            loadingRow.style.display = "none";
+            progressWrap.style.display = "none";
             errorBox.classList.add("visible");
+            errorTitle.textContent =
+              payload.message || "Audio engine could not start";
             errorText.textContent = payload.error;
             setupBtn.style.display =
               payload.code === "RUNTIME_MISSING" ? "inline-block" : "none";
-          } else {
-            spinnerEl.style.display = "block";
-            errorBox.classList.remove("visible");
+            return;
+          }
+
+          if (hasError) {
+            resetLoadingState();
+          }
+
+          if (typeof payload.progress === "number") {
+            targetMilestone = Math.max(targetMilestone, payload.progress);
+            const dur = payload.done ? 220 : 460;
+            advanceProgress(payload.progress, dur);
+          }
+
+          if (payload.done) {
+            window.clearInterval(trickleTimer);
+            advanceProgress(1.0, 200);
+            window.setTimeout(() => {
+              shellEl.classList.add("leaving");
+            }, 120);
           }
         });
       }
 
       retryBtn.addEventListener("click", () => {
-        spinnerEl.style.display = "block";
-        errorBox.classList.remove("visible");
-        statusEl.textContent = "Starting audio engine...";
+        resetLoadingState();
         window.studioflowDesktop?.retryStartup();
       });
 
       setupBtn.addEventListener("click", () => {
-        spinnerEl.style.display = "block";
-        errorBox.classList.remove("visible");
-        statusEl.textContent =
-          "Installing standalone local Python audio engine (this may take a few minutes)...";
+        resetLoadingState();
         window.studioflowDesktop?.runRuntimeSetup();
+      });
+
+      window.addEventListener("beforeunload", () => {
+        window.clearInterval(dotTimer);
+        window.clearInterval(trickleTimer);
       });
     </script>
   </body>

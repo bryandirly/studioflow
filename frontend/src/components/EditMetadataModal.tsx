@@ -25,6 +25,7 @@ export const CURATED_GENRES = [
 
 interface EditMetadataModalProps {
   track: Track | null;
+  availableGenres?: string[];
   onClose: () => void;
   onSave: (
     trackId: string,
@@ -34,6 +35,7 @@ interface EditMetadataModalProps {
 
 export function EditMetadataModal({
   track,
+  availableGenres,
   onClose,
   onSave,
 }: EditMetadataModalProps) {
@@ -43,6 +45,25 @@ export function EditMetadataModal({
   const [genreSelect, setGenreSelect] = useState("");
   const [customGenre, setCustomGenre] = useState("");
   const [saving, setSaving] = useState(false);
+
+  const genreOptions = React.useMemo(() => {
+    const src =
+      availableGenres && availableGenres.length > 0
+        ? availableGenres
+        : [...CURATED_GENRES];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const g of src) {
+      const cleaned = g.trim();
+      if (!cleaned) continue;
+      const key = cleaned.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(cleaned);
+      }
+    }
+    return out;
+  }, [availableGenres]);
 
   useEffect(() => {
     if (track) {
@@ -54,9 +75,9 @@ export function EditMetadataModal({
         setGenreSelect("");
         setCustomGenre("");
       } else if (
-        CURATED_GENRES.some((g) => g.toLowerCase() === currentGenre.toLowerCase())
+        genreOptions.some((g) => g.toLowerCase() === currentGenre.toLowerCase())
       ) {
-        const matched = CURATED_GENRES.find(
+        const matched = genreOptions.find(
           (g) => g.toLowerCase() === currentGenre.toLowerCase()
         )!;
         setGenreSelect(matched);
@@ -66,7 +87,7 @@ export function EditMetadataModal({
         setCustomGenre(currentGenre);
       }
     }
-  }, [track]);
+  }, [track, genreOptions]);
 
   if (!track) return null;
 
@@ -203,7 +224,7 @@ export function EditMetadataModal({
               className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-text)] focus:ring-1 focus:ring-[var(--accent-text)]"
             >
               <option value="">Unclassified</option>
-              {CURATED_GENRES.map((g) => (
+              {genreOptions.map((g) => (
                 <option key={g} value={g}>
                   {g}
                 </option>

@@ -42,11 +42,26 @@ export interface PlaylistDetail extends Playlist {
 }
 
 export interface GenreSummary {
+  id?: string | null;
   name: string;
   track_count: number;
   total_duration_sec: number;
   cover_url: string | null;
   is_curated: boolean;
+}
+
+export interface GenreRenameResponse {
+  genre: GenreSummary;
+  previous_name: string;
+  updated_tracks: number;
+}
+
+export interface GenreDeleteResponse {
+  deleted: boolean;
+  id: string;
+  name: string;
+  cleared_tracks: number;
+  reassigned_to: string | null;
 }
 
 export interface GenresListResponse {
