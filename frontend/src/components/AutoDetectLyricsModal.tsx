@@ -1,9 +1,10 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Eraser, Loader2, Pencil, Sparkles, X } from "lucide-react";
+import { Check, Clock, Eraser, Loader2, Pencil, Sparkles, X } from "lucide-react";
 import type { Track, TrackLyrics } from "@/types/studioflow";
 import { api } from "@/lib/api";
+import { usePlayer } from "@/context/PlayerContext";
 import { useToast } from "@/context/ToastContext";
 
 interface AutoDetectLyricsModalProps {
@@ -16,13 +17,56 @@ interface AutoDetectLyricsModalProps {
 }
 
 const LRC_TAG_RE = /\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g;
+const LEADING_PIN_RE = /^\s*\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]\s*/;
+
+const QUICK_MARKER_CHIPS: Array<{ label: string; tag: string }> = [
+  { label: "+ [Intro]", tag: "[Intro]" },
+  { label: "+ [Instrumen]", tag: "[Instrumen]" },
+  { label: "+ [Interlude]", tag: "[Interlude]" },
+  { label: "+ [Outro]", tag: "[Outro]" },
+];
+
+function formatPinTimestamp(seconds: number): string {
+  const safe = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `[${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}]`;
+}
+
+function formatLineForEditor(ln: {
+  text: string;
+  is_instrumental?: boolean;
+  section_label?: string | null;
+}): string[] {
+  const out: string[] = [];
+  if (ln.is_instrumental) {
+    const lbl =
+      (ln.section_label || "").trim() ||
+      (ln.text || "")
+        .replace(/^[♪♫\s]+/, "")
+        .replace(/^[\[\(\{]\s*/, "")
+        .replace(/\s*[\]\)\}]$/, "")
+        .trim() ||
+      "Instrumental";
+    out.push(`[${lbl}]`);
+    return out;
+  }
+  if (ln.section_label && ln.section_label.trim()) {
+    out.push(`[${ln.section_label.trim()}]`);
+  }
+  const clean = (ln.text || "").replace(LRC_TAG_RE, "").trim();
+  if (clean) out.push(clean);
+  return out;
+}
 
 function extractEditableLines(lyrics?: TrackLyrics | null): string[] {
   if (!lyrics) return [];
   if (lyrics.lines && lyrics.lines.length > 0) {
-    return lyrics.lines
-      .map((ln) => (ln.text || "").replace(LRC_TAG_RE, "").trim())
-      .filter(Boolean);
+    const out: string[] = [];
+    for (const ln of lyrics.lines) {
+      out.push(...formatLineForEditor(ln));
+    }
+    return out;
   }
   const source = lyrics.plain_lyrics || lyrics.synced_lyrics || "";
   if (!source.trim()) return [];
@@ -43,6 +87,14 @@ function parseUserEditedLines(text: string): string[] {
     .filter(Boolean);
 }
 
+function countTimePins(text: string): number {
+  return text
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n")
+    .filter((ln) => LEADING_PIN_RE.test(ln)).length;
+}
+
 export function AutoDetectLyricsModal({
   open,
   track,
@@ -52,10 +104,14 @@ export function AutoDetectLyricsModal({
   onLyricsSaved,
 }: AutoDetectLyricsModalProps) {
   const { showToast } = useToast();
+  const { currentTrack, getPreciseAudioTime } = usePlayer();
   const [referenceText, setReferenceText] = useState("");
   const [submittingAi, setSubmittingAi] = useState(false);
   const [savingTextOnly, setSavingTextOnly] = useState(false);
   const [hadInitialLyrics, setHadInitialLyrics] = useState(false);
+  const [livePinLabel, setLivePinLabel] = useState<string>("[00:00]");
+
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Read latest existingLyrics via ref so playback ticks / polling NEVER reset user typing
   const existingLyricsRef = useRef<TrackLyrics | null | undefined>(existingLyrics);
@@ -71,6 +127,19 @@ export function AutoDetectLyricsModal({
     setSubmittingAi(false);
     setSavingTextOnly(false);
   }, [open, track.id]);
+
+  // Lightweight live timestamp preview on the `+ Pin Time [mm:ss]` chip ONLY while modal is open
+  // (strictly updates chip label state; NEVER touches `referenceText`)
+  useEffect(() => {
+    if (!open) return;
+    const updatePinClock = () => {
+      const sec = currentTrack?.id === track.id ? getPreciseAudioTime() : 0;
+      setLivePinLabel(formatPinTimestamp(sec));
+    };
+    updatePinClock();
+    const id = window.setInterval(updatePinClock, 250);
+    return () => window.clearInterval(id);
+  }, [open, currentTrack?.id, track.id, getPreciseAudioTime]);
 
   const busy = submittingAi || savingTextOnly;
 
@@ -91,6 +160,11 @@ export function AutoDetectLyricsModal({
     [referenceText]
   );
 
+  const pinnedLineCount = useMemo(
+    () => countTimePins(referenceText),
+    [referenceText]
+  );
+
   const syncedExistingLineCount = useMemo(() => {
     if (!existingLyrics || existingLyrics.track_id !== track.id || !existingLyrics.has_synced) {
       return 0;
@@ -98,12 +172,64 @@ export function AutoDetectLyricsModal({
     return existingLyrics.lines.length;
   }, [existingLyrics, track.id]);
 
+  // Save Text Only is safe only when line count matches existing synced lines AND no new
+  // `[mm:ss]` pins or structural changes require AI re-alignment
   const canSaveTextOnly =
     hadInitialLyrics &&
     syncedExistingLineCount > 0 &&
+    pinnedLineCount === 0 &&
     editedLines.length === syncedExistingLineCount;
 
   if (!open) return null;
+
+  const insertMarkerAtCursor = (markerTag: string) => {
+    const el = textareaRef.current;
+    const text = referenceText;
+    if (!el) {
+      const next = text.trim() ? `${text.trimEnd()}\n${markerTag}\n` : `${markerTag}\n`;
+      setReferenceText(next);
+      return;
+    }
+    const selStart = el.selectionStart ?? text.length;
+    const selEnd = el.selectionEnd ?? selStart;
+    const before = text.slice(0, selStart);
+    const after = text.slice(selEnd);
+    const needLeadingNl = before.length > 0 && !before.endsWith("\n");
+    const needTrailingNl = after.length > 0 && !after.startsWith("\n");
+    const insertion = `${needLeadingNl ? "\n" : ""}${markerTag}${needTrailingNl ? "\n" : "\n"}`;
+    const next = `${before}${insertion}${after}`;
+    const caretPos = before.length + insertion.length;
+    setReferenceText(next);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(caretPos, caretPos);
+    });
+  };
+
+  const insertLiveTimePinAtCursorLine = () => {
+    const sec = currentTrack?.id === track.id ? getPreciseAudioTime() : 0;
+    const pinPrefix = `${formatPinTimestamp(sec)} `;
+    const el = textareaRef.current;
+    const text = referenceText;
+    if (!el) {
+      setReferenceText(`${pinPrefix}${text}`);
+      return;
+    }
+    const selStart = el.selectionStart ?? 0;
+    const lineStart = text.lastIndexOf("\n", Math.max(0, selStart - 1)) + 1;
+    const lineEndRaw = text.indexOf("\n", selStart);
+    const lineEnd = lineEndRaw === -1 ? text.length : lineEndRaw;
+    const currentLine = text.slice(lineStart, lineEnd);
+    const strippedLine = currentLine.replace(LEADING_PIN_RE, "");
+    const updatedLine = `${pinPrefix}${strippedLine}`;
+    const next = `${text.slice(0, lineStart)}${updatedLine}${text.slice(lineEnd)}`;
+    const caretPos = lineStart + pinPrefix.length;
+    setReferenceText(next);
+    window.requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(caretPos, caretPos);
+    });
+  };
 
   const handleSaveTextOnly = async () => {
     if (busy || !canSaveTextOnly) return;
@@ -191,12 +317,14 @@ export function AutoDetectLyricsModal({
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} className="space-y-3.5 p-5">
+        <form onSubmit={handleSubmit} className="space-y-3 p-5">
           <div className="flex items-start justify-between gap-3">
             <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-              {hadInitialLyrics
-                ? "Edit any misheard words below, then re-sync so AI aligns timestamps to your corrected lyrics."
-                : "Optional: paste lyrics below (full or partial) to help AI match spelling and phrasing accurately, or leave blank to transcribe automatically."}
+              Add <code className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[11px] text-[var(--text-primary)]">[Intro]</code>,{" "}
+              <code className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[11px] text-[var(--text-primary)]">[Instrumen]</code>,{" "}
+              <code className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[11px] text-[var(--text-primary)]">[Interlude]</code>, or{" "}
+              <code className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[11px] text-[var(--text-primary)]">[Outro]</code> on its own line to mark breaks. Optional: prefix a line with{" "}
+              <code className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[11px] text-[var(--text-primary)]">[mm:ss]</code> to pin exact timing.
             </p>
             {referenceText.length > 0 && (
               <button
@@ -211,11 +339,40 @@ export function AutoDetectLyricsModal({
             )}
           </div>
 
+          {/* Compact Quick-Insert Chip Bar */}
+          <div
+            data-lyrics-chip-bar="true"
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {QUICK_MARKER_CHIPS.map((chip) => (
+              <button
+                key={chip.tag}
+                type="button"
+                disabled={busy}
+                onClick={() => insertMarkerAtCursor(chip.tag)}
+                className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-border)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              >
+                {chip.label}
+              </button>
+            ))}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={insertLiveTimePinAtCursorLine}
+              title="Insert current playback time [mm:ss] at the start of the active line"
+              className="adaptive-accent-soft inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold tabular-nums transition-opacity hover:opacity-90 disabled:opacity-40"
+            >
+              <Clock className="h-3 w-3" />
+              <span>+ Pin Time {livePinLabel}</span>
+            </button>
+          </div>
+
           <textarea
+            ref={textareaRef}
             value={referenceText}
             onChange={(e) => setReferenceText(e.target.value)}
             rows={11}
-            placeholder="Paste lyrics here (optional)..."
+            placeholder="Paste lyrics here (optional), or leave blank for full AI detection..."
             aria-label="Editable lyrics text"
             className="mb-scroll select-text w-full resize-y rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3.5 py-3 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-subdued)] focus:border-[var(--accent-text)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-ring)]"
           />
@@ -223,11 +380,13 @@ export function AutoDetectLyricsModal({
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <span className="text-[11px] tabular-nums text-[var(--text-subdued)]">
               {editedLines.length > 0
-                ? canSaveTextOnly
-                  ? `${editedLines.length} ${editedLines.length === 1 ? "line" : "lines"} · matches synced timing`
-                  : hadInitialLyrics && syncedExistingLineCount > 0
-                    ? `Line count changed (${syncedExistingLineCount} → ${editedLines.length}) · use Re-sync with AI`
-                    : `${editedLines.length} ${editedLines.length === 1 ? "line" : "lines"}`
+                ? pinnedLineCount > 0
+                  ? `${editedLines.length} lines · ${pinnedLineCount} time ${pinnedLineCount === 1 ? "pin" : "pins"} · use Re-sync with AI`
+                  : canSaveTextOnly
+                    ? `${editedLines.length} ${editedLines.length === 1 ? "line" : "lines"} · matches synced timing`
+                    : hadInitialLyrics && syncedExistingLineCount > 0
+                      ? `Line count changed (${syncedExistingLineCount} → ${editedLines.length}) · use Re-sync with AI`
+                      : `${editedLines.length} ${editedLines.length === 1 ? "line" : "lines"}`
                 : "Blank — AI will transcribe from scratch"}
             </span>
 

@@ -117,36 +117,55 @@ def update_track_lyrics_text_only(
         )
 
     if payload.lines is not None:
-        edited_lines = [ln.strip() for ln in payload.lines if ln and ln.strip()]
+        raw_edited = [ln.strip() for ln in payload.lines if ln and ln.strip()]
     else:
-        edited_lines = parse_editable_reference_lines(payload.text)
+        raw_edited = parse_editable_reference_lines(payload.text)
 
-    if not edited_lines:
+    if not raw_edited:
         raise HTTPException(status_code=400, detail="Edited lyrics cannot be empty.")
 
+    from app.services.lyrics_align import classify_marker_line
+
     if existing.has_synced:
-        if len(edited_lines) != len(existing.lines):
+        if len(raw_edited) != len(existing.lines):
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    f"Line count changed ({len(existing.lines)} → {len(edited_lines)} lines). "
+                    f"Line count changed ({len(existing.lines)} → {len(raw_edited)} lines). "
                     'Click "Re-sync with AI" so timestamps realign cleanly to your edits.'
                 ),
             )
         lrc_lines: list[str] = []
+        plain_out: list[str] = []
         segments_list: list[dict[str, object]] = []
-        for orig_line, new_text in zip(existing.lines, edited_lines):
+        for orig_line, new_raw in zip(existing.lines, raw_edited):
             st = float(orig_line.start_time or 0.0)
-            lrc_lines.append(f"{_format_lrc_ts(st)} {new_text}")
-            seg_item: dict[str, object] = {"start_time": round(st, 3), "text": new_text}
+            kind, lbl = classify_marker_line(new_raw)
+            is_inst = (kind == "instrumental") or bool(orig_line.is_instrumental and kind == "instrumental")
+            if is_inst:
+                clean_lbl = lbl or orig_line.section_label or "Instrumental"
+                display_text = f"♪ {clean_lbl}"
+                sec_lbl: Optional[str] = clean_lbl
+            else:
+                display_text = new_raw
+                sec_lbl = orig_line.section_label
+            lrc_lines.append(f"{_format_lrc_ts(st)} {display_text}")
+            plain_out.append(display_text)
+            seg_item: dict[str, object] = {
+                "start_time": round(st, 3),
+                "text": display_text,
+                "is_instrumental": is_inst,
+            }
             if orig_line.end_time is not None:
                 seg_item["end_time"] = round(float(orig_line.end_time), 3)
+            if sec_lbl:
+                seg_item["section_label"] = sec_lbl
             segments_list.append(seg_item)
 
         return save_track_lyrics_db(
             track_id,
             synced_lyrics="\n".join(lrc_lines),
-            plain_lyrics="\n".join(edited_lines),
+            plain_lyrics="\n".join(plain_out),
             segments_json=json.dumps(segments_list, ensure_ascii=False),
             lyrics_source="manual" if existing.lyrics_source == "online" else existing.lyrics_source,
             lyrics_offset_ms=existing.lyrics_offset_ms,
@@ -157,7 +176,7 @@ def update_track_lyrics_text_only(
     return save_track_lyrics_db(
         track_id,
         synced_lyrics=None,
-        plain_lyrics="\n".join(edited_lines),
+        plain_lyrics="\n".join(raw_edited),
         segments_json=None,
         lyrics_source="manual",
         lyrics_offset_ms=existing.lyrics_offset_ms,

@@ -23,7 +23,10 @@ import type {
   TrackStems,
 } from "@/types/studioflow";
 import { api, getCoverUrl } from "@/lib/api";
-import type { EnharmonicPreference } from "@/lib/chordTranspose";
+import {
+  getPreferredEnharmonicForKey,
+  type EnharmonicPreference,
+} from "@/lib/chordTranspose";
 import {
   applyAdaptiveThemeVars,
   ArtworkPalette,
@@ -354,6 +357,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   const [playbackSpeed, setPlaybackSpeedState] = useState<number>(1.0);
   const [enharmonicPref, setEnharmonicPrefState] =
     useState<EnharmonicPreference>("sharps");
+  const manualEnharmonicTrackRef = useRef<string | null>(null);
   const [chordOffsetMs, setChordOffsetMsState] = useState<number>(0);
   const [showRomanization, setShowRomanizationState] = useState<boolean>(true);
 
@@ -418,6 +422,15 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       const record = await api.getTrackAnalysis(targetId, mode);
       if (currentTrackRef.current?.id === targetId) {
         setCurrentAnalysis(record);
+        if (
+          record.estimated_key &&
+          record.estimated_key !== "Unknown Key" &&
+          manualEnharmonicTrackRef.current !== targetId
+        ) {
+          setEnharmonicPrefState(
+            getPreferredEnharmonicForKey(record.estimated_key)
+          );
+        }
       }
     } catch {
       if (currentTrackRef.current?.id === targetId) {
@@ -917,6 +930,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const setEnharmonicPref = useCallback((pref: EnharmonicPreference) => {
+    manualEnharmonicTrackRef.current = currentTrackRef.current?.id ?? null;
     setEnharmonicPrefState(pref);
     if (typeof window !== "undefined") {
       window.localStorage.setItem("studioflow-enharmonic", pref);
@@ -924,6 +938,7 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const toggleEnharmonicPref = useCallback(() => {
+    manualEnharmonicTrackRef.current = currentTrackRef.current?.id ?? null;
     setEnharmonicPrefState((prev) => {
       const next: EnharmonicPreference = prev === "sharps" ? "flats" : "sharps";
       if (typeof window !== "undefined") {

@@ -295,11 +295,15 @@ def row_to_track_lyrics(row: sqlite3.Row) -> TrackLyricsResponse:
                         continue
                     st = item.get("start_time")
                     et = item.get("end_time")
+                    is_inst = bool(item.get("is_instrumental", False))
+                    sec_lbl = item.get("section_label")
                     lines.append(
                         LyricLineResponse(
                             start_time=float(st) if st is not None else None,
                             end_time=float(et) if et is not None else None,
                             text=text,
+                            is_instrumental=is_inst,
+                            section_label=str(sec_lbl).strip() if sec_lbl else None,
                         )
                     )
                 has_synced = any(ln.start_time is not None for ln in lines)
@@ -309,13 +313,24 @@ def row_to_track_lyrics(row: sqlite3.Row) -> TrackLyricsResponse:
 
     if not lines:
         has_synced, lines = parse_lrc_to_lines(synced_lyrics, plain_lyrics)
+        if lines:
+            from app.services.lyrics_align import classify_marker_line
+
+            for ln in lines:
+                kind, lbl = classify_marker_line(ln.text)
+                if kind == "instrumental":
+                    ln.is_instrumental = True
+                    ln.section_label = lbl or "Instrumental"
+                    ln.text = f"♪ {ln.section_label}"
 
     if lines:
         from app.services.romanization_service import romanize_lines
 
-        romanized_list = romanize_lines([ln.text for ln in lines])
-        for ln, rom in zip(lines, romanized_list):
-            ln.romanized = rom
+        sung_indices = [i for i, ln in enumerate(lines) if not ln.is_instrumental]
+        if sung_indices:
+            romanized_list = romanize_lines([lines[i].text for i in sung_indices])
+            for idx, rom in zip(sung_indices, romanized_list):
+                lines[idx].romanized = rom
 
     detected_language = row["detected_language"] if "detected_language" in row_keys else None
     return TrackLyricsResponse(

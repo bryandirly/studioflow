@@ -395,9 +395,10 @@ export function RightPanel({
       currentLyrics.has_synced,
       currentTime,
       currentLyrics.lyrics_offset_ms,
-      3
+      3,
+      currentTrack?.duration_sec ?? 0
     );
-  }, [currentLyrics, currentTime]);
+  }, [currentLyrics, currentTime, currentTrack?.duration_sec]);
 
   if (!open) return null;
 
@@ -611,11 +612,17 @@ export function RightPanel({
                           >
                             <span
                               className={`block truncate text-xs leading-relaxed transition-colors duration-200 ${
-                                isActive
-                                  ? "font-bold text-[var(--text-primary)]"
-                                  : isLight
-                                    ? "font-medium text-[#1C1B18]/45 group-hover:text-[#1C1B18]/85"
-                                    : "font-medium text-white/48 group-hover:text-white/88"
+                                line.is_instrumental
+                                  ? isActive
+                                    ? "font-bold italic text-[var(--accent-text)]"
+                                    : isLight
+                                      ? "font-medium italic text-[#1C1B18]/45 group-hover:text-[#1C1B18]/85"
+                                      : "font-medium italic text-white/48 group-hover:text-white/88"
+                                  : isActive
+                                    ? "font-bold text-[var(--text-primary)]"
+                                    : isLight
+                                      ? "font-medium text-[#1C1B18]/45 group-hover:text-[#1C1B18]/85"
+                                      : "font-medium text-white/48 group-hover:text-white/88"
                               }`}
                             >
                               {line.text}

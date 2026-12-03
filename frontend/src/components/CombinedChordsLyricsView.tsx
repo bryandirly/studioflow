@@ -1064,6 +1064,13 @@ export function CombinedChordsLyricsView({
               {timeline.map((item, itemIdx) => {
                 if (item.type === "instrumental") {
                   const isInstActive = activeItemKey === item.id;
+                  const instSpan = Math.max(0.5, item.endTime - item.startTime);
+                  const instPct = isInstActive
+                    ? Math.max(
+                        4,
+                        Math.min(100, ((currentTime - item.startTime) / instSpan) * 100)
+                      )
+                    : 0;
                   const modText = item.modulationKey
                     ? transposeKey(
                         item.modulationKey,
@@ -1078,11 +1085,19 @@ export function CombinedChordsLyricsView({
                       ref={(el) => {
                         itemRefs.current.set(item.id, el);
                       }}
+                      data-instrumental-cue="true"
+                      data-instrumental-active={isInstActive ? "true" : "false"}
                       onClick={() => {
                         setManualScrollPaused(false);
                         seekTo(item.startTime);
                       }}
-                      className="group cursor-pointer select-none py-1.5"
+                      className={`group cursor-pointer select-none rounded-2xl px-3.5 py-2.5 transition-all duration-300 ${
+                        isInstActive
+                          ? isLight
+                            ? "border border-[var(--accent-border)] bg-[var(--bg-glass-strong)] shadow-sm"
+                            : "border border-white/15 bg-white/[0.07] shadow-sm"
+                          : "hover:bg-white/[0.03]"
+                      }`}
                     >
                       {modText && (
                         <p
@@ -1095,17 +1110,26 @@ export function CombinedChordsLyricsView({
                       )}
                       <div className="flex flex-wrap items-baseline gap-x-5 gap-y-2.5">
                         <span
-                          className={`text-lg font-bold tracking-wide transition-colors duration-300 sm:text-xl ${
+                          className={`inline-flex items-center gap-1.5 text-lg font-bold tracking-wide transition-colors duration-300 sm:text-xl ${
                             isInstActive
                               ? isLight
                                 ? "text-[#0F172A]"
                                 : "text-[#FFFFFF]"
                               : isLight
-                                ? "text-slate-900/35 group-hover:text-slate-900/75"
-                                : "text-white/40 group-hover:text-white/80"
+                                ? "text-slate-900/40 group-hover:text-slate-900/80"
+                                : "text-white/42 group-hover:text-white/82"
                           }`}
                         >
-                          ♪ {item.label}
+                          <span
+                            className={
+                              isInstActive
+                                ? "inline-block animate-pulse text-[var(--accent-text)]"
+                                : ""
+                            }
+                          >
+                            ♪
+                          </span>
+                          <span>{item.label}</span>
                         </span>
                         {item.chords.map((ch, cIdx) => {
                           const slotKey = `${item.id}-ch-${cIdx}`;
@@ -1139,6 +1163,14 @@ export function CombinedChordsLyricsView({
                           );
                         })}
                       </div>
+                      {isInstActive && (
+                        <div className="mt-2 h-1 w-full overflow-hidden rounded-full bg-[var(--progress-track)]">
+                          <div
+                            className="h-full rounded-full bg-[var(--accent-color)] transition-all duration-150"
+                            style={{ width: `${instPct}%` }}
+                          />
+                        </div>
+                      )}
                     </div>
                   );
                 }
@@ -1177,6 +1209,17 @@ export function CombinedChordsLyricsView({
                     }}
                     className="group cursor-pointer select-none text-left transition-all duration-300"
                   >
+                    {item.sectionLabel && (
+                      <p
+                        data-section-divider="true"
+                        className={`mb-1.5 pt-2 text-[11px] font-bold uppercase tracking-[0.14em] ${
+                          isLight ? "text-[#1C1B18]/45" : "text-white/42"
+                        }`}
+                      >
+                        {item.sectionLabel}
+                      </p>
+                    )}
+
                     {transposedLineMod && (
                       <p
                         className={`mb-2 text-xs font-semibold tracking-wide ${
@@ -1295,6 +1338,21 @@ export function CombinedChordsLyricsView({
             track={currentTrack}
             onClose={() => setSearchOpen(false)}
             onSelectCandidate={saveOnlineLyrics}
+            onUseAndResyncCandidate={async (cand) => {
+              const rawText = (cand.plain_lyrics || cand.synced_lyrics || "")
+                .replace(/\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g, "")
+                .trim();
+              if (!rawText) {
+                await saveOnlineLyrics(cand);
+                return;
+              }
+              const res = await api.startLyricsTranscription(currentTrack.id, {
+                reference_lyrics: rawText,
+                strict_reference: true,
+              });
+              showToast(res.message, "info");
+              onJobQueued?.();
+            }}
           />
           <AutoDetectLyricsModal
             open={autoDetectOpen}

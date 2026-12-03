@@ -223,6 +223,8 @@ export interface LyricLine {
   end_time: number | null;
   text: string;
   romanized?: string | null;
+  is_instrumental?: boolean;
+  section_label?: string | null;
 }
 
 export interface TrackLyrics {

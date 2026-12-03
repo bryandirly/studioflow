@@ -145,6 +145,8 @@ class LyricLineResponse(BaseModel):
     end_time: Optional[float] = None
     text: str
     romanized: Optional[str] = None
+    is_instrumental: bool = False
+    section_label: Optional[str] = None
 
 
 class LyricsSearchCandidate(BaseModel):

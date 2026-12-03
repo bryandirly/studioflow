@@ -1,8 +1,8 @@
 import type { LyricLine } from "@/types/studioflow";
 
 /**
- * Find the currently active timestamped lyric line accounting for user sync offset (ms).
- * Positive offset shifts lyrics earlier (effectiveTime = currentTime + offsetMs / 1000).
+ * Find the currently active timestamped lyric line accounting for user sync offset (ms)
+ * and natural 0.12s karaoke look-ahead.
  */
 export function findActiveLyricIndex(
   lines: LyricLine[],
@@ -15,7 +15,8 @@ export function findActiveLyricIndex(
   for (let i = 0; i < lines.length; i++) {
     const start = lines[i].start_time;
     if (start === null) continue;
-    if (effectiveTime + 0.08 >= start) {
+    const lookahead = lines[i].is_instrumental ? 0.04 : 0.12;
+    if (effectiveTime + lookahead >= start) {
       active = i;
     } else {
       break;
@@ -44,16 +45,26 @@ export function formatLyricsOffset(offsetMs: number): string {
   return `${sign}${sec.toFixed(1)}s`;
 }
 
+export interface LyricsPreviewEntry {
+  line: LyricLine;
+  index: number;
+  isActive: boolean;
+}
+
 /**
- * Return 2-3 current/upcoming lines for the compact Right Panel Lyrics Preview card.
+ * Return 2-3 current/upcoming lines for the compact Right Panel Lyrics Preview card,
+ * honoring explicit `end_time` windows and instrumental break cues (`♪ Intro`,
+ * `♪ Instrumental`, `♪ Outro`) so karaoke highlight never gets stuck on a finished
+ * vocal line during an instrumental solo!
  */
 export function getLyricsPreviewWindow(
   lines: LyricLine[],
   hasSynced: boolean,
   currentTime: number,
   offsetMs = 0,
-  count = 3
-): Array<{ line: LyricLine; index: number; isActive: boolean }> {
+  count = 3,
+  trackDuration = 0
+): LyricsPreviewEntry[] {
   if (lines.length === 0) return [];
   if (!hasSynced) {
     return lines.slice(0, count).map((line, index) => ({
@@ -63,9 +74,66 @@ export function getLyricsPreviewWindow(
     }));
   }
 
-  const activeIdx = findActiveLyricIndex(lines, currentTime, offsetMs);
+  // Build lightweight preview timeline with implicit >= 3.5s instrumental gaps when missing
+  const expanded: LyricLine[] = [];
+  const shift = offsetMs / 1000;
+  const timed = lines.filter((ln) => ln.start_time !== null && (ln.text || "").trim().length > 0);
+  if (timed.length === 0) return [];
+
+  const first = timed[0];
+  if (!first.is_instrumental && (first.start_time! - shift) >= 3.5) {
+    expanded.push({
+      start_time: 0,
+      end_time: Math.max(0, first.start_time!),
+      text: "♪ Intro",
+      is_instrumental: true,
+      section_label: "Intro",
+    });
+  }
+
+  for (let i = 0; i < timed.length; i++) {
+    const ln = timed[i];
+    if (i > 0 && !timed[i - 1].is_instrumental && !ln.is_instrumental) {
+      const prev = timed[i - 1];
+      const prevWords = prev.text.trim().split(/\s+/).filter(Boolean).length;
+      const prevEnd =
+        prev.end_time !== null && prev.end_time > prev.start_time! + 0.15
+          ? prev.end_time
+          : Math.min(ln.start_time!, prev.start_time! + Math.max(3.5, prevWords * 0.65 + 1.5));
+      if (ln.start_time! - prevEnd >= 3.5) {
+        expanded.push({
+          start_time: prevEnd,
+          end_time: ln.start_time!,
+          text: "♪ Instrumental",
+          is_instrumental: true,
+          section_label: "Instrumental",
+        });
+      }
+    }
+    expanded.push(ln);
+  }
+
+  const last = timed[timed.length - 1];
+  if (!last.is_instrumental && trackDuration > 0) {
+    const lastWords = last.text.trim().split(/\s+/).filter(Boolean).length;
+    const lastEnd =
+      last.end_time !== null && last.end_time > last.start_time! + 0.15
+        ? last.end_time
+        : last.start_time! + Math.max(3.5, lastWords * 0.65 + 1.5);
+    if (trackDuration - (lastEnd - shift) >= 3.5) {
+      expanded.push({
+        start_time: lastEnd,
+        end_time: trackDuration + shift,
+        text: "♪ Outro",
+        is_instrumental: true,
+        section_label: "Outro",
+      });
+    }
+  }
+
+  const activeIdx = findActiveLyricIndex(expanded, currentTime, offsetMs);
   const startIdx = activeIdx >= 0 ? activeIdx : 0;
-  return lines.slice(startIdx, startIdx + count).map((line, offset) => {
+  return expanded.slice(startIdx, startIdx + count).map((line, offset) => {
     const idx = startIdx + offset;
     return {
       line,

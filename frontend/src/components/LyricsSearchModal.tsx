@@ -7,6 +7,7 @@ import {
   Globe,
   Loader2,
   Search,
+  Sparkles,
   WifiOff,
   X,
 } from "lucide-react";
@@ -20,6 +21,7 @@ interface LyricsSearchModalProps {
   track: Track;
   onClose: () => void;
   onSelectCandidate: (candidate: LyricsSearchCandidate) => Promise<void>;
+  onUseAndResyncCandidate?: (candidate: LyricsSearchCandidate) => Promise<void>;
 }
 
 function buildDefaultQuery(track: Track): string {
@@ -33,6 +35,7 @@ export function LyricsSearchModal({
   track,
   onClose,
   onSelectCandidate,
+  onUseAndResyncCandidate,
 }: LyricsSearchModalProps) {
   const [query, setQuery] = useState(() => buildDefaultQuery(track));
   const [results, setResults] = useState<LyricsSearchCandidate[]>([]);
@@ -40,6 +43,7 @@ export function LyricsSearchModal({
   const [offline, setOffline] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<number | null>(null);
+  const [resyncingId, setResyncingId] = useState<number | null>(null);
 
   const runSearch = useCallback(
     async (searchText: string, useStructured = false) => {
@@ -95,13 +99,24 @@ export function LyricsSearchModal({
   };
 
   const handleUse = async (candidate: LyricsSearchCandidate) => {
-    if (savingId !== null) return;
+    if (savingId !== null || resyncingId !== null) return;
     setSavingId(candidate.id);
     try {
       await onSelectCandidate(candidate);
       onClose();
     } finally {
       setSavingId(null);
+    }
+  };
+
+  const handleUseAndResync = async (candidate: LyricsSearchCandidate) => {
+    if (!onUseAndResyncCandidate || savingId !== null || resyncingId !== null) return;
+    setResyncingId(candidate.id);
+    try {
+      await onUseAndResyncCandidate(candidate);
+      onClose();
+    } finally {
+      setResyncingId(null);
     }
   };
 
@@ -234,11 +249,15 @@ export function LyricsSearchModal({
           ) : (
             <div className="space-y-3">
               {results.map((cand) => {
-                const durationClose =
-                  cand.duration !== null &&
-                  track.duration_sec > 0 &&
-                  Math.abs(cand.duration - track.duration_sec) <= 10;
+                const durationDiff =
+                  cand.duration !== null && track.duration_sec > 0
+                    ? Math.abs(cand.duration - track.duration_sec)
+                    : null;
+                const durationClose = durationDiff !== null && durationDiff <= 5;
+                const durationMismatch = durationDiff !== null && durationDiff > 5;
                 const isSaving = savingId === cand.id;
+                const isResyncing = resyncingId === cand.id;
+                const anyBusy = savingId !== null || resyncingId !== null;
 
                 return (
                   <div
@@ -265,11 +284,17 @@ export function LyricsSearchModal({
                               className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
                                 durationClose
                                   ? "adaptive-accent-soft border"
-                                  : "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                                  : durationMismatch
+                                    ? "border border-amber-500/35 bg-amber-500/12 text-amber-600 dark:text-amber-300"
+                                    : "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
                               }`}
                             >
                               {formatTime(cand.duration)}
-                              {durationClose && " • Match"}
+                              {durationClose
+                                ? " • Match"
+                                : durationMismatch && durationDiff !== null
+                                  ? ` • ±${Math.round(durationDiff)}s (cover/live?)`
+                                  : ""}
                             </span>
                           )}
                         </div>
@@ -279,19 +304,37 @@ export function LyricsSearchModal({
                         </p>
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={savingId !== null}
-                        onClick={() => void handleUse(cand)}
-                        className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--pill-primary-bg)] px-4 py-1.5 text-xs font-bold text-[var(--pill-primary-fg)] transition-transform hover:scale-[1.03] hover:opacity-90 disabled:opacity-50"
-                      >
-                        {isSaving ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        {onUseAndResyncCandidate && (durationMismatch || !cand.has_synced) && (
+                          <button
+                            type="button"
+                            disabled={anyBusy}
+                            onClick={() => void handleUseAndResync(cand)}
+                            title="Use these lyric words and align timing strictly to this audio track via AI"
+                            className="adaptive-accent inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--accent-border)] px-3.5 py-1.5 text-xs font-bold transition-transform hover:scale-[1.03] disabled:opacity-50"
+                          >
+                            {isResyncing ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Sparkles className="h-3.5 w-3.5" />
+                            )}
+                            <span>{isResyncing ? "Queuing..." : "Re-sync to Cover (AI)"}</span>
+                          </button>
                         )}
-                        <span>{isSaving ? "Saving..." : "Use Lyrics"}</span>
-                      </button>
+                        <button
+                          type="button"
+                          disabled={anyBusy}
+                          onClick={() => void handleUse(cand)}
+                          className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--pill-primary-bg)] px-4 py-1.5 text-xs font-bold text-[var(--pill-primary-fg)] transition-transform hover:scale-[1.03] hover:opacity-90 disabled:opacity-50"
+                        >
+                          {isSaving ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Check className="h-3.5 w-3.5 stroke-[2.5]" />
+                          )}
+                          <span>{isSaving ? "Saving..." : "Use Lyrics"}</span>
+                        </button>
+                      </div>
                     </div>
 
                     {cand.preview.length > 0 && (

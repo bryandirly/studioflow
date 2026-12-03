@@ -568,7 +568,9 @@ def predict_btc_frame_probs(
     device: torch.device,
 ) -> tuple[np.ndarray, np.ndarray, float]:
     """
-    Run BTC 170-class inference on an audio file.
+    Run BTC 170-class inference on an audio file using 50%-overlapping raised-cosine
+    center-weighted windows so Transformer bidirectional context never drops at
+    10-second chunk boundaries.
     Returns (frame_times [T], frame_probs [T, 170], duration_sec).
     """
     features, duration_sec = extract_btc_cqt_features(audio_path)
@@ -577,24 +579,53 @@ def predict_btc_frame_probs(
         return np.zeros((0,), dtype=np.float32), np.zeros((0, 170), dtype=np.float32), duration_sec
 
     norm_features = (features - mean) / std
-    num_chunks = int(math.ceil(total_frames / float(BTC_TIMESTEP)))
-    padded_len = num_chunks * BTC_TIMESTEP
-    if padded_len > total_frames:
-        pad = np.zeros((padded_len - total_frames, BTC_N_BINS), dtype=np.float32)
-        norm_features = np.concatenate([norm_features, pad], axis=0)
 
-    batched = norm_features.reshape(num_chunks, BTC_TIMESTEP, BTC_N_BINS)
-    probs_chunks: list[np.ndarray] = []
+    # Build 50%-overlapping 108-frame windows (stride = 54 frames)
+    win_len = BTC_TIMESTEP
+    stride = win_len // 2
+
+    if total_frames <= win_len:
+        starts = [0]
+    else:
+        starts = list(range(0, total_frames - win_len + 1, stride))
+        if starts[-1] + win_len < total_frames:
+            starts.append(total_frames - win_len)
+
+    windows: list[np.ndarray] = []
+    for s in starts:
+        chunk = norm_features[s : s + win_len]
+        if chunk.shape[0] < win_len:
+            pad = np.zeros((win_len - chunk.shape[0], BTC_N_BINS), dtype=np.float32)
+            chunk = np.concatenate([chunk, pad], axis=0)
+        windows.append(chunk)
+
+    batched = np.stack(windows, axis=0)  # [W, 108, 144]
+
+    # Raised-cosine center weighting: center frames with full bidirectional context
+    # receive weight ~1.0 while chunk-edge frames receive minimal weight (0.15)
+    t_grid = np.linspace(0.0, math.pi, win_len, dtype=np.float32)
+    win_weights = (0.15 + 0.85 * np.sin(t_grid) ** 2).astype(np.float32)  # [108]
+
+    prob_accum = np.zeros((total_frames, 170), dtype=np.float64)
+    weight_accum = np.zeros((total_frames, 1), dtype=np.float64)
 
     with torch.inference_mode():
         # Process in batches of 16 windows to keep VRAM modest even on long tracks
-        for start in range(0, num_chunks, 16):
-            batch_tensor = torch.from_numpy(batched[start : start + 16]).to(device)
+        for b_start in range(0, len(starts), 16):
+            batch_tensor = torch.from_numpy(batched[b_start : b_start + 16]).to(device)
             logits = model(batch_tensor)  # [B, 108, 170]
-            probs = F.softmax(logits, dim=-1).detach().cpu().numpy()
-            probs_chunks.append(probs.reshape(-1, 170))
+            probs = F.softmax(logits, dim=-1).detach().cpu().numpy()  # [B, 108, 170]
+            for local_i, frame_start in enumerate(starts[b_start : b_start + 16]):
+                valid_len = min(win_len, total_frames - frame_start)
+                w_slice = win_weights[:valid_len, None]
+                prob_accum[frame_start : frame_start + valid_len] += probs[local_i, :valid_len] * w_slice
+                weight_accum[frame_start : frame_start + valid_len] += w_slice
 
-    all_probs = np.concatenate(probs_chunks, axis=0)[:total_frames]
+    all_probs = (prob_accum / np.maximum(weight_accum, 1e-8)).astype(np.float32)
+    # Renormalize strictly so every frame sums to 1.0
+    row_sums = np.sum(all_probs, axis=1, keepdims=True)
+    all_probs = all_probs / np.maximum(row_sums, 1e-8)
+
     frame_times = (np.arange(total_frames, dtype=np.float32) + 0.5) * (
         duration_sec / float(total_frames) if duration_sec > 0 else BTC_FRAME_DURATION
     )

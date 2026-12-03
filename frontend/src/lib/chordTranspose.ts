@@ -113,13 +113,95 @@ export function formatChordSymbol(rawChord: string): string {
   return bass ? `${formattedMain}/${bass}` : formattedMain;
 }
 
+const FLAT_KEYS = new Set<string>([
+  "F Major",
+  "Bb Major",
+  "Eb Major",
+  "Ab Major",
+  "Db Major",
+  "Gb Major",
+  "D Minor",
+  "G Minor",
+  "C Minor",
+  "F Minor",
+  "Bb Minor",
+  "Eb Minor",
+]);
+
+const MAJOR_THIRD_SPELLINGS: Record<string, string> = {
+  C: "E",
+  "C#": "F",
+  Db: "F",
+  D: "F#",
+  "D#": "G",
+  Eb: "G",
+  E: "G#",
+  F: "A",
+  "F#": "A#",
+  Gb: "Bb",
+  G: "B",
+  "G#": "C",
+  Ab: "C",
+  A: "C#",
+  "A#": "D",
+  Bb: "D",
+  B: "D#",
+};
+
+const MINOR_THIRD_SPELLINGS: Record<string, string> = {
+  C: "Eb",
+  "C#": "E",
+  Db: "E",
+  D: "F",
+  "D#": "F#",
+  Eb: "Gb",
+  E: "G",
+  F: "Ab",
+  "F#": "A",
+  Gb: "A",
+  G: "Bb",
+  "G#": "B",
+  Ab: "B",
+  A: "C",
+  "A#": "C#",
+  Bb: "Db",
+  B: "D",
+};
+
+const PERFECT_FIFTH_SPELLINGS: Record<string, string> = {
+  C: "G",
+  "C#": "G#",
+  Db: "Ab",
+  D: "A",
+  "D#": "A#",
+  Eb: "Bb",
+  E: "B",
+  F: "C",
+  "F#": "C#",
+  Gb: "Db",
+  G: "D",
+  "G#": "D#",
+  Ab: "Eb",
+  A: "E",
+  "A#": "F",
+  Bb: "F",
+  B: "F#",
+};
+
+export function getPreferredEnharmonicForKey(
+  keyStr?: string | null
+): EnharmonicPreference {
+  if (!keyStr) return "sharps";
+  return FLAT_KEYS.has(keyStr.trim()) ? "flats" : "sharps";
+}
+
 /**
- * Transpose a chord symbol (preserving all complex qualities AND transposing slash bass notes).
+ * Transpose a chord symbol (preserving all complex qualities AND chord-tone-aware slash bass notes).
  * Examples:
  *  - transposeChord("Cmaj7", 2, "sharps") -> "Dmaj7"
  *  - transposeChord("F#m7b5", 1, "flats") -> "Gm7b5"
+ *  - transposeChord("D/F#", 0, "flats")   -> "D/F#" (major 3rd of D never renders as awkward D/Gb)
  *  - transposeChord("C/E", 2, "sharps")   -> "D/F#"
- *  - transposeChord("Gdim7", -2, "flats") -> "Fdim7"
  *  - transposeChord("N", 5, "sharps")     -> "N"
  */
 export function transposeChord(
@@ -146,7 +228,30 @@ export function transposeChord(
     const bassMatch = bassPart.match(/^([A-G][#b]?)(.*)$/);
     if (bassMatch) {
       const [, bassNote, bassRest] = bassMatch;
-      const transposedBass = transposeNote(bassNote, semitones, preference);
+      const rootIdx = NOTE_TO_INDEX[root];
+      const bassIdx = NOTE_TO_INDEX[bassNote];
+      let transposedBass = transposeNote(bassNote, semitones, preference);
+      if (rootIdx !== undefined && bassIdx !== undefined) {
+        const interval = (((bassIdx - rootIdx) % 12) + 12) % 12;
+        const qLow = quality.toLowerCase();
+        const isMinor = qLow.startsWith("m") && !qLow.startsWith("maj");
+        if (interval === 4 && !isMinor && MAJOR_THIRD_SPELLINGS[transposedRoot]) {
+          transposedBass = MAJOR_THIRD_SPELLINGS[transposedRoot];
+        } else if (
+          interval === 3 &&
+          (isMinor || qLow.startsWith("dim")) &&
+          MINOR_THIRD_SPELLINGS[transposedRoot]
+        ) {
+          transposedBass = MINOR_THIRD_SPELLINGS[transposedRoot];
+        } else if (
+          interval === 7 &&
+          !qLow.startsWith("dim") &&
+          !qLow.startsWith("aug") &&
+          PERFECT_FIFTH_SPELLINGS[transposedRoot]
+        ) {
+          transposedBass = PERFECT_FIFTH_SPELLINGS[transposedRoot];
+        }
+      }
       return `${transposedRoot}${quality}/${transposedBass}${bassRest}`;
     }
     return `${transposedRoot}${quality}/${bassPart}`;

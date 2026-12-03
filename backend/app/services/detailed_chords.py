@@ -26,7 +26,12 @@ from typing import TYPE_CHECKING, Any, Optional
 if TYPE_CHECKING:
     import numpy as np
 
-from app.config import CACHE_STEMS_DIR, configure_model_cache_env, ensure_storage_dirs
+from app.config import (
+    CACHE_MIXER_STEMS_DIR,
+    CACHE_STEMS_DIR,
+    configure_model_cache_env,
+    ensure_storage_dirs,
+)
 from app.routers.health import find_binary
 from app.schemas import ChordSegmentResponse
 from app.services.cache_manager import mark_active_cache_path
@@ -166,6 +171,60 @@ def separate_harmonic_and_bass(
 
     harmonic_path = stem_dir / "harmonic.wav"
     bass_path = stem_dir / "bass.wav"
+
+    # Fast-path: If 6-stem lossless mixer stems already exist, sum purely harmonic stems
+    # (`piano + guitar + other + bass`, zero vocals & zero drums) directly!
+    check_job_canceled(job_id)
+    mixer_dir = CACHE_MIXER_STEMS_DIR / track_id
+    if mixer_dir.is_dir():
+        try:
+            import soundfile as sf
+
+            cached_bass = next(
+                (mixer_dir / f for f in ("bass.flac", "bass.wav") if (mixer_dir / f).exists()),
+                None,
+            )
+            cached_harm_files = [
+                p
+                for name in ("piano", "guitar", "other", "bass")
+                for p in (mixer_dir / f"{name}.flac", mixer_dir / f"{name}.wav")
+                if p.exists()
+            ]
+            # Deduplicate by stem prefix in case both .flac and .wav exist
+            seen_stems: set[str] = set()
+            unique_harm_files: list[Path] = []
+            for p in cached_harm_files:
+                if p.stem not in seen_stems:
+                    seen_stems.add(p.stem)
+                    unique_harm_files.append(p)
+            if cached_bass is not None and len(unique_harm_files) >= 2:
+                bass_data, bass_sr = sf.read(str(cached_bass), dtype="float32", always_2d=True)
+                min_len = bass_data.shape[0]
+                parts: list[np.ndarray] = []
+                for hp in unique_harm_files:
+                    check_job_canceled(job_id)
+                    arr, h_sr = sf.read(str(hp), dtype="float32", always_2d=True)
+                    if h_sr != bass_sr:
+                        parts = []
+                        break
+                    min_len = min(min_len, arr.shape[0])
+                    parts.append(arr)
+                if parts and min_len > bass_sr // 2:
+                    harm_mix = np.zeros((min_len, bass_data.shape[1]), dtype=np.float32)
+                    for arr in parts:
+                        harm_mix += arr[:min_len, : harm_mix.shape[1]]
+                    _write_wav_atomic(bass_path, bass_data[:min_len].T, bass_sr)
+                    _write_wav_atomic(harmonic_path, harm_mix.T, bass_sr)
+                    logger.info(
+                        "Reused cached vocal/drum-free 6-stem harmonic+bass mix for track=%s (%d stems).",
+                        track_id,
+                        len(parts),
+                    )
+                    return harmonic_path, bass_path, "cached_6stem_harmonic", stem_dir
+        except JobCanceledError:
+            raise
+        except Exception as exc:
+            logger.debug("Cached 6-stem reuse skipped (%s); falling back to Demucs htdemucs.", exc)
 
     # Primary: Demucs htdemucs (removes vocals & drums cleanly; unloaded immediately after caching WAVs to keep RAM low)
     check_job_canceled(job_id)
@@ -310,17 +369,18 @@ def _extract_beat_chroma_and_bass(
     chords: list[ChordSegmentResponse],
     harmonic_path: Path,
     bass_path: Path,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
     Compute per-beat harmonic CQT chroma `[N, 12]`, low-register bass pitch-class energy
-    `[N, 12]`, and bass RMS energy `[N]`.
+    `[N, 12]`, strict fundamental-octave (`C1..B2`) bass pitch-class energy `[N, 12]`,
+    and bass RMS energy `[N]`.
     """
     import numpy as np
     import librosa
 
     n_beats = len(chords)
     if n_beats == 0:
-        return np.zeros((0, 12)), np.zeros((0, 12)), np.zeros((0,))
+        return np.zeros((0, 12)), np.zeros((0, 12)), np.zeros((0, 12)), np.zeros((0,))
 
     sr = 22050
     hop = 512
@@ -349,29 +409,35 @@ def _extract_beat_chroma_and_bass(
             bins_per_octave=36,
         )
     )  # [108, T_b]
-    # Fold 36-bin/oct low-register CQT cleanly into 12 pitch classes, weighting C1..B2 higher
+    # Fold 36-bin/oct low-register CQT into 12 pitch classes with strong fundamental weighting
+    # (C1..B2 fundamental octaves strongly outweigh C3..B3 overtones to avoid 5th-harmonic ghost inversions!)
     bass_pc_frames = np.zeros((12, bass_cqt.shape[1]), dtype=np.float32)
-    octave_weights = (1.15, 1.0, 0.55)
+    bass_fund_frames = np.zeros((12, bass_cqt.shape[1]), dtype=np.float32)
+    octave_weights = (1.30, 1.05, 0.32)
     for oct_idx, w in enumerate(octave_weights):
         for pc in range(12):
             center = oct_idx * 36 + pc * 3
             lo = max(0, center - 1)
             hi = min(108, center + 2)
             # Peak pick across the 3 micro-bins around exact semitone pitch
-            bass_pc_frames[pc] += w * np.max(bass_cqt[lo:hi], axis=0)
+            band_peak = np.max(bass_cqt[lo:hi], axis=0)
+            bass_pc_frames[pc] += w * band_peak
+            if oct_idx < 2:
+                bass_fund_frames[pc] += w * band_peak
 
     bass_rms_frames = librosa.feature.rms(y=bass_wav, frame_length=2048, hop_length=hop)[0]
     bass_times = librosa.frames_to_time(np.arange(bass_pc_frames.shape[1]), sr=sr, hop_length=hop)
 
     beat_harm = np.zeros((n_beats, 12), dtype=np.float32)
     beat_bass_pc = np.zeros((n_beats, 12), dtype=np.float32)
+    beat_bass_fund = np.zeros((n_beats, 12), dtype=np.float32)
     beat_bass_rms = np.zeros((n_beats,), dtype=np.float32)
 
     for idx, seg in enumerate(chords):
         t0, t1 = seg.start_time, seg.end_time
-        # Trim 8% attack/release transient margin inside beat when beat is wide enough
+        # Trim attack/release transient margin inside beat when beat is wide enough
         span = max(0.0, t1 - t0)
-        pad = min(0.04, span * 0.1)
+        pad = min(0.045, span * 0.10)
         a, b = t0 + pad, max(t0 + pad + 0.02, t1 - pad)
 
         h_i0 = int(np.searchsorted(harm_times, a, side="left"))
@@ -390,12 +456,13 @@ def _extract_beat_chroma_and_bass(
             b_i0 = min(b_i0, bass_pc_frames.shape[1] - 1)
             b_i1 = b_i0 + 1
         beat_bass_pc[idx] = np.mean(bass_pc_frames[:, b_i0:b_i1], axis=1)
+        beat_bass_fund[idx] = np.mean(bass_fund_frames[:, b_i0:b_i1], axis=1)
         rms_end = min(b_i1, len(bass_rms_frames))
         rms_start = min(b_i0, max(0, rms_end - 1))
         if rms_end > rms_start:
             beat_bass_rms[idx] = float(np.mean(bass_rms_frames[rms_start:rms_end]))
 
-    return beat_harm, beat_bass_pc, beat_bass_rms
+    return beat_harm, beat_bass_pc, beat_bass_fund, beat_bass_rms
 
 
 def refine_chords_detailed(
@@ -405,14 +472,14 @@ def refine_chords_detailed(
 ) -> tuple[list[ChordSegmentResponse], np.ndarray]:
     """
     Refine beat-synced BTC 170-class chords using clean harmonic CQT extended-chord
-    scoring + dedicated bass-stem pitch inversion analysis + beat-level smoothing.
+    scoring + fundamental-weighted bass-stem pitch inversion analysis + beat-level smoothing.
     Returns `(refined_chords, beat_harmonic_chroma)`.
     """
     import numpy as np
     if not chords:
         return chords, np.zeros((0, 12), dtype=np.float32)
 
-    beat_harm, beat_bass_pc, beat_bass_rms = _extract_beat_chroma_and_bass(
+    beat_harm, beat_bass_pc, beat_bass_fund, beat_bass_rms = _extract_beat_chroma_and_bass(
         chords,
         harmonic_path,
         bass_path,
@@ -421,9 +488,9 @@ def refine_chords_detailed(
     n = len(chords)
     positive_rms = beat_bass_rms[beat_bass_rms > 1e-5]
     bass_rms_thresh = (
-        max(0.008, float(np.percentile(positive_rms, 25)) * 0.65)
+        max(0.010, float(np.percentile(positive_rms, 25)) * 0.70)
         if len(positive_rms) > 0
-        else 0.015
+        else 0.016
     )
 
     # Step A: Group contiguous runs of the same base BTC chord so upper-extension detection
@@ -450,26 +517,26 @@ def refine_chords_detailed(
             # Score rich upper harmonic extensions strictly when unambiguous
             if qual == "":
                 # Major triad -> check add9 (+2 strong, 7ths quiet)
-                if rel[2] >= triad_ref * 0.72 and rel[10] < triad_ref * 0.48 and rel[11] < triad_ref * 0.48:
+                if rel[2] >= triad_ref * 0.74 and rel[10] < triad_ref * 0.46 and rel[11] < triad_ref * 0.46:
                     new_qual = "add9"
             elif qual == "maj7":
-                if rel[2] >= triad_ref * 0.68 and rel[11] >= triad_ref * 0.45:
+                if rel[2] >= triad_ref * 0.70 and rel[11] >= triad_ref * 0.45:
                     new_qual = "maj9"
             elif qual == "m7":
-                if rel[5] >= triad_ref * 0.74 and rel[2] >= triad_ref * 0.55 and rel[10] >= triad_ref * 0.42:
+                if rel[5] >= triad_ref * 0.75 and rel[2] >= triad_ref * 0.56 and rel[10] >= triad_ref * 0.42:
                     new_qual = "m11"
-                elif rel[2] >= triad_ref * 0.70 and rel[10] >= triad_ref * 0.42:
+                elif rel[2] >= triad_ref * 0.72 and rel[10] >= triad_ref * 0.42:
                     new_qual = "m9"
             elif qual == "7":
                 if rel[5] >= rel[4] * 1.30 and rel[5] >= triad_ref * 0.70:
                     new_qual = "7sus4"
-                elif rel[1] >= triad_ref * 0.70 and rel[1] > rel[2] * 1.25 and rel[10] >= triad_ref * 0.40:
+                elif rel[1] >= triad_ref * 0.72 and rel[1] > rel[2] * 1.25 and rel[10] >= triad_ref * 0.40:
                     new_qual = "7b9"
-                elif rel[3] >= triad_ref * 0.70 and rel[4] >= triad_ref * 0.55 and rel[3] > rel[2] * 1.20:
+                elif rel[3] >= triad_ref * 0.72 and rel[4] >= triad_ref * 0.55 and rel[3] > rel[2] * 1.20:
                     new_qual = "7#9"
-                elif rel[9] >= triad_ref * 0.72 and rel[2] >= triad_ref * 0.52 and rel[10] >= triad_ref * 0.42:
+                elif rel[9] >= triad_ref * 0.74 and rel[2] >= triad_ref * 0.52 and rel[10] >= triad_ref * 0.42:
                     new_qual = "13"
-                elif rel[2] >= triad_ref * 0.70 and rel[10] >= triad_ref * 0.42:
+                elif rel[2] >= triad_ref * 0.72 and rel[10] >= triad_ref * 0.42:
                     new_qual = "9"
 
             if new_qual != qual:
@@ -478,13 +545,14 @@ def refine_chords_detailed(
                     ext_symbols[k] = promoted
         i = j
 
-    # Step B: Dedicated bass-stem pitch inversion & pedal-bass detection per beat
+    # Step B: Dedicated fundamental-weighted bass-stem pitch inversion & pedal-bass detection
     raw_bass_pc: list[Optional[int]] = [None] * n
     for idx in range(n):
         root_pc, _, qual = _parse_chord_root_qual(ext_symbols[idx])
         if root_pc is None or beat_bass_rms[idx] < bass_rms_thresh:
             continue
         b_vec = beat_bass_pc[idx]
+        f_vec = beat_bass_fund[idx]
         order = np.argsort(b_vec)[::-1]
         top_pc = int(order[0])
         second_pc = int(order[1])
@@ -496,15 +564,26 @@ def refine_chords_detailed(
             continue
 
         # Ensure bass note is sharply dominant over both root & competing partials
-        if top_val < 1e-4 or (top_val / second_val) < 1.32 or (top_val / root_val) < 1.48:
+        if top_val < 1e-4 or (top_val / second_val) < 1.38 or (top_val / root_val) < 1.55:
             continue
 
         interval = (top_pc - root_pc) % 12
+        # Fundamental-octave overtone guard: the 5th (interval 7) is the 3rd harmonic of root!
+        # Require extra-clear dominance in the lowest fundamental octaves (C1..B2) for /5 inversions
+        fund_top = float(f_vec[top_pc])
+        fund_root = float(f_vec[root_pc]) + 1e-6
+        if interval == 7:
+            if (fund_top / fund_root) < 2.10 or (top_val / root_val) < 1.85:
+                continue
+        else:
+            if (fund_top / fund_root) < 1.35:
+                continue
+
         chord_tones = _chord_tone_intervals(qual)
-        # Allow clear chord inversions (3rd, 5th, 7th, 9th) or strong pedal bass (e.g. F/G, G/C)
+        # Allow clear chord inversions (3rd, 5th, 7th, 9th) or strong pedal bass (e.g. F/G, G/C, D/F#)
         if interval in chord_tones:
             raw_bass_pc[idx] = top_pc
-        elif (top_val / root_val) >= 1.95 and (top_val / second_val) >= 1.55 and interval in {2, 5, 7, 9, 10, 11}:
+        elif (top_val / root_val) >= 2.05 and (top_val / second_val) >= 1.60 and interval in {2, 5, 7, 9, 10, 11}:
             raw_bass_pc[idx] = top_pc
 
     # Smooth isolated 1-beat bass spikes unless on a downbeat (beat == 1)
@@ -514,7 +593,7 @@ def refine_chords_detailed(
             if chords[idx].beat != 1:
                 smooth_bass_pc[idx] = smooth_bass_pc[idx - 1]
 
-    # Attach slash bass note cleanly
+    # Attach slash bass note cleanly (key-consistent enharmonic respelling runs afterward in analysis.py)
     final_chords: list[ChordSegmentResponse] = []
     for idx, seg in enumerate(chords):
         symbol = ext_symbols[idx]

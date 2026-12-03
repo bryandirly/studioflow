@@ -565,6 +565,13 @@ export function LyricsView({
                 ? syncedTimeline.map((item, itemIdx) => {
                     if (item.type === "instrumental") {
                       const isInstActive = activeItemKey === item.id;
+                      const instSpan = Math.max(0.5, item.endTime - item.startTime);
+                      const instPct = isInstActive
+                        ? Math.max(
+                            4,
+                            Math.min(100, ((currentTime - item.startTime) / instSpan) * 100)
+                          )
+                        : 0;
                       return (
                         <button
                           key={item.id}
@@ -572,32 +579,57 @@ export function LyricsView({
                             itemRefs.current.set(item.id, el);
                           }}
                           type="button"
+                          data-instrumental-cue="true"
+                          data-instrumental-active={isInstActive ? "true" : "false"}
                           onClick={() => {
                             setManualScrollPaused(false);
                             seekTo(item.startTime);
                           }}
-                          className={`group flex w-full items-baseline gap-4 py-1 text-left transition-all duration-300 ${
+                          className={`group flex w-full flex-col gap-2 rounded-2xl px-3.5 py-2.5 text-left transition-all duration-300 ${
                             isInstActive
                               ? isLight
-                                ? "text-[var(--text-primary)]"
-                                : "text-[#FFFFFF]"
+                                ? "border border-[var(--accent-border)] bg-[var(--bg-glass-strong)] text-[var(--text-primary)] shadow-sm"
+                                : "border border-white/15 bg-white/[0.07] text-[#FFFFFF] shadow-sm"
                               : isLight
-                                ? "text-[var(--text-primary)]/35 hover:text-[var(--text-primary)]/75"
-                                : "text-white/40 hover:text-white/80"
+                                ? "text-[var(--text-primary)]/40 hover:bg-[var(--bg-glass)] hover:text-[var(--text-primary)]/80"
+                                : "text-white/42 hover:bg-white/[0.04] hover:text-white/82"
                           }`}
                         >
-                          <span className="flex-1 text-lg font-bold tracking-wide sm:text-xl">
-                            ♪ {item.label}
-                          </span>
-                          <span
-                            className={`shrink-0 text-xs tabular-nums opacity-0 transition-opacity group-hover:opacity-75 ${
-                              isFullscreen
-                                ? "text-[#B3B3B3]"
-                                : "text-[var(--text-secondary)]"
-                            }`}
-                          >
-                            {formatTime(item.startTime)}
-                          </span>
+                          <div className="flex w-full items-center justify-between gap-4">
+                            <span className="inline-flex items-center gap-2 text-base font-bold tracking-wide sm:text-lg">
+                              <span
+                                className={
+                                  isInstActive
+                                    ? "inline-block animate-pulse text-[var(--accent-text)]"
+                                    : ""
+                                }
+                              >
+                                ♪
+                              </span>
+                              <span>{item.label}</span>
+                            </span>
+                            <span
+                              className={`shrink-0 text-xs tabular-nums transition-opacity ${
+                                isInstActive
+                                  ? "opacity-80"
+                                  : "opacity-0 group-hover:opacity-75"
+                              } ${
+                                isFullscreen
+                                  ? "text-[#B3B3B3]"
+                                  : "text-[var(--text-secondary)]"
+                              }`}
+                            >
+                              {formatTime(item.startTime)} – {formatTime(item.endTime)}
+                            </span>
+                          </div>
+                          {isInstActive && (
+                            <div className="h-1 w-full overflow-hidden rounded-full bg-[var(--progress-track)]">
+                              <div
+                                className="h-full rounded-full bg-[var(--accent-color)] transition-all duration-150"
+                                style={{ width: `${instPct}%` }}
+                              />
+                            </div>
+                          )}
                         </button>
                       );
                     }
@@ -611,64 +643,75 @@ export function LyricsView({
                       item.startTime;
 
                     return (
-                      <button
-                        key={`${lineKey}-${item.startTime}`}
-                        ref={(el) => {
-                          itemRefs.current.set(lineKey, el);
-                        }}
-                        type="button"
-                        onClick={() => {
-                          setManualScrollPaused(false);
-                          seekTo(getSeekTimeForLyricLine(rawStart, offsetMs));
-                        }}
-                        className="group flex w-full items-baseline gap-4 text-left"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <span
-                            className={`block text-2xl font-bold leading-[1.35] tracking-[-0.02em] transition-colors duration-200 sm:text-3xl xl:text-[2.15rem] ${
-                              isActive
-                                ? isLight
-                                  ? "text-[var(--text-primary)]"
-                                  : "text-[#FFFFFF]"
-                                : isLight
-                                  ? isPast
-                                    ? "text-[#1C1B18]/38 group-hover:text-[#1C1B18]/80"
-                                    : "text-[#1C1B18]/45 group-hover:text-[#1C1B18]/85"
-                                  : isPast
-                                    ? "text-white/40 group-hover:text-white/85"
-                                    : "text-white/48 group-hover:text-white/90"
+                      <div key={`${lineKey}-${item.startTime}`} className="space-y-1.5">
+                        {item.sectionLabel && (
+                          <p
+                            data-section-divider="true"
+                            className={`pt-2 text-[11px] font-bold uppercase tracking-[0.14em] ${
+                              isLight ? "text-[#1C1B18]/45" : "text-white/42"
                             }`}
                           >
-                            {item.rawText}
-                          </span>
-                          {showRomanization && item.romanized && (
+                            {item.sectionLabel}
+                          </p>
+                        )}
+                        <button
+                          ref={(el) => {
+                            itemRefs.current.set(lineKey, el);
+                          }}
+                          type="button"
+                          onClick={() => {
+                            setManualScrollPaused(false);
+                            seekTo(getSeekTimeForLyricLine(rawStart, offsetMs));
+                          }}
+                          className="group flex w-full items-baseline gap-4 text-left"
+                        >
+                          <div className="min-w-0 flex-1">
                             <span
-                              data-romanized-line="true"
-                              data-romanized-active={isActive ? "true" : "false"}
-                              className={`mt-1 block text-xs leading-snug tracking-normal transition-colors duration-200 sm:text-sm ${
+                              className={`block text-2xl font-bold leading-[1.35] tracking-[-0.02em] transition-colors duration-200 sm:text-3xl xl:text-[2.15rem] ${
                                 isActive
                                   ? isLight
-                                    ? "font-medium text-[#1C1B18]/85"
-                                    : "font-medium text-white/92"
+                                    ? "text-[var(--text-primary)]"
+                                    : "text-[#FFFFFF]"
                                   : isLight
-                                    ? "font-normal text-[#1C1B18]/35 group-hover:text-[#1C1B18]/65"
-                                    : "font-normal text-white/35 group-hover:text-white/65"
+                                    ? isPast
+                                      ? "text-[#1C1B18]/38 group-hover:text-[#1C1B18]/80"
+                                      : "text-[#1C1B18]/45 group-hover:text-[#1C1B18]/85"
+                                    : isPast
+                                      ? "text-white/40 group-hover:text-white/85"
+                                      : "text-white/48 group-hover:text-white/90"
                               }`}
                             >
-                              {item.romanized}
+                              {item.rawText}
                             </span>
-                          )}
-                        </div>
-                        <span
-                          className={`shrink-0 text-xs tabular-nums opacity-0 transition-opacity group-hover:opacity-75 ${
-                            isFullscreen
-                              ? "text-[#B3B3B3]"
-                              : "text-[var(--text-secondary)]"
-                          }`}
-                        >
-                          {formatTime(getSeekTimeForLyricLine(rawStart, offsetMs))}
-                        </span>
-                      </button>
+                            {showRomanization && item.romanized && (
+                              <span
+                                data-romanized-line="true"
+                                data-romanized-active={isActive ? "true" : "false"}
+                                className={`mt-1 block text-xs leading-snug tracking-normal transition-colors duration-200 sm:text-sm ${
+                                  isActive
+                                    ? isLight
+                                      ? "font-medium text-[#1C1B18]/85"
+                                      : "font-medium text-white/92"
+                                    : isLight
+                                      ? "font-normal text-[#1C1B18]/35 group-hover:text-[#1C1B18]/65"
+                                      : "font-normal text-white/35 group-hover:text-white/65"
+                                }`}
+                              >
+                                {item.romanized}
+                              </span>
+                            )}
+                          </div>
+                          <span
+                            className={`shrink-0 text-xs tabular-nums opacity-0 transition-opacity group-hover:opacity-75 ${
+                              isFullscreen
+                                ? "text-[#B3B3B3]"
+                                : "text-[var(--text-secondary)]"
+                            }`}
+                          >
+                            {formatTime(getSeekTimeForLyricLine(rawStart, offsetMs))}
+                          </span>
+                        </button>
+                      </div>
                     );
                   })
                 : currentLyrics!.lines.map((line, idx) => (
@@ -723,6 +766,21 @@ export function LyricsView({
             track={currentTrack}
             onClose={() => setSearchOpen(false)}
             onSelectCandidate={saveOnlineLyrics}
+            onUseAndResyncCandidate={async (cand) => {
+              const rawText = (cand.plain_lyrics || cand.synced_lyrics || "")
+                .replace(/\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g, "")
+                .trim();
+              if (!rawText) {
+                await saveOnlineLyrics(cand);
+                return;
+              }
+              const res = await api.startLyricsTranscription(currentTrack.id, {
+                reference_lyrics: rawText,
+                strict_reference: true,
+              });
+              showToast(res.message, "info");
+              onJobQueued?.();
+            }}
           />
           <AutoDetectLyricsModal
             open={autoDetectOpen}

@@ -1,10 +1,15 @@
 """
-StudioFlow Phase 3 — Multilingual Synced AI Lyrics Transcription (`faster-whisper`).
+StudioFlow v1.0.5 — Cover-Resilient Vocal-Isolated AI Lyrics Alignment (`faster-whisper` + Silero VAD).
 
-- Lazy model loading (never imported on FastAPI boot).
-- Caches weights strictly inside `/storage/models/whisper` for 100% offline reuse.
-- Auto-detects CUDA GPU (`float16`, default `medium`) and gracefully falls back to
-  CPU (`int8`, default `small`) without crashing.
+- Strictly decoupled from Chord AI (never reads or writes `track_chord_analyses`).
+- Isolates vocals cleanly first (reuses cached `vocals.flac` from 6-stem mixer if present,
+  otherwise runs fast Demucs `htdemucs` vocal extraction with bandpass fallback) so guitar,
+  piano, and drums never cause hallucinated lyrics across intros or instrumental solos.
+- Builds a Vocal Activity Envelope (`vocal_segments`) combining bundled ONNX Silero VAD
+  (`faster_whisper.vad`) + vocal-band RMS gating (`250–3400 Hz`).
+- Runs `faster-whisper` with `word_timestamps=True` and aligns reference/edited lyrics
+  (including `[Intro]`, `[Instrumen]`, `[Interlude]`, `[Solo]`, `[Outro]`, non-sung section
+  headers, and optional `[mm:ss]` time pins) with automatic `>= 4.0s` instrumental break cues.
 """
 
 from __future__ import annotations
@@ -12,14 +17,11 @@ from __future__ import annotations
 import ctypes
 import json
 import logging
-import os
-import shutil
-import subprocess
+from pathlib import Path
 import sys
 import threading
+from typing import Any, Callable, Optional
 import unicodedata
-from pathlib import Path
-from typing import Any, Optional
 
 from app.config import MODELS_WHISPER_DIR, configure_model_cache_env, resolve_storage_path
 from app.database import db_session
@@ -27,18 +29,22 @@ from app.services.job_queue import (
     JobCanceledError,
     check_job_canceled,
     is_job_canceled,
-    register_job_process,
-    terminate_process_tree,
-    unregister_job_process,
     update_job,
 )
 from app.services.lyrics import save_track_lyrics_db
 from app.services.lyrics_align import (
-    align_reference_lines_to_whisper,
+    AlignedLyricSegment,
+    align_structured_lyrics_to_audio,
     build_whisper_initial_prompt,
-    parse_editable_reference_lines,
     parse_reference_lines,
+    parse_structured_lyrics,
+    postprocess_whisper_segments_with_vad,
     reconcile_whisper_with_reference,
+)
+from app.services.vocal_vad import (
+    decode_audio_16k_mono,
+    extract_vocal_activity_envelope,
+    prepare_vocal_audio_16k,
 )
 
 logger = logging.getLogger("studioflow.whisper")
@@ -107,63 +113,18 @@ def _is_valid_lyric_segment(text: str, seg: Any) -> bool:
         "music",
         "applause",
         "you",
+        "subtitles by",
+        "amara.org",
     }
-    if lowered in hallucinations and (no_speech > 0.35 or avg_logprob < -0.7):
+    if lowered in hallucinations and (no_speech > 0.30 or avg_logprob < -0.6):
         return False
 
     return True
 
 
 def _decode_audio_16k_mono(audio_path: Path, job_id: Optional[str] = None) -> Any:
-    """Decode local audio cleanly to a 16 kHz mono float32 NumPy array (cancelable)."""
-    import numpy as np
-
-    check_job_canceled(job_id)
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if ffmpeg_bin:
-        cmd = [
-            ffmpeg_bin,
-            "-nostdin",
-            "-threads",
-            "0",
-            "-i",
-            str(audio_path),
-            "-f",
-            "f32le",
-            "-acodec",
-            "pcm_f32le",
-            "-ac",
-            "1",
-            "-ar",
-            "16000",
-            "-",
-        ]
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=(os.name != "nt"),
-        )
-        if job_id:
-            register_job_process(job_id, proc)
-        try:
-            stdout_bytes, _ = proc.communicate(timeout=90)
-            check_job_canceled(job_id)
-            if proc.returncode == 0 and stdout_bytes:
-                audio = np.frombuffer(stdout_bytes, dtype=np.float32).copy()
-                if audio.size > 0:
-                    return np.ascontiguousarray(audio, dtype=np.float32)
-        except subprocess.TimeoutExpired:
-            terminate_process_tree(proc)
-        finally:
-            if job_id:
-                unregister_job_process(job_id, proc)
-
-    check_job_canceled(job_id)
-    import librosa
-
-    wav, _ = librosa.load(str(audio_path), sr=16000, mono=True)
-    return np.ascontiguousarray(wav, dtype=np.float32)
+    """Backward-compatible helper delegating to cancelable 16 kHz mono decoder."""
+    return decode_audio_16k_mono(audio_path, job_id=job_id)
 
 
 def _format_lrc_timestamp(seconds: float) -> str:
@@ -241,67 +202,68 @@ def _load_whisper_model(
             raise
 
 
-def run_whisper_transcription_job(
-    job_id: str,
-    track_id: str,
+def transcribe_and_align_audio(
+    audio_path: Path,
+    *,
+    track_id: str = "",
+    title: str = "",
+    duration_sec: float = 0.0,
     model_size: Optional[str] = None,
     language: Optional[str] = None,
     reference_lyrics: Optional[str] = None,
     strict_reference: bool = True,
-) -> None:
+    job_id: Optional[str] = None,
+    progress_cb: Optional[Callable[[int, str], None]] = None,
+    allow_demucs_vocals: bool = True,
+) -> dict[str, Any]:
     """
-    Background worker transcribing multilingual time-synced lyrics via faster-whisper.
-    When `reference_lyrics` is supplied:
-    - `strict_reference=True` (default): Strictly preserves every user-edited line,
-      spelling, punctuation, and line break while aligning timestamps against Whisper's
-      audio segments & word timestamps via monotonic sequence alignment, and automatically
-      re-generating Latin romanization for non-Latin lines.
-    - `strict_reference=False`: Partial-lyrics fuzzy reconciliation preserving unmatched
-      Whisper segments.
+    Core end-to-end cover-resilient vocal isolation + Silero-VAD + Whisper alignment pipeline.
+    Used directly by `run_whisper_transcription_job()` AND by offline accuracy benchmarks.
     """
     configure_model_cache_env()
     check_job_canceled(job_id)
 
-    with db_session() as conn:
-        row = conn.execute(
-            "SELECT id, title, file_path, duration_sec FROM tracks WHERE id = ?",
-            (track_id,),
-        ).fetchone()
-    if row is None:
-        raise RuntimeError("Track not found in database.")
+    def _emit(pct: int, msg: str) -> None:
+        if progress_cb is not None:
+            progress_cb(pct, msg)
 
-    title = str(row["title"])
-    duration_sec = float(row["duration_sec"] or 0.0)
-    audio_path = resolve_storage_path(str(row["file_path"]))
-    if not audio_path.exists():
-        raise RuntimeError("Local audio file is missing on disk.")
+    structured_entries = parse_structured_lyrics(reference_lyrics, honor_pins=True)
+    ref_sung_lines = [e.text for e in structured_entries if e.kind == "lyric"]
+    has_reference = bool(structured_entries)
+    initial_prompt = build_whisper_initial_prompt(ref_sung_lines, max_chars=180)
 
-    ref_lines = (
-        parse_editable_reference_lines(reference_lyrics)
-        if strict_reference
-        else parse_reference_lines(reference_lyrics)
+    label_title = title or audio_path.stem
+    _emit(8, f'Isolating vocals & mapping singing activity for "{label_title}"...')
+    vocal_16k, decoded_dur, vocal_source = prepare_vocal_audio_16k(
+        track_id,
+        audio_path,
+        job_id=job_id,
+        allow_demucs=allow_demucs_vocals,
     )
-    initial_prompt = build_whisper_initial_prompt(ref_lines, max_chars=180)
+    eff_duration = max(float(duration_sec or 0.0), decoded_dur)
+    is_isolated = vocal_source in ("cached_stem", "demucs_htdemucs")
 
     check_job_canceled(job_id)
-    update_job(
-        job_id,
-        status="running",
-        progress=6,
-        message=f'Detecting hardware & preparing Whisper for "{title}"...',
-        track_id=track_id,
+    _emit(20, f'Detecting vocal activity & instrumental breaks for "{label_title}"...')
+    vad_info = extract_vocal_activity_envelope(
+        vocal_16k,
+        sr=16000,
+        duration_sec=eff_duration,
+        is_isolated_vocal=is_isolated,
+    )
+    vocal_segments: list[tuple[float, float]] = vad_info["vocal_segments"]
+    logger.info(
+        'Vocal VAD (%s) for "%s": %d vocal spans, %d gaps >= 2s (dur=%.1fs)',
+        vocal_source,
+        label_title,
+        len(vocal_segments),
+        len(vad_info["non_vocal_gaps"]),
+        eff_duration,
     )
 
     target_size, target_device, target_compute = _detect_whisper_target(model_size)
     check_job_canceled(job_id)
-    update_job(
-        job_id,
-        status="running",
-        progress=12,
-        message=f'Loading Whisper ({target_size} on {target_device.upper()}) for "{title}"...',
-        track_id=track_id,
-    )
-
+    _emit(26, f'Loading Whisper ({target_size} on {target_device.upper()}) for "{label_title}"...')
     model, active_size, active_device, _ = _load_whisper_model(
         target_size,
         target_device,
@@ -309,26 +271,13 @@ def run_whisper_transcription_job(
     )
 
     check_job_canceled(job_id)
-    update_job(
-        job_id,
-        status="running",
-        progress=18,
-        message=f'Decoding audio for "{title}"...',
-        track_id=track_id,
-    )
-    audio_16k = _decode_audio_16k_mono(audio_path, job_id=job_id)
-
-    check_job_canceled(job_id)
-    update_job(
-        job_id,
-        status="running",
-        progress=26,
-        message=(
-            f'Re-syncing timestamps to your lyrics for "{title}" ({active_size}/{active_device.upper()})...'
-            if ref_lines
-            else f'Transcribing multilingual lyrics for "{title}" ({active_size}/{active_device.upper()})...'
+    _emit(
+        32,
+        (
+            f'Aligning lyrics to isolated vocals for "{label_title}" ({active_size}/{active_device.upper()})...'
+            if has_reference
+            else f'Transcribing isolated vocals for "{label_title}" ({active_size}/{active_device.upper()})...'
         ),
-        track_id=track_id,
     )
 
     def _collect_segments(
@@ -348,26 +297,26 @@ def run_whisper_transcription_job(
         if use_vad:
             base_kwargs["vad_filter"] = True
             base_kwargs["vad_parameters"] = {
-                "threshold": 0.25,
-                "min_silence_duration_ms": 800,
-                "speech_pad_ms": 400,
+                "threshold": 0.24 if is_isolated else 0.30,
+                "min_silence_duration_ms": 650,
+                "speech_pad_ms": 240,
             }
         else:
             base_kwargs["vad_filter"] = False
 
         try:
             segments_iter, info = mdl.transcribe(
-                audio_16k,
+                vocal_16k,
                 word_timestamps=True,
                 **base_kwargs,
             )
         except TypeError:
-            segments_iter, info = mdl.transcribe(audio_16k, **base_kwargs)
+            segments_iter, info = mdl.transcribe(vocal_16k, **base_kwargs)
 
         detected_lang = (getattr(info, "language", None) or "unknown").lower()
         collected: list[tuple[float, float, str]] = []
         collected_words: list[tuple[float, float, str]] = []
-        last_pct = 26
+        last_pct = 32
 
         for seg in segments_iter:
             check_job_canceled(job_id)
@@ -393,16 +342,13 @@ def run_whisper_transcription_job(
 
             collected.append((round(start_t, 3), round(end_t, 3), text))
 
-            if duration_sec > 0:
-                pct = min(88, 26 + int((end_t / duration_sec) * 62))
+            if eff_duration > 0:
+                pct = min(88, 32 + int((end_t / eff_duration) * 56))
                 if pct >= last_pct + 6:
                     last_pct = pct
-                    update_job(
-                        job_id,
-                        status="running",
-                        progress=pct,
-                        message=f'Transcribing "{title}" ({detected_lang.upper()}) — {len(collected)} lines...',
-                        track_id=track_id,
+                    _emit(
+                        pct,
+                        f'Listening to "{label_title}" ({detected_lang.upper()}) — {len(collected)} phrases...',
                     )
         return collected, collected_words, detected_lang
 
@@ -411,34 +357,28 @@ def run_whisper_transcription_job(
     ) -> tuple[list[tuple[float, float, str]], list[tuple[float, float, str]], str]:
         collected, collected_words, detected_lang = _collect_segments(mdl, use_vad=True)
         total_voiced = sum(max(0.0, e - s) for s, e, _ in collected)
-        min_expected_lines = max(4, int(duration_sec / 25.0)) if duration_sec >= 45.0 else 1
+        min_expected_lines = max(4, int(eff_duration / 28.0)) if eff_duration >= 45.0 else 1
         too_sparse = (
             len(collected) < min_expected_lines
-            or (duration_sec >= 45.0 and total_voiced < duration_sec * 0.12)
+            or (eff_duration >= 45.0 and total_voiced < eff_duration * 0.10)
         )
         if too_sparse:
             check_job_canceled(job_id)
             logger.info(
-                'Silero VAD returned only %d lines (%.1fs voiced / %.1fs) for "%s"; retrying music-aware full-mix pass.',
+                'Silero VAD returned only %d phrases (%.1fs voiced / %.1fs) for "%s"; running full vocal pass.',
                 len(collected),
                 total_voiced,
-                duration_sec,
-                title,
+                eff_duration,
+                label_title,
             )
-            update_job(
-                job_id,
-                status="running",
-                progress=32,
-                message=f'Running full-mix vocal pass for "{title}"...',
-                track_id=track_id,
-            )
+            _emit(38, f'Running sensitive vocal pass for "{label_title}"...')
             full_collected, full_words, full_lang = _collect_segments(mdl, use_vad=False)
             if len(full_collected) > len(collected):
                 return full_collected, full_words, full_lang
         return collected, collected_words, detected_lang
 
     try:
-        segments, words, detected_lang = _run_transcribe(model)
+        whisper_segments, whisper_words, detected_lang = _run_transcribe(model)
     except JobCanceledError:
         raise
     except Exception as exc:
@@ -448,56 +388,147 @@ def run_whisper_transcription_job(
                 exc,
             )
             check_job_canceled(job_id)
-            update_job(
-                job_id,
-                status="running",
-                progress=22,
-                message=f'Switching Whisper to CPU (int8) for "{title}"...',
-                track_id=track_id,
-            )
+            _emit(28, f'Switching Whisper to CPU (int8) for "{label_title}"...')
             fb_model, active_size, active_device, _ = _load_whisper_model("small", "cpu", "int8")
-            segments, words, detected_lang = _run_transcribe(fb_model)
+            whisper_segments, whisper_words, detected_lang = _run_transcribe(fb_model)
         else:
             raise
 
     check_job_canceled(job_id)
-    if not segments and not (ref_lines and strict_reference):
+    if not whisper_segments and not (has_reference and strict_reference):
         raise RuntimeError(
             "No vocals or spoken lyrics were detected in this track (instrumental or very quiet vocals)."
         )
 
     matched_count = 0
-    if ref_lines:
-        update_job(
-            job_id,
-            status="processing",
-            progress=92,
-            message=f'Aligning timestamps to your corrected lyrics for "{title}"...',
-            track_id=track_id,
-        )
+    aligned_segments: list[AlignedLyricSegment]
+
+    if has_reference:
+        _emit(92, f'Aligning lyrics, breaks & pins for "{label_title}"...')
         if strict_reference:
-            segments, matched_count = align_reference_lines_to_whisper(
-                segments,
+            aligned_segments, matched_count = align_structured_lyrics_to_audio(
+                whisper_segments,
                 reference_lyrics,
-                whisper_words=words,
-                duration_sec=duration_sec,
+                whisper_words=whisper_words,
+                vocal_segments=vocal_segments,
+                duration_sec=eff_duration,
+                honor_pins=True,
+                auto_insert_breaks=True,
             )
         else:
-            segments, matched_count = reconcile_whisper_with_reference(
-                segments,
+            reconciled, matched_count = reconcile_whisper_with_reference(
+                whisper_segments,
                 reference_lyrics,
             )
+            aligned_segments = postprocess_whisper_segments_with_vad(
+                reconciled,
+                vocal_segments=vocal_segments,
+                duration_sec=eff_duration,
+                auto_insert_breaks=True,
+            )
+    else:
+        _emit(92, f'Detecting intro, instrumental & outro breaks for "{label_title}"...')
+        aligned_segments = postprocess_whisper_segments_with_vad(
+            whisper_segments,
+            vocal_segments=vocal_segments,
+            duration_sec=eff_duration,
+            auto_insert_breaks=True,
+        )
+
+    return {
+        "segments": aligned_segments,
+        "detected_language": detected_lang,
+        "matched_count": matched_count,
+        "vocal_source": vocal_source,
+        "vocal_segments": vocal_segments,
+        "non_vocal_gaps": vad_info["non_vocal_gaps"],
+        "whisper_segment_count": len(whisper_segments),
+        "whisper_word_count": len(whisper_words),
+        "active_model": active_size,
+        "active_device": active_device,
+        "duration_sec": eff_duration,
+        "has_reference": has_reference,
+    }
+
+
+def run_whisper_transcription_job(
+    job_id: str,
+    track_id: str,
+    model_size: Optional[str] = None,
+    language: Optional[str] = None,
+    reference_lyrics: Optional[str] = None,
+    strict_reference: bool = True,
+) -> None:
+    """
+    Background worker running vocal-isolated Silero-VAD + faster-whisper alignment
+    and saving time-synced lyrics + instrumental break cues into SQLite `track_lyrics`.
+    """
+    configure_model_cache_env()
+    check_job_canceled(job_id)
+
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT id, title, file_path, duration_sec FROM tracks WHERE id = ?",
+            (track_id,),
+        ).fetchone()
+    if row is None:
+        raise RuntimeError("Track not found in database.")
+
+    title = str(row["title"])
+    duration_sec = float(row["duration_sec"] or 0.0)
+    audio_path = resolve_storage_path(str(row["file_path"]))
+    if not audio_path.exists():
+        raise RuntimeError("Local audio file is missing on disk.")
+
+    def _on_progress(pct: int, msg: str) -> None:
+        update_job(
+            job_id,
+            status="processing" if pct >= 90 else "running",
+            progress=pct,
+            message=msg,
+            track_id=track_id,
+        )
+
+    result = transcribe_and_align_audio(
+        audio_path,
+        track_id=track_id,
+        title=title,
+        duration_sec=duration_sec,
+        model_size=model_size,
+        language=language,
+        reference_lyrics=reference_lyrics,
+        strict_reference=strict_reference,
+        job_id=job_id,
+        progress_cb=_on_progress,
+        allow_demucs_vocals=True,
+    )
 
     check_job_canceled(job_id)
-    lrc_lines = [f"{_format_lrc_timestamp(start)} {text}" for start, _, text in segments]
-    plain_lines = [text for _, _, text in segments]
+    aligned_segments: list[AlignedLyricSegment] = result["segments"]
+    detected_lang: str = result["detected_language"]
+    matched_count: int = int(result["matched_count"])
+    has_reference: bool = bool(result["has_reference"])
+    active_size: str = str(result["active_model"])
+
+    lrc_lines = [
+        f"{_format_lrc_timestamp(seg.start_time)} {seg.text}"
+        for seg in aligned_segments
+    ]
+    plain_lines = [seg.text for seg in aligned_segments]
     segments_payload = json.dumps(
         [
-            {"start_time": round(start, 3), "end_time": round(end, 3), "text": text}
-            for start, end, text in segments
-        ]
+            {
+                "start_time": round(seg.start_time, 3),
+                "end_time": round(seg.end_time, 3),
+                "text": seg.text,
+                "is_instrumental": bool(seg.is_instrumental),
+                **({"section_label": seg.section_label} if seg.section_label else {}),
+            }
+            for seg in aligned_segments
+        ],
+        ensure_ascii=False,
     )
-    lyrics_source = "ai_guided" if ref_lines else "ai"
+    lyrics_source = "ai_guided" if has_reference else "ai"
 
     if is_job_canceled(job_id):
         raise JobCanceledError("Canceled by user.")
@@ -518,13 +549,17 @@ def run_whisper_transcription_job(
             (detected_lang, track_id),
         )
 
+    sung_count = sum(1 for s in aligned_segments if not s.is_instrumental)
+    break_count = sum(1 for s in aligned_segments if s.is_instrumental)
+    break_note = f", {break_count} instrumental breaks" if break_count > 0 else ""
+
     completion_msg = (
-        f'Lyrics re-synced from your edits for "{title}" ({len(segments)} synced lines).'
-        if ref_lines and strict_reference
+        f'Lyrics synced for "{title}" ({sung_count} lines{break_note}).'
+        if has_reference and strict_reference
         else (
-            f'Transcribed & aligned "{title}" ({len(segments)} synced lines, {matched_count} matched from reference).'
+            f'Transcribed & aligned "{title}" ({sung_count} lines{break_note}, {matched_count} matched).'
             if matched_count > 0
-            else f'Transcribed "{title}" ({detected_lang.upper()}, {len(segments)} synced lines via Whisper {active_size}).'
+            else f'Transcribed "{title}" ({detected_lang.upper()}, {sung_count} lines{break_note} via Whisper {active_size}).'
         )
     )
     update_job(

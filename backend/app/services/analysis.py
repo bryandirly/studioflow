@@ -397,6 +397,99 @@ def _assign_bars_and_beats(
     return slots
 
 
+def _estimate_local_key_prior_per_beat(
+    beat_probs: np.ndarray,
+    labels: list[str],
+    window_beats: int = 32,
+) -> np.ndarray:
+    """
+    Compute a gentle, modulation-safe local diatonic compatibility bonus `[N_beats, C]`
+    directly from beat-pooled chord probabilities (100% audio-only).
+
+    Provides a mild log-likelihood nudge (+0.14 for diatonic triads/7ths, +0.06 for
+    secondary dominants/borrowed chords) so ambiguous noisy frames settle cleanly
+    on harmonically coherent chords without suppressing genuine modulations or jazz extensions.
+    """
+    import numpy as np
+
+    n_beats, n_classes = beat_probs.shape
+    prior = np.zeros((n_beats, n_classes), dtype=np.float64)
+    if n_beats == 0 or n_classes == 0:
+        return prior
+
+    # Precompute root pitch-class & quality bucket for each class label
+    class_roots = np.full(n_classes, -1, dtype=np.int32)
+    class_buckets: list[str] = ["none"] * n_classes
+    class_pc_mat = np.zeros((n_classes, 12), dtype=np.float64)
+    for c_idx, lbl in enumerate(labels):
+        r_pc, bucket, pc_vec = _chord_to_pc_and_role(lbl)
+        if r_pc is not None:
+            class_roots[c_idx] = r_pc
+            class_buckets[c_idx] = bucket
+            class_pc_mat[c_idx] = pc_vec
+
+    # Beat-level expected pitch-class histogram [N_beats, 12]
+    beat_pc = beat_probs.astype(np.float64) @ class_pc_mat
+    blend_major, blend_minor = _get_key_profiles()
+    profiles = np.zeros((24, 12), dtype=np.float64)
+    for tonic in range(12):
+        mp = np.roll(blend_major, tonic)
+        mp = mp - np.mean(mp)
+        profiles[tonic] = mp / (np.linalg.norm(mp) + 1e-9)
+        mnp = np.roll(blend_minor, tonic)
+        mnp = mnp - np.mean(mnp)
+        profiles[12 + tonic] = mnp / (np.linalg.norm(mnp) + 1e-9)
+
+    # Precompute diatonic compatibility bonus [24_keys, n_classes]
+    key_class_bonus = np.zeros((24, n_classes), dtype=np.float64)
+    for c_idx in range(n_classes):
+        r_pc = int(class_roots[c_idx])
+        if r_pc < 0:
+            continue
+        bkt = class_buckets[c_idx]
+        # Major keys 0..11
+        for tonic in range(12):
+            deg = (r_pc - tonic) % 12
+            if (deg in (0, 5, 7) and bkt in ("maj", "dom", "sus")) or (
+                deg in (2, 4, 9) and bkt == "min"
+            ) or (deg == 11 and bkt == "dim"):
+                key_class_bonus[tonic, c_idx] = 0.14
+            elif deg in (2, 4, 9) and bkt in ("dom", "maj"):  # Secondary dominants (V/V, V/vi, V/ii)
+                key_class_bonus[tonic, c_idx] = 0.06
+            elif deg in (5, 10, 8) and bkt in ("min", "maj"):  # Modal interchange (iv, bVII, bVI)
+                key_class_bonus[tonic, c_idx] = 0.05
+        # Minor keys 12..23
+        for tonic in range(12):
+            deg = (r_pc - tonic) % 12
+            k_i = 12 + tonic
+            if (deg in (0, 5) and bkt == "min") or (
+                deg == 7 and bkt in ("maj", "dom", "min", "sus")
+            ) or (deg in (3, 8, 10) and bkt in ("maj", "dom")) or (deg == 2 and bkt == "dim"):
+                key_class_bonus[k_i, c_idx] = 0.14
+            elif deg in (0, 5) and bkt in ("maj", "dom"):
+                key_class_bonus[k_i, c_idx] = 0.05
+
+    # Sliding cumulative window sum of beat pitch-class profiles (fast O(N))
+    half = max(8, window_beats // 2)
+    csum = np.vstack([np.zeros((1, 12), dtype=np.float64), np.cumsum(beat_pc, axis=0)])
+    for i in range(n_beats):
+        lo = max(0, i - half)
+        hi = min(n_beats, i + half + 1)
+        win_vec = csum[hi] - csum[lo]
+        if float(np.sum(win_vec)) <= 1e-6:
+            continue
+        centered = win_vec - np.mean(win_vec)
+        norm = float(np.linalg.norm(centered))
+        if norm <= 1e-9:
+            continue
+        corrs = profiles @ (centered / norm)
+        best_key = int(np.argmax(corrs))
+        if corrs[best_key] >= 0.35:
+            prior[i] = key_class_bonus[best_key]
+
+    return prior
+
+
 def _quantize_chords_to_beats(
     frame_times: np.ndarray,
     frame_probs: np.ndarray,
@@ -407,8 +500,12 @@ def _quantize_chords_to_beats(
     duration_sec: float,
 ) -> list[ChordSegmentResponse]:
     """
-    Align frame-level chord predictions onto the detected beat & downbeat grid using
-    probability pooling per beat and light glitch suppression.
+    Align frame-level chord predictions onto the detected beat & downbeat grid using:
+    1. Transient-trimmed per-beat probability pooling (avoiding attack/release bleed).
+    2. Modulation-safe local diatonic key compatibility prior (100% audio-only).
+    3. Metric-position-aware musical Viterbi HMM decoding (favoring chord changes on
+       downbeats and strong mid-bar beats while eliminating 1-beat phantom glitches,
+       yet preserving genuine passing chords, 7ths/extensions, and key modulations).
     """
     import numpy as np
 
@@ -416,33 +513,87 @@ def _quantize_chords_to_beats(
     if not slots or len(frame_times) == 0:
         return []
 
-    raw_chords: list[str] = []
-    for _, _, start_t, end_t in slots:
-        mask = (frame_times >= start_t) & (frame_times < end_t)
+    n_beats = len(slots)
+    n_classes = len(labels)
+    x_idx = labels.index("X") if "X" in labels else -1
+
+    try:
+        beats_per_bar = max(2, int(time_signature.split("/")[0]))
+    except Exception:
+        beats_per_bar = 4
+
+    # 1. Transient-trimmed beat probability pooling [N_beats, C]
+    beat_probs = np.zeros((n_beats, n_classes), dtype=np.float64)
+    for i, (_, _, start_t, end_t) in enumerate(slots):
+        span = max(0.0, end_t - start_t)
+        pad_l = min(0.035, span * 0.06)
+        pad_r = min(0.025, span * 0.04)
+        a = start_t + pad_l
+        b = max(a + 0.02, end_t - pad_r)
+
+        mask = (frame_times >= a) & (frame_times < b)
+        if not np.any(mask):
+            mask = (frame_times >= start_t) & (frame_times < end_t)
         if not np.any(mask):
             nearest = int(np.argmin(np.abs(frame_times - 0.5 * (start_t + end_t))))
-            pooled = frame_probs[nearest]
+            pooled = frame_probs[nearest].astype(np.float64)
         else:
-            pooled = np.mean(frame_probs[mask], axis=0)
+            pooled = np.mean(frame_probs[mask], axis=0, dtype=np.float64)
 
-        best_idx = int(np.argmax(pooled))
-        chord = labels[best_idx]
-        if chord == "X":
-            # Replace unknown 'X' with highest-scoring musical chord if close, else 'N'
-            sorted_idx = np.argsort(pooled)[::-1]
-            chord = "N"
-            for cand_idx in sorted_idx:
-                cand = labels[int(cand_idx)]
-                if cand not in ("X", "N") and pooled[int(cand_idx)] >= 0.12:
-                    chord = cand
-                    break
-        raw_chords.append(chord)
+        # Suppress unknown class 'X' so clean musical chords or 'N' are always chosen
+        if x_idx >= 0 and pooled[x_idx] > 0.0:
+            pooled = pooled.copy()
+            pooled[x_idx] = 0.0
+            s_p = float(np.sum(pooled))
+            if s_p > 1e-8:
+                pooled /= s_p
+            elif "N" in labels:
+                pooled[labels.index("N")] = 1.0
 
-    # Suppress isolated 1-beat flickers sandwiched between identical neighboring chords
-    smoothed = list(raw_chords)
+        beat_probs[i] = pooled
+
+    # 2. Gentle modulation-safe local key compatibility prior (audio-only)
+    key_prior = _estimate_local_key_prior_per_beat(beat_probs, labels, window_beats=max(24, beats_per_bar * 8))
+    log_emit = np.log(np.clip(beat_probs, 1e-6, 1.0)) + key_prior
+
+    # 3. Metric-position-aware Viterbi HMM decoding across beats
+    # Staying on the current chord has 0.0 transition penalty; switching costs less on
+    # downbeats (beat 1) and strong half-bar beats (beat 3 in 4/4, beat 4 in 6/8)
+    # than on weak offbeats (beat 2 / beat 4).
+    strong_mid_beat = 3 if beats_per_bar == 4 else (4 if beats_per_bar == 6 else -1)
+
+    dp = np.zeros((n_beats, n_classes), dtype=np.float64)
+    back = np.zeros((n_beats, n_classes), dtype=np.int32)
+    dp[0] = log_emit[0]
+
+    for t in range(1, n_beats):
+        beat_num = slots[t][1]
+        if beat_num == 1:
+            switch_pen = -0.58  # Downbeat: natural harmonic change point
+        elif beat_num == strong_mid_beat:
+            switch_pen = -0.92  # Half-bar strong beat (e.g. beat 3 in 4/4)
+        else:
+            switch_pen = -1.42  # Weak beat: require clear acoustic confidence to switch
+
+        prev_best_idx = int(np.argmax(dp[t - 1]))
+        prev_best_val = float(dp[t - 1, prev_best_idx])
+        switch_val = prev_best_val + switch_pen
+
+        stay_scores = dp[t - 1]
+        use_stay = stay_scores >= switch_val
+        dp[t] = np.where(use_stay, stay_scores, switch_val) + log_emit[t]
+        back[t] = np.where(use_stay, np.arange(n_classes, dtype=np.int32), prev_best_idx)
+
+    path = np.zeros(n_beats, dtype=np.int32)
+    path[-1] = int(np.argmax(dp[-1]))
+    for t in range(n_beats - 2, -1, -1):
+        path[t] = back[t + 1, path[t + 1]]
+
+    smoothed = [labels[int(c_idx)] for c_idx in path]
+
+    # Final safety pass: eliminate any stray 1-beat non-downbeat sandwich glitch
     for i in range(1, len(smoothed) - 1):
         if smoothed[i - 1] == smoothed[i + 1] and smoothed[i] != smoothed[i - 1]:
-            # Only smooth if the previous & next beats share the same bar or same harmonic anchor
             if slots[i][1] != 1 or smoothed[i] == "N":
                 smoothed[i] = smoothed[i - 1]
 
@@ -455,6 +606,119 @@ def _quantize_chords_to_beats(
             chord=chord,
         )
         for (bar, beat, start_t, end_t), chord in zip(slots, smoothed)
+    ]
+
+
+_FLAT_SPELLING_KEYS = {
+    "F Major", "Bb Major", "Eb Major", "Ab Major", "Db Major", "Gb Major",
+    "D Minor", "G Minor", "C Minor", "F Minor", "Bb Minor", "Eb Minor",
+}
+_SHARP_SPELLING_KEYS = {
+    "G Major", "D Major", "A Major", "E Major", "B Major", "F# Major",
+    "E Minor", "B Minor", "F# Minor", "C# Minor", "G# Minor",
+}
+# Natural pop/jazz spelling for neutral C Major / A Minor (prefers Bb & Eb over A# & D#, keeps F#, C#, G#)
+_NEUTRAL_KEY_NOTE_NAMES = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "G#", "A", "Bb", "B"]
+
+
+# Musically accurate chord-tone bass spelling relative to chord root spelling
+# Prevents enharmonically awkward intervals like `D/Gb` (must be `D/F#`), `A/Db` (`A/C#`),
+# `E/Ab` (`E/G#`), `B/Eb` (`B/D#`), or `Gm/A#` (`Gm/Bb`) regardless of parent key!
+_MAJOR_THIRD_SPELLINGS: dict[str, str] = {
+    "C": "E", "C#": "F", "Db": "F", "D": "F#", "D#": "G", "Eb": "G",
+    "E": "G#", "F": "A", "F#": "A#", "Gb": "Bb", "G": "B", "G#": "C",
+    "Ab": "C", "A": "C#", "A#": "D", "Bb": "D", "B": "D#",
+}
+_MINOR_THIRD_SPELLINGS: dict[str, str] = {
+    "C": "Eb", "C#": "E", "Db": "E", "D": "F", "D#": "F#", "Eb": "Gb",
+    "E": "G", "F": "Ab", "F#": "A", "Gb": "A", "G": "Bb", "G#": "B",
+    "Ab": "B", "A": "C", "A#": "C#", "Bb": "Db", "B": "D",
+}
+_PERFECT_FIFTH_SPELLINGS: dict[str, str] = {
+    "C": "G", "C#": "G#", "Db": "Ab", "D": "A", "D#": "A#", "Eb": "Bb",
+    "E": "B", "F": "C", "F#": "C#", "Gb": "Db", "G": "D", "G#": "D#",
+    "Ab": "Eb", "A": "E", "A#": "F", "Bb": "F", "B": "F#",
+}
+
+
+def _respell_chord_symbol_for_key(symbol: str, key_name: str) -> str:
+    """Respell chord root and optional `/Bass` slash note cleanly for `key_name`."""
+    clean = (symbol or "").strip()
+    if not clean or clean in ("N", "X", "-"):
+        return clean
+
+    if key_name in _FLAT_SPELLING_KEYS:
+        table = NOTE_NAMES_FLAT
+    elif key_name in _SHARP_SPELLING_KEYS:
+        table = NOTE_NAMES_SHARP
+    else:
+        table = _NEUTRAL_KEY_NOTE_NAMES
+
+    slash_parts = clean.split("/", 1)
+    base = slash_parts[0]
+    bass_raw = slash_parts[1].strip() if len(slash_parts) > 1 else None
+
+    root_str = base[:2] if len(base) >= 2 and base[1] in ("#", "b") else base[:1]
+    qual = base[len(root_str) :]
+    root_pc = _NOTE_TO_PC.get(root_str)
+    if root_pc is None:
+        return clean
+
+    spelled_root = table[root_pc]
+    spelled_base = f"{spelled_root}{qual}"
+    if bass_raw:
+        bass_pc = _NOTE_TO_PC.get(bass_raw)
+        if bass_pc is not None:
+            interval = (bass_pc - root_pc) % 12
+            q_low = qual.lower()
+            is_minor_qual = q_low.startswith("m") and not q_low.startswith("maj")
+            if interval == 4 and not is_minor_qual and spelled_root in _MAJOR_THIRD_SPELLINGS:
+                spelled_bass = _MAJOR_THIRD_SPELLINGS[spelled_root]
+            elif interval == 3 and (is_minor_qual or q_low.startswith("dim")) and spelled_root in _MINOR_THIRD_SPELLINGS:
+                spelled_bass = _MINOR_THIRD_SPELLINGS[spelled_root]
+            elif interval == 7 and not q_low.startswith("dim") and not q_low.startswith("aug") and spelled_root in _PERFECT_FIFTH_SPELLINGS:
+                spelled_bass = _PERFECT_FIFTH_SPELLINGS[spelled_root]
+            else:
+                spelled_bass = table[bass_pc]
+            return f"{spelled_base}/{spelled_bass}"
+        return f"{spelled_base}/{bass_raw}"
+    return spelled_base
+
+
+def respell_chords_for_key_segments(
+    chords: list[ChordSegmentResponse],
+    key_segments: list[KeySegmentResponse],
+    fallback_key: str = "C Major",
+) -> list[ChordSegmentResponse]:
+    """
+    Apply key-consistent enharmonic spelling to every chord root and slash bass note
+    (e.g., `Bb`, `Eb`, `Gm`, `Bb/D` in F/Eb/Bb Major; `F#m`, `C#m`, `D/F#` in A/D/E Major),
+    adapting automatically across mid-song key modulations.
+    """
+    if not chords:
+        return chords
+
+    def _key_for_bar(bar_num: int, t_mid: float) -> str:
+        for ks in key_segments:
+            if ks.start_bar <= bar_num <= ks.end_bar:
+                return ks.key
+        for ks in key_segments:
+            if ks.start_time - 0.05 <= t_mid <= ks.end_time + 0.05:
+                return ks.key
+        return key_segments[0].key if key_segments else fallback_key
+
+    return [
+        ChordSegmentResponse(
+            bar=seg.bar,
+            beat=seg.beat,
+            start_time=seg.start_time,
+            end_time=seg.end_time,
+            chord=_respell_chord_symbol_for_key(
+                seg.chord,
+                _key_for_bar(seg.bar, 0.5 * (seg.start_time + seg.end_time)),
+            ),
+        )
+        for seg in chords
     ]
 
 
@@ -1487,11 +1751,12 @@ def run_chord_analysis_job(
                 bass_path=bass_path,
             )
             if chord_engine == "btc_large_voca":
-                chord_engine = (
-                    "hybrid_demucs_btc"
-                    if separator_engine == "demucs_htdemucs"
-                    else "hybrid_hpss_btc"
-                )
+                if separator_engine == "cached_6stem_harmonic":
+                    chord_engine = "hybrid_6stem_btc"
+                elif separator_engine == "demucs_htdemucs":
+                    chord_engine = "hybrid_demucs_btc"
+                else:
+                    chord_engine = "hybrid_hpss_btc"
         else:
             check_job_canceled(job_id)
             update_job(
@@ -1508,6 +1773,8 @@ def run_chord_analysis_job(
             audio_path=harmonic_path if beat_chroma is None else None,
             beat_chroma=beat_chroma,
         )
+        # Apply key-consistent enharmonic spelling (e.g. Bb/Eb in F Major, F#/C# in A Major)
+        chords = respell_chords_for_key_segments(chords, key_segments, fallback_key=estimated_key)
         analyzed_at = datetime.now(timezone.utc).isoformat()
 
         chords_payload = [c.model_dump() for c in chords]

@@ -21,6 +21,7 @@ export interface CombinedLyricItem {
   endTime: number;
   rawText: string;
   romanized: string | null;
+  sectionLabel: string | null;
   words: AlignedLyricWord[];
   modulationKey: string | null;
 }
@@ -28,7 +29,7 @@ export interface CombinedLyricItem {
 export interface CombinedInstrumentalItem {
   type: "instrumental";
   id: string;
-  label: "Intro" | "Instrumental" | "Outro";
+  label: string;
   startTime: number;
   endTime: number;
   chords: AlignedWordChord[];
@@ -43,11 +44,12 @@ export interface ActiveTimelineState {
 }
 
 const INSTRUMENTAL_GAP_MIN_SEC = 3.5;
+const KARAOKE_LOOKAHEAD_SEC = 0.12;
 
 /**
  * Compute a realistic vocal end time for a synced lyric line:
- * - If an explicit vocal `end_time` is provided (e.g. from Whisper) and ends
- *   clearly before the next line, use `end_time + 0.3s` (clamped at `nextStart`).
+ * - If an explicit vocal `end_time` is provided (e.g. from vocal-VAD Whisper) and
+ *   ends cleanly before the next item, honor it directly with a subtle 0.18s buffer.
  * - If only `start_time` is known (e.g. LRCLIB `.lrc`), cap the vocal window at
  *   `min(nextStart, start + max(3.5, wordCount * 0.65 + 1.5))` so chords from
  *   a long instrumental pause/interlude never pile onto a short phrase.
@@ -58,7 +60,7 @@ export function computeVocalWindowEnd(
   nextLineStart: number,
   wordCount: number
 ): number {
-  const safeNext = Math.max(startTime + 0.4, nextLineStart);
+  const safeNext = Math.max(startTime + 0.35, nextLineStart);
   const heuristicCap = Math.max(3.5, wordCount * 0.65 + 1.5);
 
   if (
@@ -66,25 +68,38 @@ export function computeVocalWindowEnd(
     Number.isFinite(explicitEndTime) &&
     explicitEndTime > startTime + 0.15
   ) {
-    // Distinguish genuine Whisper segment end_time from legacy next-line-filled end_time
-    const looksFilledFromNext = Math.abs(explicitEndTime - safeNext) < 0.15;
+    // Distinguish genuine vocal end_time from legacy next-line-filled end_time
+    const looksFilledFromNext =
+      Math.abs(explicitEndTime - safeNext) < 0.12 &&
+      explicitEndTime - startTime > Math.max(9.0, wordCount * 1.1 + 3.0);
     if (!looksFilledFromNext) {
-      // Genuine Whisper end_time + small 0.3s tail buffer, sanity-capped for silent tails
-      const maxWhisperSpan = Math.max(10.0, wordCount * 1.15 + 3.0);
+      const maxVocalSpan = Math.max(11.0, wordCount * 1.2 + 3.5);
       return Math.max(
-        startTime + 0.4,
-        Math.min(safeNext, explicitEndTime + 0.3, startTime + maxWhisperSpan)
+        startTime + 0.35,
+        Math.min(safeNext, explicitEndTime + 0.18, startTime + maxVocalSpan)
       );
     }
   }
 
-  return Math.max(startTime + 0.4, Math.min(safeNext, startTime + heuristicCap));
+  return Math.max(startTime + 0.35, Math.min(safeNext, startTime + heuristicCap));
+}
+
+function cleanInstrumentalLabel(ln: LyricLine): string {
+  if (ln.section_label && ln.section_label.trim()) {
+    return ln.section_label.trim();
+  }
+  const stripped = (ln.text || "")
+    .replace(/^[♪♫\s]+/, "")
+    .replace(/^[\[\(\{]\s*/, "")
+    .replace(/\s*[\]\)\}]$/, "")
+    .trim();
+  return stripped || "Instrumental";
 }
 
 /**
- * Align beat-synced chords & key modulations onto synced lyric lines with
- * vocal duration capping, consecutive chord deduplication, collision-free
- * word-slot alignment, and borderless `>= 4s` instrumental section extraction.
+ * Align beat-synced chords & key modulations (strictly read-only overlay!) onto
+ * synced lyric lines and explicit/inferred instrumental breaks (`Intro`, `Instrumental`,
+ * `Interlude`, `Guitar Solo`, `Outro`) with non-highlighted structural section labels.
  */
 export function buildCombinedSongTimeline(
   lines: LyricLine[],
@@ -125,23 +140,28 @@ export function buildCombinedSongTimeline(
     }
   }
 
-  // 2. Filter timestamped non-empty lyric lines and compute realistic vocal windows
-  const rawTimed: Array<{
+  // 2. Collect timestamped entries (both sung lyrics AND explicit backend instrumental cues)
+  interface RawTimedEntry {
     lineIndex: number;
+    isInstrumental: boolean;
     startTime: number;
     explicitEndTime: number | null;
     text: string;
+    label: string;
     romanized: string | null;
+    sectionLabel: string | null;
     rawWords: string[];
-  }> = [];
+  }
 
+  const rawTimed: RawTimedEntry[] = [];
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
     if (ln.start_time === null) continue;
-    const text = ln.text.trim();
-    if (!text || text === "♪") continue;
-    const rawWords = text.split(/\s+/).filter(Boolean);
-    if (rawWords.length === 0) continue;
+    const text = (ln.text || "").trim();
+    if (!text) continue;
+
+    const isExplicitInst = Boolean(ln.is_instrumental);
+    if (!isExplicitInst && text === "♪") continue;
 
     const startTime = getSeekTimeForLyricLine(ln.start_time, offsetMs);
     const explicitEndTime =
@@ -149,12 +169,18 @@ export function buildCombinedSongTimeline(
         ? getSeekTimeForLyricLine(ln.end_time, offsetMs)
         : null;
 
+    const rawWords = isExplicitInst ? [] : text.split(/\s+/).filter(Boolean);
+    if (!isExplicitInst && rawWords.length === 0) continue;
+
     rawTimed.push({
       lineIndex: i,
+      isInstrumental: isExplicitInst,
       startTime,
       explicitEndTime,
       text,
-      romanized: ln.romanized ?? null,
+      label: isExplicitInst ? cleanInstrumentalLabel(ln) : "",
+      romanized: isExplicitInst ? null : (ln.romanized ?? null),
+      sectionLabel: isExplicitInst ? null : (ln.section_label ?? null),
       rawWords,
     });
   }
@@ -165,11 +191,23 @@ export function buildCombinedSongTimeline(
     chordSpans.length > 0 ? chordSpans[chordSpans.length - 1].endTime : 0;
   const effectiveTrackEnd = Math.max(trackDuration, maxChordEnd);
 
-  const syncedLines = rawTimed.map((entry, idx) => {
+  const syncedEntries = rawTimed.map((entry, idx) => {
     const nextStart =
       idx + 1 < rawTimed.length
         ? rawTimed[idx + 1].startTime
         : Math.max(entry.startTime + 4.0, effectiveTrackEnd);
+
+    if (entry.isInstrumental) {
+      const endTime =
+        entry.explicitEndTime !== null && entry.explicitEndTime > entry.startTime + 0.2
+          ? Math.min(nextStart, entry.explicitEndTime)
+          : nextStart;
+      return {
+        ...entry,
+        endTime: Math.max(entry.startTime + 0.4, endTime),
+      };
+    }
+
     const endTime = computeVocalWindowEnd(
       entry.startTime,
       entry.explicitEndTime,
@@ -203,24 +241,23 @@ export function buildCombinedSongTimeline(
     return null;
   };
 
-  // Helper: collect deduplicated chord-change sequence inside a >= 3.5s instrumental gap
-  // Always emits the section cue for >= 3.5s gaps (even without analyzed chords) so
-  // Intro / Instrumental / Outro highlight cleanly in both Combined & Lyrics-only views.
+  // Helper: collect deduplicated chord-change sequence inside an instrumental span
   const buildInstrumentalItem = (
     id: string,
-    label: "Intro" | "Instrumental" | "Outro",
+    label: string,
     gapStart: number,
-    gapEnd: number
+    gapEnd: number,
+    forceEmit = false
   ): CombinedInstrumentalItem | null => {
     const safeStart = Math.max(0, gapStart);
     const safeEnd = Math.max(safeStart, gapEnd);
-    if (safeEnd - safeStart < INSTRUMENTAL_GAP_MIN_SEC) return null;
+    if (!forceEmit && safeEnd - safeStart < INSTRUMENTAL_GAP_MIN_SEC) return null;
+    if (safeEnd - safeStart < 0.25) return null;
 
     const inGap = chordSpans.filter(
       (c) => c.startTime >= safeStart - 0.1 && c.startTime < safeEnd - 0.1
     );
 
-    // Deduplicate consecutive identical chord names cleanly
     const deduped: AlignedWordChord[] = [];
     for (const c of inGap) {
       const prev = deduped[deduped.length - 1];
@@ -252,68 +289,83 @@ export function buildCombinedSongTimeline(
 
   const items: CombinedTimelineItem[] = [];
 
-  // 4. Intro instrumental block before the first lyric line (>= 4s)
-  const introItem = buildInstrumentalItem(
-    "intro-0",
-    "Intro",
-    0,
-    syncedLines[0].startTime
-  );
-  if (introItem) items.push(introItem);
+  // 4. Intro instrumental block before first entry (only if first entry is NOT already explicit Intro)
+  const firstEntry = syncedEntries[0];
+  if (!firstEntry.isInstrumental) {
+    const introItem = buildInstrumentalItem(
+      "intro-0",
+      "Intro",
+      0,
+      firstEntry.startTime,
+      false
+    );
+    if (introItem) items.push(introItem);
+  }
 
-  // 5. Interleave lyric lines + instrumental interludes (>= 4s)
-  for (let idx = 0; idx < syncedLines.length; idx++) {
-    const line = syncedLines[idx];
+  // 5. Interleave lyric lines + explicit/inferred instrumental breaks
+  for (let idx = 0; idx < syncedEntries.length; idx++) {
+    const entry = syncedEntries[idx];
 
-    if (idx > 0) {
-      const prevEnd = syncedLines[idx - 1].endTime;
+    if (entry.isInstrumental) {
+      const explicitInst = buildInstrumentalItem(
+        `explicit-inst-${entry.lineIndex}`,
+        entry.label,
+        entry.startTime,
+        entry.endTime,
+        true
+      );
+      if (explicitInst) items.push(explicitInst);
+      continue;
+    }
+
+    // Auto-insert instrumental interlude between two consecutive sung lines if >= 3.5s gap
+    if (idx > 0 && !syncedEntries[idx - 1].isInstrumental) {
+      const prevEnd = syncedEntries[idx - 1].endTime;
       const interlude = buildInstrumentalItem(
         `inst-${idx}`,
         "Instrumental",
         prevEnd,
-        line.startTime
+        entry.startTime,
+        false
       );
       if (interlude) items.push(interlude);
     }
 
-    // Check if an unclaimed modulation falls into or immediately precedes this lyric line
-    const prevBoundary = idx > 0 ? syncedLines[idx - 1].endTime : 0;
-    const lineModKey = claimModulationInWindow(prevBoundary, line.endTime);
+    const prevBoundary = idx > 0 ? syncedEntries[idx - 1].endTime : 0;
+    const lineModKey = claimModulationInWindow(prevBoundary, entry.endTime);
 
-    const words: AlignedLyricWord[] = line.rawWords.map((w) => ({
+    const words: AlignedLyricWord[] = entry.rawWords.map((w) => ({
       text: w,
       chords: [],
     }));
     const wordCharStarts: number[] = [];
     let cursor = 0;
-    for (const w of line.rawWords) {
+    for (const w of entry.rawWords) {
       wordCharStarts.push(cursor);
       cursor += w.length + 1;
     }
     const totalChars = Math.max(1, cursor - 1);
 
-    // Collect chord attacks falling strictly inside this line's vocal window
-    const spanWindow = Math.max(0.4, line.endTime - line.startTime);
+    const spanWindow = Math.max(0.4, entry.endTime - entry.startTime);
     const rawLineChords: AlignedWordChord[] = [];
 
     const attackingChords = chordSpans.filter(
-      (c) => c.startTime >= line.startTime - 0.12 && c.startTime < line.endTime - 0.05
+      (c) => c.startTime >= entry.startTime - 0.12 && c.startTime < entry.endTime - 0.05
     );
 
-    // If no chord attacks in the first 25% of the line, gently show the sustaining chord at word 0
     const hasEarlyAttack = attackingChords.some(
-      (c) => c.startTime <= line.startTime + Math.min(0.85, spanWindow * 0.25)
+      (c) => c.startTime <= entry.startTime + Math.min(0.85, spanWindow * 0.25)
     );
     if (!hasEarlyAttack) {
       const sustaining = chordSpans.find(
-        (c) => c.startTime < line.startTime - 0.12 && c.endTime > line.startTime + 0.15
+        (c) => c.startTime < entry.startTime - 0.12 && c.endTime > entry.startTime + 0.15
       );
       if (sustaining) {
         rawLineChords.push({
           chordIndex: sustaining.chordIndex,
           rawChord: sustaining.rawChord,
-          startTime: line.startTime,
-          endTime: Math.min(sustaining.endTime, line.endTime),
+          startTime: entry.startTime,
+          endTime: Math.min(sustaining.endTime, entry.endTime),
           isSustainedIntro: true,
         });
       }
@@ -324,12 +376,11 @@ export function buildCombinedSongTimeline(
         chordIndex: c.chordIndex,
         rawChord: c.rawChord,
         startTime: c.startTime,
-        endTime: Math.min(c.endTime, line.endTime),
+        endTime: Math.min(c.endTime, entry.endTime),
         isSustainedIntro: false,
       });
     }
 
-    // Deduplicate consecutive identical chord symbols within the line
     const lineChords: AlignedWordChord[] = [];
     for (const c of rawLineChords) {
       const prev = lineChords[lineChords.length - 1];
@@ -340,12 +391,11 @@ export function buildCombinedSongTimeline(
       lineChords.push(c);
     }
 
-    // Collision-free word-slot assignment (advances to next available word so chords never stack/overlap)
     let lastUsedWordIdx = -1;
     for (const c of lineChords) {
       const ratio = c.isSustainedIntro
         ? 0
-        : Math.max(0, Math.min(0.98, (c.startTime - line.startTime) / spanWindow));
+        : Math.max(0, Math.min(0.98, (c.startTime - entry.startTime) / spanWindow));
       const targetChar = ratio * totalChars;
 
       let bestWordIdx = 0;
@@ -372,25 +422,29 @@ export function buildCombinedSongTimeline(
 
     items.push({
       type: "lyric",
-      lineIndex: line.lineIndex,
-      startTime: line.startTime,
-      endTime: line.endTime,
-      rawText: line.text,
-      romanized: line.romanized,
+      lineIndex: entry.lineIndex,
+      startTime: entry.startTime,
+      endTime: entry.endTime,
+      rawText: entry.text,
+      romanized: entry.romanized,
+      sectionLabel: entry.sectionLabel,
       words,
       modulationKey: lineModKey,
     });
   }
 
-  // 6. Outro instrumental block after the last lyric line (>= 3.5s)
-  const lastLineEnd = syncedLines[syncedLines.length - 1].endTime;
-  const outroItem = buildInstrumentalItem(
-    "outro-end",
-    "Outro",
-    lastLineEnd,
-    effectiveTrackEnd
-  );
-  if (outroItem) items.push(outroItem);
+  // 6. Outro instrumental block after last entry (only if last entry is NOT already explicit Outro)
+  const lastEntry = syncedEntries[syncedEntries.length - 1];
+  if (!lastEntry.isInstrumental) {
+    const outroItem = buildInstrumentalItem(
+      "outro-end",
+      "Outro",
+      lastEntry.endTime,
+      effectiveTrackEnd,
+      false
+    );
+    if (outroItem) items.push(outroItem);
+  }
 
   return items;
 }
@@ -400,11 +454,12 @@ export function getTimelineItemKey(item: CombinedTimelineItem): string {
 }
 
 /**
- * Exclusively determine which single timeline item (either one lyric line OR
- * one Intro/Instrumental/Outro section) is active at `timeSec`.
+ * Exclusively determine which single timeline item (either one sung lyric line OR
+ * one Intro/Instrumental/Interlude/Solo/Outro break) is active at `timeSec`.
  *
- * When playback enters an Intro / Instrumental / Outro window, the preceding
- * lyric line immediately yields focus so only the instrumental cue illuminates.
+ * Uses a natural 0.12s karaoke look-ahead so singers read right on beat, switches
+ * cleanly into instrumental break cues as soon as singing stops, and snaps right back
+ * to the next lyric line the instant vocals re-enter.
  */
 export function findExclusiveActiveTimelineItem(
   timeline: CombinedTimelineItem[],
@@ -419,22 +474,23 @@ export function findExclusiveActiveTimelineItem(
     const isLast = i === n - 1;
 
     if (item.type === "instrumental") {
-      // Instrumental spans strictly up to the next lyric's start (or track end for Outro)
-      const windowEnd = nextItem ? nextItem.startTime - 0.05 : item.endTime + 1.0;
-      if (timeSec >= item.startTime && (isLast || timeSec < windowEnd)) {
+      // Instrumental stays active right until the next lyric's look-ahead entry
+      const windowEnd = nextItem
+        ? Math.max(item.startTime + 0.1, nextItem.startTime - KARAOKE_LOOKAHEAD_SEC)
+        : item.endTime + 1.5;
+      if (timeSec >= item.startTime - 0.05 && (isLast || timeSec < windowEnd)) {
         return { activeItemKey: item.id, activeItemIndex: i };
       }
       continue;
     }
 
-    // Lyric item:
-    // - If followed by an Instrumental/Outro section, yield focus immediately at that section's startTime!
-    // - If followed directly by another Lyric (< 3.5s gap), hold smoothly until the next lyric starts.
-    const vocalStart = Math.max(0, item.startTime - 0.05);
+    // Lyric item: natural 0.12s look-ahead on entry; immediately yields focus when followed
+    // by an instrumental break so vocals never stay falsely highlighted during solos!
+    const vocalStart = Math.max(0, item.startTime - KARAOKE_LOOKAHEAD_SEC);
     const windowEnd = nextItem
       ? nextItem.type === "instrumental"
-        ? nextItem.startTime
-        : nextItem.startTime - 0.05
+        ? Math.max(vocalStart + 0.15, Math.min(nextItem.startTime - 0.05, item.endTime + 0.15))
+        : Math.max(vocalStart + 0.15, nextItem.startTime - KARAOKE_LOOKAHEAD_SEC)
       : Number.POSITIVE_INFINITY;
 
     if (timeSec >= vocalStart && timeSec < windowEnd) {
