@@ -5,6 +5,7 @@ const http = require("http");
 const path = require("path");
 
 const { BackendManager, findFreePort } = require("./backendManager");
+const { SyncManager } = require("./syncManager");
 const { StudioFlowUpdater } = require("./updater");
 
 // Pin canonical userData folder to %APPDATA%\StudioFlow (never %APPDATA%\studioflow-desktop)
@@ -44,6 +45,7 @@ let mainWindow = null;
 let staticServer = null;
 let uiPort = null;
 let backendManager = null;
+let syncManager = null;
 let updater = null;
 let activeApiBaseUrl = "http://127.0.0.1:8000";
 let activeRuntimeMode = "initializing";
@@ -365,6 +367,9 @@ function registerIpcHandlers() {
   ipcMain.handle("studioflow:install-update", async () => {
     if (!updater) return;
     isQuitting = true;
+    if (syncManager) {
+      await syncManager.stop();
+    }
     await backendManager.stop();
     updater.installUpdate();
   });
@@ -467,6 +472,24 @@ function registerIpcHandlers() {
     return true;
   });
 
+  ipcMain.handle("studioflow:get-sync-status", () => {
+    return syncManager ? syncManager.getStatus() : { active: false, status: "stopped", mode: "lan" };
+  });
+
+  ipcMain.handle("studioflow:start-sync", async (_event, opts) => {
+    if (!syncManager) {
+      return { active: false, status: "error", error: "Sync manager is not ready yet." };
+    }
+    return syncManager.start(opts || { mode: "lan" });
+  });
+
+  ipcMain.handle("studioflow:stop-sync", async () => {
+    if (!syncManager) {
+      return { active: false, status: "stopped", mode: "lan" };
+    }
+    return syncManager.stop();
+  });
+
   ipcMain.handle("studioflow:retry-startup", async () => {
     await bootAppServices();
   });
@@ -532,6 +555,15 @@ app.whenReady().then(async () => {
     onLog: (line) => console.log(`[Backend] ${line}`),
   });
 
+  syncManager = new SyncManager({
+    getBackendBaseUrl: () => activeApiBaseUrl,
+    onStatusChange: (status) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("studioflow:sync-status", status);
+      }
+    },
+  });
+
   updater = new StudioFlowUpdater({
     onStatus: (status) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -556,6 +588,9 @@ async function shutdownCleanly() {
       // Ignore
     }
     staticServer = null;
+  }
+  if (syncManager) {
+    await syncManager.stop();
   }
   if (backendManager) {
     await backendManager.stop();

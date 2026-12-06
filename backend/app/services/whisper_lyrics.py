@@ -212,16 +212,20 @@ def transcribe_and_align_audio(
     language: Optional[str] = None,
     reference_lyrics: Optional[str] = None,
     strict_reference: bool = True,
+    engine: str = "studio_syllable",
     job_id: Optional[str] = None,
     progress_cb: Optional[Callable[[int, str], None]] = None,
     allow_demucs_vocals: bool = True,
 ) -> dict[str, Any]:
     """
-    Core end-to-end cover-resilient vocal isolation + Silero-VAD + Whisper alignment pipeline.
-    Used directly by `run_whisper_transcription_job()` AND by offline accuracy benchmarks.
+    Core end-to-end dual-mode AI lyrics alignment pipeline:
+      - `engine="studio_syllable"` (default, v1.0.6): 3-Stage Singing-Aware Local-Window
+        engine (`stable-ts` DTW + singing pitch/energy/onset contour + multilingual per-syllable sync).
+      - `engine="classic"` (v1.0.5): Fast line-level vocal-isolated Silero-VAD + faster-whisper alignment.
     """
     configure_model_cache_env()
     check_job_canceled(job_id)
+    selected_engine = "classic" if str(engine or "").lower() == "classic" else "studio_syllable"
 
     def _emit(pct: int, msg: str) -> None:
         if progress_cb is not None:
@@ -377,6 +381,61 @@ def transcribe_and_align_audio(
                 return full_collected, full_words, full_lang
         return collected, collected_words, detected_lang
 
+    if selected_engine == "studio_syllable":
+        from app.services.studio_syllable import align_with_studio_syllable
+
+        def _run_studio(mdl: Any, mdl_size: str) -> dict[str, Any]:
+            return align_with_studio_syllable(
+                vocal_16k,
+                model=mdl,
+                model_size_label=mdl_size,
+                duration_sec=eff_duration,
+                is_isolated_vocal=is_isolated,
+                base_vocal_segments=vocal_segments,
+                reference_lyrics=reference_lyrics if has_reference else None,
+                strict_reference=strict_reference,
+                language=language,
+                initial_prompt=initial_prompt,
+                fallback_transcribe_fn=lambda: _run_transcribe(mdl),
+                job_id=job_id,
+                progress_cb=progress_cb,
+                label_title=label_title,
+            )
+
+        try:
+            ss_res = _run_studio(model, active_size)
+        except JobCanceledError:
+            raise
+        except Exception as exc:
+            if active_device == "cuda":
+                logger.warning(
+                    "Studio Syllable CUDA runtime error (%s); retrying cleanly on CPU int8 (small).",
+                    exc,
+                )
+                check_job_canceled(job_id)
+                _emit(28, f'Switching Studio Syllable to CPU (int8) for "{label_title}"...')
+                fb_model, active_size, active_device, _ = _load_whisper_model("small", "cpu", "int8")
+                ss_res = _run_studio(fb_model, active_size)
+            else:
+                raise
+
+        return {
+            "segments": ss_res["segments"],
+            "detected_language": ss_res["detected_language"],
+            "matched_count": ss_res["matched_count"],
+            "vocal_source": vocal_source,
+            "vocal_segments": ss_res["vocal_segments"],
+            "non_vocal_gaps": vad_info["non_vocal_gaps"],
+            "whisper_segment_count": ss_res["whisper_segment_count"],
+            "whisper_word_count": ss_res["whisper_word_count"],
+            "active_model": active_size,
+            "active_device": active_device,
+            "duration_sec": eff_duration,
+            "has_reference": has_reference,
+            "engine": "studio_syllable",
+            "used_stable_ts": ss_res.get("used_stable_ts", False),
+        }
+
     try:
         whisper_segments, whisper_words, detected_lang = _run_transcribe(model)
     except JobCanceledError:
@@ -448,6 +507,7 @@ def transcribe_and_align_audio(
         "active_device": active_device,
         "duration_sec": eff_duration,
         "has_reference": has_reference,
+        "engine": "classic",
     }
 
 
@@ -458,10 +518,11 @@ def run_whisper_transcription_job(
     language: Optional[str] = None,
     reference_lyrics: Optional[str] = None,
     strict_reference: bool = True,
+    engine: str = "studio_syllable",
 ) -> None:
     """
-    Background worker running vocal-isolated Silero-VAD + faster-whisper alignment
-    and saving time-synced lyrics + instrumental break cues into SQLite `track_lyrics`.
+    Background worker running Dual-Mode (`Studio Syllable` or `Classic Sync`) AI lyrics alignment
+    and saving time-synced lyrics (+ optional per-syllable timing & instrumental break cues) into SQLite `track_lyrics`.
     """
     configure_model_cache_env()
     check_job_canceled(job_id)
@@ -489,6 +550,7 @@ def run_whisper_transcription_job(
             track_id=track_id,
         )
 
+    selected_engine = "classic" if str(engine or "").lower() == "classic" else "studio_syllable"
     result = transcribe_and_align_audio(
         audio_path,
         track_id=track_id,
@@ -498,6 +560,7 @@ def run_whisper_transcription_job(
         language=language,
         reference_lyrics=reference_lyrics,
         strict_reference=strict_reference,
+        engine=selected_engine,
         job_id=job_id,
         progress_cb=_on_progress,
         allow_demucs_vocals=True,
@@ -523,6 +586,7 @@ def run_whisper_transcription_job(
                 "text": seg.text,
                 "is_instrumental": bool(seg.is_instrumental),
                 **({"section_label": seg.section_label} if seg.section_label else {}),
+                **({"syllables": seg.syllables} if (not seg.is_instrumental and seg.syllables) else {}),
             }
             for seg in aligned_segments
         ],
@@ -551,15 +615,21 @@ def run_whisper_transcription_job(
 
     sung_count = sum(1 for s in aligned_segments if not s.is_instrumental)
     break_count = sum(1 for s in aligned_segments if s.is_instrumental)
-    break_note = f", {break_count} instrumental breaks" if break_count > 0 else ""
+    syl_count = sum(len(s.syllables) for s in aligned_segments if s.syllables)
+    break_note = f", {break_count} breaks" if break_count > 0 else ""
+    engine_note = (
+        f"Studio Syllable ({syl_count} syllables)"
+        if selected_engine == "studio_syllable" and syl_count > 0
+        else "Classic Sync"
+    )
 
     completion_msg = (
-        f'Lyrics synced for "{title}" ({sung_count} lines{break_note}).'
+        f'Lyrics synced for "{title}" ({sung_count} lines{break_note} via {engine_note}).'
         if has_reference and strict_reference
         else (
-            f'Transcribed & aligned "{title}" ({sung_count} lines{break_note}, {matched_count} matched).'
+            f'Transcribed & aligned "{title}" ({sung_count} lines{break_note}, {matched_count} matched via {engine_note}).'
             if matched_count > 0
-            else f'Transcribed "{title}" ({detected_lang.upper()}, {sung_count} lines{break_note} via Whisper {active_size}).'
+            else f'Transcribed "{title}" ({detected_lang.upper()}, {sung_count} lines{break_note} via {engine_note} / {active_size}).'
         )
     )
     update_job(

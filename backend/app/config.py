@@ -33,6 +33,8 @@ CACHE_TRANSPOSED_DIR = CACHE_DIR / "transposed"
 CACHE_STEMS_DIR = CACHE_DIR / "stems"
 CACHE_MIXER_STEMS_DIR = CACHE_DIR / "mixer_stems"
 CACHE_PEAKS_DIR = CACHE_DIR / "peaks"
+CACHE_MOBILE_COVERS_DIR = CACHE_DIR / "mobile_covers"
+SYNC_CONFIG_PATH = STORAGE_DIR / "sync_config.json"
 MODELS_DIR = STORAGE_DIR / "models"
 MODELS_TORCH_DIR = MODELS_DIR / "torch"
 MODELS_HF_DIR = MODELS_DIR / "huggingface"
@@ -79,6 +81,7 @@ def ensure_storage_dirs() -> None:
         CACHE_STEMS_DIR,
         CACHE_MIXER_STEMS_DIR,
         CACHE_PEAKS_DIR,
+        CACHE_MOBILE_COVERS_DIR,
         MODELS_DIR,
         MODELS_TORCH_DIR,
         MODELS_HF_DIR,

@@ -2,6 +2,7 @@
 /storage/
 storage/
 desktop-config.json
+sync_config.json
 *.db
 *.sqlite
 *.sqlite*
@@ -33,6 +34,10 @@ frontend/out/
 out/
 electron/node_modules/
 electron/dist/
+frontend/android/
+dist-mobile/
+*.apk
+*.keystore
 dist/
 release/
 build-temp/

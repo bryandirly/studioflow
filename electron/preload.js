@@ -59,6 +59,15 @@ const bridge = {
   saveShortcuts: (shortcuts) => ipcRenderer.invoke("studioflow:save-shortcuts", shortcuts),
   getSurfaceTexture: () => ipcRenderer.invoke("studioflow:get-surface-texture"),
   saveSurfaceTexture: (texture) => ipcRenderer.invoke("studioflow:save-surface-texture", texture),
+  getSyncStatus: () => ipcRenderer.invoke("studioflow:get-sync-status"),
+  startSync: (opts) => ipcRenderer.invoke("studioflow:start-sync", opts),
+  stopSync: () => ipcRenderer.invoke("studioflow:stop-sync"),
+  onSyncStatus: (listener) => {
+    if (typeof listener !== "function") return () => {};
+    const handler = (_event, status) => listener(status);
+    ipcRenderer.on("studioflow:sync-status", handler);
+    return () => ipcRenderer.removeListener("studioflow:sync-status", handler);
+  },
   retryStartup: () => ipcRenderer.invoke("studioflow:retry-startup"),
   runRuntimeSetup: () => ipcRenderer.invoke("studioflow:run-runtime-setup"),
   onSplashStatus: (listener) => {

@@ -161,14 +161,24 @@ def _queue_lyrics_transcription(
         else None
     )
     strict_reference = bool(payload.strict_reference) if payload is not None else True
-    task_label = "AI Lyrics Re-Sync" if reference_lyrics else "AI Lyrics Detection"
+    engine = (
+        "classic"
+        if payload is not None and str(payload.engine or "").lower() == "classic"
+        else "studio_syllable"
+    )
+    engine_label = "Classic Sync" if engine == "classic" else "Studio Syllable"
+    task_label = (
+        f"AI Lyrics Re-Sync ({engine_label})"
+        if reference_lyrics
+        else f"AI Lyrics ({engine_label})"
+    )
 
     job_id = create_job(
         job_type="detect_lyrics",
         message=(
-            f'Queued AI lyrics re-sync from your edits for "{title}"...'
+            f'Queued {engine_label} lyrics re-sync from your edits for "{title}"...'
             if reference_lyrics
-            else f'Queued multilingual AI lyrics transcription for "{title}"...'
+            else f'Queued {engine_label} AI lyrics detection for "{title}"...'
         ),
         track_id=track_id,
         task_label=task_label,
@@ -179,6 +189,7 @@ def _queue_lyrics_transcription(
             "language": language,
             "reference_lyrics": reference_lyrics,
             "strict_reference": strict_reference,
+            "engine": engine,
         },
     )
     submit_job(
@@ -189,6 +200,7 @@ def _queue_lyrics_transcription(
         language,
         reference_lyrics,
         strict_reference,
+        engine=engine,
     )
 
     return AnalysisJobCreateResponse(

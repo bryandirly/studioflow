@@ -2,7 +2,8 @@ import type { LyricLine } from "@/types/studioflow";
 
 /**
  * Find the currently active timestamped lyric line accounting for user sync offset (ms)
- * and natural 0.12s karaoke look-ahead.
+ * with ZERO premature look-ahead ("no rushing"): a sung line NEVER activates before
+ * `effectiveTime >= start_time`.
  */
 export function findActiveLyricIndex(
   lines: LyricLine[],
@@ -15,11 +16,26 @@ export function findActiveLyricIndex(
   for (let i = 0; i < lines.length; i++) {
     const start = lines[i].start_time;
     if (start === null) continue;
-    const lookahead = lines[i].is_instrumental ? 0.04 : 0.12;
-    if (effectiveTime + lookahead >= start) {
+    if (effectiveTime >= start) {
       active = i;
     } else {
       break;
+    }
+  }
+  if (active >= 0) {
+    const cur = lines[active];
+    // Never falsely keep a finished sung line active during an explicit trailing breath pause
+    // if an explicit end_time exists and we are clearly past it before the next line begins.
+    if (
+      !cur.is_instrumental &&
+      cur.end_time !== null &&
+      cur.end_time > (cur.start_time ?? 0) + 0.15 &&
+      effectiveTime > cur.end_time + 0.25
+    ) {
+      const next = active + 1 < lines.length ? lines[active + 1] : null;
+      if (!next || next.start_time === null || effectiveTime < next.start_time) {
+        return -1;
+      }
     }
   }
   return active;

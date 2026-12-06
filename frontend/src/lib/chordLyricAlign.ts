@@ -1,4 +1,9 @@
-import type { ChordSegment, KeySegment, LyricLine } from "@/types/studioflow";
+import type {
+  ChordSegment,
+  KeySegment,
+  LyricLine,
+  LyricSyllable,
+} from "@/types/studioflow";
 import { getSeekTimeForLyricLine } from "@/lib/lyrics";
 
 export interface AlignedWordChord {
@@ -9,9 +14,19 @@ export interface AlignedWordChord {
   isSustainedIntro: boolean;
 }
 
+export interface AlignedLyricSyllable {
+  text: string;
+  startTime: number;
+  endTime: number;
+  wordIndex: number;
+  spaceAfter: boolean;
+  chords: AlignedWordChord[];
+}
+
 export interface AlignedLyricWord {
   text: string;
   chords: AlignedWordChord[];
+  syllables?: AlignedLyricSyllable[];
 }
 
 export interface CombinedLyricItem {
@@ -23,6 +38,8 @@ export interface CombinedLyricItem {
   romanized: string | null;
   sectionLabel: string | null;
   words: AlignedLyricWord[];
+  syllables: AlignedLyricSyllable[];
+  hasSyllables: boolean;
   modulationKey: string | null;
 }
 
@@ -44,7 +61,8 @@ export interface ActiveTimelineState {
 }
 
 const INSTRUMENTAL_GAP_MIN_SEC = 3.5;
-const KARAOKE_LOOKAHEAD_SEC = 0.12;
+// Strict zero premature highlighting ("no rushing"): sung lines NEVER activate early.
+const KARAOKE_LOOKAHEAD_SEC = 0.0;
 
 /**
  * Compute a realistic vocal end time for a synced lyric line:
@@ -151,6 +169,7 @@ export function buildCombinedSongTimeline(
     romanized: string | null;
     sectionLabel: string | null;
     rawWords: string[];
+    rawSyllables: LyricSyllable[] | null;
   }
 
   const rawTimed: RawTimedEntry[] = [];
@@ -182,6 +201,10 @@ export function buildCombinedSongTimeline(
       romanized: isExplicitInst ? null : (ln.romanized ?? null),
       sectionLabel: isExplicitInst ? null : (ln.section_label ?? null),
       rawWords,
+      rawSyllables:
+        !isExplicitInst && Array.isArray(ln.syllables) && ln.syllables.length > 0
+          ? ln.syllables
+          : null,
     });
   }
 
@@ -334,15 +357,54 @@ export function buildCombinedSongTimeline(
     const prevBoundary = idx > 0 ? syncedEntries[idx - 1].endTime : 0;
     const lineModKey = claimModulationInWindow(prevBoundary, entry.endTime);
 
-    const words: AlignedLyricWord[] = entry.rawWords.map((w) => ({
-      text: w,
-      chords: [],
-    }));
+    // Build syllable timeline if Studio Syllable timestamps exist for this line
+    const alignedSyllables: AlignedLyricSyllable[] = [];
+    if (entry.rawSyllables && entry.rawSyllables.length > 0) {
+      for (const s of entry.rawSyllables) {
+        const sStart = getSeekTimeForLyricLine(s.start, offsetMs);
+        const sEnd = Math.max(sStart + 0.02, getSeekTimeForLyricLine(s.end, offsetMs));
+        alignedSyllables.push({
+          text: s.text,
+          startTime: sStart,
+          endTime: sEnd,
+          wordIndex: Math.max(0, Number(s.word_index) || 0),
+          spaceAfter: Boolean(s.space_after),
+          chords: [],
+        });
+      }
+    }
+    const hasSyllables = alignedSyllables.length > 0;
+
+    let words: AlignedLyricWord[];
+    if (hasSyllables) {
+      // Group syllables strictly by word_index so zero artificial spaces appear inside words
+      const wordGroups = new Map<number, AlignedLyricSyllable[]>();
+      for (const syl of alignedSyllables) {
+        const grp = wordGroups.get(syl.wordIndex) ?? [];
+        grp.push(syl);
+        wordGroups.set(syl.wordIndex, grp);
+      }
+      const sortedIndices = Array.from(wordGroups.keys()).sort((a, b) => a - b);
+      words = sortedIndices.map((wIdx) => {
+        const grp = wordGroups.get(wIdx)!;
+        return {
+          text: grp.map((s) => s.text).join(""),
+          chords: [],
+          syllables: grp,
+        };
+      });
+    } else {
+      words = entry.rawWords.map((w) => ({
+        text: w,
+        chords: [],
+      }));
+    }
+
     const wordCharStarts: number[] = [];
     let cursor = 0;
-    for (const w of entry.rawWords) {
+    for (const w of words) {
       wordCharStarts.push(cursor);
-      cursor += w.length + 1;
+      cursor += w.text.length + 1;
     }
     const totalChars = Math.max(1, cursor - 1);
 
@@ -391,33 +453,78 @@ export function buildCombinedSongTimeline(
       lineChords.push(c);
     }
 
-    let lastUsedWordIdx = -1;
-    for (const c of lineChords) {
-      const ratio = c.isSustainedIntro
-        ? 0
-        : Math.max(0, Math.min(0.98, (c.startTime - entry.startTime) / spanWindow));
-      const targetChar = ratio * totalChars;
-
-      let bestWordIdx = 0;
-      let bestDist = Infinity;
-      for (let wIdx = 0; wIdx < wordCharStarts.length; wIdx++) {
-        const dist = Math.abs(wordCharStarts[wIdx] - targetChar);
-        if (dist < bestDist) {
-          bestDist = dist;
-          bestWordIdx = wIdx;
-        }
-      }
-
-      if (bestWordIdx <= lastUsedWordIdx) {
-        if (lastUsedWordIdx + 1 < words.length) {
-          bestWordIdx = lastUsedWordIdx + 1;
+    if (hasSyllables) {
+      // Decoupled Syllable-Exact Chord Projection:
+      // Project each read-only chord event directly onto the exact syllable singing at `c.startTime`.
+      let minAllowedSylIdx = 0;
+      for (const c of lineChords) {
+        let targetSylIdx = minAllowedSylIdx;
+        if (c.isSustainedIntro) {
+          targetSylIdx = 0;
         } else {
-          bestWordIdx = words.length - 1;
+          // 1. Prefer exact syllable containing `c.startTime`
+          let containingIdx = -1;
+          for (let sIdx = minAllowedSylIdx; sIdx < alignedSyllables.length; sIdx++) {
+            const syl = alignedSyllables[sIdx];
+            if (c.startTime >= syl.startTime - 0.04 && c.startTime < syl.endTime) {
+              containingIdx = sIdx;
+              break;
+            }
+          }
+          if (containingIdx >= 0) {
+            targetSylIdx = containingIdx;
+          } else {
+            // 2. Fallback: nearest syllable onset at or after `minAllowedSylIdx`
+            let bestIdx = minAllowedSylIdx;
+            let bestDist = Infinity;
+            for (let sIdx = minAllowedSylIdx; sIdx < alignedSyllables.length; sIdx++) {
+              const dist = Math.abs(alignedSyllables[sIdx].startTime - c.startTime);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestIdx = sIdx;
+              }
+            }
+            targetSylIdx = bestIdx;
+          }
         }
+        const targetSyl = alignedSyllables[targetSylIdx];
+        targetSyl.chords.push(c);
+        // Also mirror onto parent word's chord list for summary checks
+        const parentWord = words.find((w) => w.syllables?.includes(targetSyl));
+        if (parentWord) {
+          parentWord.chords.push(c);
+        }
+        minAllowedSylIdx = targetSylIdx;
       }
+    } else {
+      let lastUsedWordIdx = -1;
+      for (const c of lineChords) {
+        const ratio = c.isSustainedIntro
+          ? 0
+          : Math.max(0, Math.min(0.98, (c.startTime - entry.startTime) / spanWindow));
+        const targetChar = ratio * totalChars;
 
-      lastUsedWordIdx = bestWordIdx;
-      words[bestWordIdx].chords.push(c);
+        let bestWordIdx = 0;
+        let bestDist = Infinity;
+        for (let wIdx = 0; wIdx < wordCharStarts.length; wIdx++) {
+          const dist = Math.abs(wordCharStarts[wIdx] - targetChar);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestWordIdx = wIdx;
+          }
+        }
+
+        if (bestWordIdx <= lastUsedWordIdx) {
+          if (lastUsedWordIdx + 1 < words.length) {
+            bestWordIdx = lastUsedWordIdx + 1;
+          } else {
+            bestWordIdx = words.length - 1;
+          }
+        }
+
+        lastUsedWordIdx = bestWordIdx;
+        words[bestWordIdx].chords.push(c);
+      }
     }
 
     items.push({
@@ -429,6 +536,8 @@ export function buildCombinedSongTimeline(
       romanized: entry.romanized,
       sectionLabel: entry.sectionLabel,
       words,
+      syllables: alignedSyllables,
+      hasSyllables,
       modulationKey: lineModKey,
     });
   }
@@ -457,9 +566,12 @@ export function getTimelineItemKey(item: CombinedTimelineItem): string {
  * Exclusively determine which single timeline item (either one sung lyric line OR
  * one Intro/Instrumental/Interlude/Solo/Outro break) is active at `timeSec`.
  *
- * Uses a natural 0.12s karaoke look-ahead so singers read right on beat, switches
- * cleanly into instrumental break cues as soon as singing stops, and snaps right back
- * to the next lyric line the instant vocals re-enter.
+ * STRICT ZERO PREMATURE HIGHLIGHTING ("No Rushing"):
+ * - A sung lyric line NEVER activates before `timeSec >= item.startTime`.
+ * - During a brief breath pause (e.g. 0.4s–3.4s) after `item.endTime` and before
+ *   `nextItem.startTime`, the next line NEVER jumps early!
+ * - Instrumental breaks (`>= 3.5s`) activate cleanly and stay exclusive until the
+ *   exact moment vocals re-enter.
  */
 export function findExclusiveActiveTimelineItem(
   timeline: CombinedTimelineItem[],
@@ -468,35 +580,46 @@ export function findExclusiveActiveTimelineItem(
   const n = timeline.length;
   if (n === 0) return { activeItemKey: null, activeItemIndex: -1 };
 
+  let lastPassedIndex = -1;
+
   for (let i = 0; i < n; i++) {
     const item = timeline[i];
     const nextItem = i + 1 < n ? timeline[i + 1] : null;
     const isLast = i === n - 1;
 
     if (item.type === "instrumental") {
-      // Instrumental stays active right until the next lyric's look-ahead entry
       const windowEnd = nextItem
         ? Math.max(item.startTime + 0.1, nextItem.startTime - KARAOKE_LOOKAHEAD_SEC)
         : item.endTime + 1.5;
-      if (timeSec >= item.startTime - 0.05 && (isLast || timeSec < windowEnd)) {
+      if (timeSec >= item.startTime && (isLast || timeSec < windowEnd)) {
         return { activeItemKey: item.id, activeItemIndex: i };
+      }
+      if (timeSec >= item.startTime) {
+        lastPassedIndex = i;
       }
       continue;
     }
 
-    // Lyric item: natural 0.12s look-ahead on entry; immediately yields focus when followed
-    // by an instrumental break so vocals never stay falsely highlighted during solos!
-    const vocalStart = Math.max(0, item.startTime - KARAOKE_LOOKAHEAD_SEC);
-    const windowEnd = nextItem
-      ? nextItem.type === "instrumental"
-        ? Math.max(vocalStart + 0.15, Math.min(nextItem.startTime - 0.05, item.endTime + 0.15))
-        : Math.max(vocalStart + 0.15, nextItem.startTime - KARAOKE_LOOKAHEAD_SEC)
-      : Number.POSITIVE_INFINITY;
+    // Sung lyric item: NEVER activates before `item.startTime` (zero premature look-ahead!)
+    const vocalStart = item.startTime;
+    if (timeSec < vocalStart) {
+      break;
+    }
+    lastPassedIndex = i;
 
-    if (timeSec >= vocalStart && timeSec < windowEnd) {
+    const lineEndLimit = nextItem
+      ? nextItem.type === "instrumental"
+        ? Math.max(vocalStart + 0.15, Math.min(nextItem.startTime, item.endTime + 0.15))
+        : Math.max(vocalStart + 0.15, Math.min(nextItem.startTime, item.endTime + 0.22))
+      : Math.max(vocalStart + 0.15, item.endTime + 0.25);
+
+    if (timeSec >= vocalStart && timeSec < lineEndLimit) {
       return { activeItemKey: `lyric-${item.lineIndex}`, activeItemIndex: i };
     }
   }
 
-  return { activeItemKey: null, activeItemIndex: -1 };
+  // Inside a brief inter-line breath pause or before the very first line:
+  // keep `activeItemIndex` at `lastPassedIndex` (for past/upcoming styling) while
+  // `activeItemKey` stays null so the upcoming line NEVER rushes early!
+  return { activeItemKey: null, activeItemIndex: lastPassedIndex };
 }

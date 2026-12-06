@@ -140,6 +140,14 @@ class HealthResponse(BaseModel):
     binaries: dict[str, BinaryStatus]
 
 
+class LyricSyllableResponse(BaseModel):
+    text: str
+    start: float
+    end: float
+    word_index: int = 0
+    space_after: bool = False
+
+
 class LyricLineResponse(BaseModel):
     start_time: Optional[float] = None
     end_time: Optional[float] = None
@@ -147,6 +155,7 @@ class LyricLineResponse(BaseModel):
     romanized: Optional[str] = None
     is_instrumental: bool = False
     section_label: Optional[str] = None
+    syllables: Optional[list[LyricSyllableResponse]] = None
 
 
 class LyricsSearchCandidate(BaseModel):
@@ -361,6 +370,7 @@ class TranscribeLyricsRequest(BaseModel):
     language: Optional[str] = Field(default=None, max_length=16)
     reference_lyrics: Optional[str] = Field(default=None, max_length=40000)
     strict_reference: bool = True
+    engine: str = Field(default="studio_syllable", pattern="^(studio_syllable|classic)$")
 
 
 class StemInfoResponse(BaseModel):

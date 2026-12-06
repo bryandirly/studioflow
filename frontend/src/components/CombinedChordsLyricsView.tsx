@@ -40,6 +40,7 @@ import {
 import { ChordifyGrid } from "@/components/ChordifyGrid";
 import { LyricsSearchModal } from "@/components/LyricsSearchModal";
 import { AutoDetectLyricsModal } from "@/components/AutoDetectLyricsModal";
+import { getSyllableProgressPct } from "@/components/SyllableLineText";
 import { Tooltip } from "@/components/Tooltip";
 import { MetaChip, SegmentedControl, ToolbarButton } from "@/components/ui/controls";
 
@@ -244,20 +245,38 @@ export function CombinedChordsLyricsView({
         });
       } else {
         item.words.forEach((word, wIdx) => {
-          word.chords.forEach((wc, cIdx) => {
-            slots.push({
-              key: `lyric-${item.lineIndex}-w-${wIdx}-ch-${cIdx}`,
-              startTime: wc.startTime,
-              endTime: wc.endTime,
+          if (word.syllables && word.syllables.length > 0) {
+            word.syllables.forEach((syl, sIdx) => {
+              syl.chords.forEach((wc, cIdx) => {
+                slots.push({
+                  key: `lyric-${item.lineIndex}-w-${wIdx}-s-${sIdx}-ch-${cIdx}`,
+                  startTime: wc.startTime,
+                  endTime: wc.endTime,
+                });
+              });
             });
-          });
+          } else {
+            word.chords.forEach((wc, cIdx) => {
+              slots.push({
+                key: `lyric-${item.lineIndex}-w-${wIdx}-ch-${cIdx}`,
+                startTime: wc.startTime,
+                endTime: wc.endTime,
+              });
+            });
+          }
         });
       }
     }
     return slots;
   }, [timeline]);
 
+  const hasAnySyllables = useMemo(
+    () => timeline.some((item) => item.type === "lyric" && item.hasSyllables),
+    [timeline]
+  );
+
   // Zero-lag 60fps clock while playing: exclusively tracks 1 active Lyric OR Instrumental + exact inline chord
+  // plus smooth syllable progress when Studio Syllable timestamps are present.
   const [activeTimelineState, setActiveTimelineState] =
     useState<ActiveTimelineState>(() =>
       findExclusiveActiveTimelineItem(timeline, currentTime)
@@ -265,6 +284,7 @@ export function CombinedChordsLyricsView({
   const [activeInlineChordKey, setActiveInlineChordKey] = useState<string | null>(
     () => findActiveInlineChordKey(inlineChordSlots, currentTime + chordOffsetMs / 1000)
   );
+  const [liveTimeSec, setLiveTimeSec] = useState<number>(currentTime);
 
   useEffect(() => {
     const chordOffsetSec = chordOffsetMs / 1000;
@@ -281,11 +301,13 @@ export function CombinedChordsLyricsView({
         currentTime + chordOffsetSec
       );
       setActiveInlineChordKey((prev) => (prev === nextChord ? prev : nextChord));
+      setLiveTimeSec(currentTime);
       return;
     }
 
     let rafId = 0;
-    const tick = () => {
+    let lastSylUpdate = 0;
+    const tick = (frameTs: number) => {
       const now = getPreciseAudioTime();
       const nextItem = findExclusiveActiveTimelineItem(timeline, now);
       setActiveTimelineState((prev) =>
@@ -299,13 +321,20 @@ export function CombinedChordsLyricsView({
         now + chordOffsetSec
       );
       setActiveInlineChordKey((prev) => (prev === nextChord ? prev : nextChord));
+      if (hasAnySyllables && nextItem.activeItemKey?.startsWith("lyric-")) {
+        if (frameTs - lastSylUpdate >= 16) {
+          lastSylUpdate = frameTs;
+          setLiveTimeSec(now);
+        }
+      }
       rafId = window.requestAnimationFrame(tick);
     };
-    tick();
+    rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
   }, [
     timeline,
     inlineChordSlots,
+    hasAnySyllables,
     currentTime,
     chordOffsetMs,
     isPlaying,
@@ -1230,70 +1259,191 @@ export function CombinedChordsLyricsView({
                       </p>
                     )}
 
-                    <div className="flex flex-wrap items-end gap-x-2.5 gap-y-2.5">
-                      {item.words.map((word, wIdx) => (
-                        <div
-                          key={`${lineKey}-w-${wIdx}`}
-                          className="inline-flex flex-col items-start"
-                        >
-                          {/* Borderless Floating Chord Text Tucked Directly Above Word */}
-                          {lineHasAnyChord && (
-                            <div className="mb-1 flex min-h-[18px] items-end gap-2.5">
-                              {word.chords.map((wc, cIdx) => {
-                                const slotKey = `lyric-${item.lineIndex}-w-${wIdx}-ch-${cIdx}`;
-                                const isChordSounding =
-                                  activeInlineChordKey === slotKey;
-                                const chordLabel = transposeChord(
-                                  wc.rawChord,
-                                  transposeSemitones,
-                                  enharmonicPref
-                                );
+                    <div
+                      className={`flex flex-wrap items-baseline gap-x-2.5 ${
+                        lineHasAnyChord ? "gap-y-7 pt-6" : "gap-y-2.5"
+                      }`}
+                    >
+                      {item.words.map((word, wIdx) => {
+                        const effectiveClock = isPlaying ? liveTimeSec : currentTime;
+                        const litColor = isLight ? "#1C1B18" : "#FFFFFF";
+                        const mutedActiveColor = isLight
+                          ? "rgba(28, 27, 24, 0.36)"
+                          : "rgba(255, 255, 255, 0.42)";
+
+                        if (word.syllables && word.syllables.length > 0) {
+                          const sylList = word.syllables;
+                          return (
+                            <span
+                              key={`${lineKey}-w-${wIdx}`}
+                              data-syllable-word="true"
+                              className="inline-flex items-baseline"
+                            >
+                              {sylList.map((syl, sIdx) => {
+                                const pct = isLineActive
+                                  ? getSyllableProgressPct(syl, effectiveClock)
+                                  : 0;
+                                const isSylLit = isLineActive && pct >= 100;
+                                const isSylSweeping = isLineActive && pct > 0 && pct < 100;
+                                const sylStyle: React.CSSProperties | undefined = isLineActive
+                                  ? isSylSweeping
+                                    ? {
+                                        backgroundImage: `linear-gradient(90deg, ${litColor} 0%, ${litColor} ${pct.toFixed(1)}%, ${mutedActiveColor} ${Math.min(100, pct + 4).toFixed(1)}%, ${mutedActiveColor} 100%)`,
+                                        WebkitBackgroundClip: "text",
+                                        backgroundClip: "text",
+                                        color: "transparent",
+                                        WebkitTextFillColor: "transparent",
+                                      }
+                                    : {
+                                        color: isSylLit ? litColor : mutedActiveColor,
+                                      }
+                                  : undefined;
+                                const nextSylHasChord =
+                                  sIdx + 1 < sylList.length &&
+                                  sylList[sIdx + 1].chords.length > 0;
+                                const firstChordLen =
+                                  syl.chords.length > 0
+                                    ? transposeChord(
+                                        syl.chords[0].rawChord,
+                                        transposeSemitones,
+                                        enharmonicPref
+                                      ).length
+                                    : 0;
+                                const minW =
+                                  syl.chords.length > 0 && nextSylHasChord
+                                    ? `${Math.max(firstChordLen + 1, 3)}ch`
+                                    : undefined;
+
                                 return (
-                                  <button
-                                    key={`${wc.chordIndex}-${cIdx}`}
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setManualScrollPaused(false);
-                                      seekTo(wc.startTime);
-                                    }}
-                                    className={`cursor-pointer border-0 bg-transparent p-0 text-sm leading-none tracking-tight transition-colors duration-150 sm:text-base ${
-                                      isChordSounding
-                                        ? isLight
-                                          ? "font-bold text-[#0F172A]"
-                                          : "font-bold text-[#FFFFFF]"
-                                        : isLight
-                                          ? "font-semibold text-slate-900/35 hover:text-slate-900/75"
-                                          : "font-semibold text-white/40 hover:text-white/80"
-                                    }`}
+                                  <span
+                                    key={`${lineKey}-w-${wIdx}-s-${sIdx}`}
+                                    style={minW ? { minWidth: minW } : undefined}
+                                    className="relative inline-block"
                                   >
-                                    {chordLabel}
-                                  </button>
+                                    {syl.chords.length > 0 && (
+                                      <span className="absolute -top-5 left-0 flex items-end gap-2 whitespace-nowrap">
+                                        {syl.chords.map((wc, cIdx) => {
+                                          const slotKey = `lyric-${item.lineIndex}-w-${wIdx}-s-${sIdx}-ch-${cIdx}`;
+                                          const isChordSounding =
+                                            activeInlineChordKey === slotKey;
+                                          const chordLabel = transposeChord(
+                                            wc.rawChord,
+                                            transposeSemitones,
+                                            enharmonicPref
+                                          );
+                                          return (
+                                            <button
+                                              key={`${wc.chordIndex}-${cIdx}`}
+                                              type="button"
+                                              data-syllable-chord={chordLabel}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setManualScrollPaused(false);
+                                                seekTo(wc.startTime);
+                                              }}
+                                              className={`cursor-pointer border-0 bg-transparent p-0 text-sm leading-none tracking-tight transition-colors duration-150 sm:text-base ${
+                                                isChordSounding
+                                                  ? isLight
+                                                    ? "font-bold text-[#0F172A]"
+                                                    : "font-bold text-[#FFFFFF]"
+                                                  : isLight
+                                                    ? "font-semibold text-slate-900/35 hover:text-slate-900/75"
+                                                    : "font-semibold text-white/40 hover:text-white/80"
+                                              }`}
+                                            >
+                                              {chordLabel}
+                                            </button>
+                                          );
+                                        })}
+                                      </span>
+                                    )}
+                                    <span
+                                      style={sylStyle}
+                                      className={`text-2xl font-bold leading-[1.35] tracking-[-0.02em] transition-colors duration-150 sm:text-3xl xl:text-[2.15rem] ${
+                                        isLineActive
+                                          ? ""
+                                          : isLinePast
+                                            ? isLight
+                                              ? "text-[#1C1B18]/38 group-hover:text-[#1C1B18]/80"
+                                              : "text-white/40 group-hover:text-white/85"
+                                            : isLight
+                                              ? "text-[#1C1B18]/45 group-hover:text-[#1C1B18]/85"
+                                              : "text-white/48 group-hover:text-white/90"
+                                      }`}
+                                    >
+                                      {syl.text}
+                                    </span>
+                                  </span>
                                 );
                               })}
-                            </div>
-                          )}
+                            </span>
+                          );
+                        }
 
-                          {/* Lyric Word — Exact Lyrics-Only Bold Figtree Scale */}
+                        return (
                           <span
-                            className={`text-2xl font-bold leading-[1.35] tracking-[-0.02em] transition-colors duration-200 sm:text-3xl xl:text-[2.15rem] ${
-                              isLineActive
-                                ? isLight
-                                  ? "text-[var(--text-primary)]"
-                                  : "text-[#FFFFFF]"
-                                : isLinePast
-                                  ? isLight
-                                    ? "text-[#1C1B18]/38 group-hover:text-[#1C1B18]/80"
-                                    : "text-white/40 group-hover:text-white/85"
-                                  : isLight
-                                    ? "text-[#1C1B18]/45 group-hover:text-[#1C1B18]/85"
-                                    : "text-white/48 group-hover:text-white/90"
-                            }`}
+                            key={`${lineKey}-w-${wIdx}`}
+                            className="relative inline-block"
                           >
-                            {word.text}
+                            {/* Borderless Floating Chord Text Tucked Directly Above Word */}
+                            {word.chords.length > 0 && (
+                              <span className="absolute -top-5 left-0 flex items-end gap-2.5 whitespace-nowrap">
+                                {word.chords.map((wc, cIdx) => {
+                                  const slotKey = `lyric-${item.lineIndex}-w-${wIdx}-ch-${cIdx}`;
+                                  const isChordSounding =
+                                    activeInlineChordKey === slotKey;
+                                  const chordLabel = transposeChord(
+                                    wc.rawChord,
+                                    transposeSemitones,
+                                    enharmonicPref
+                                  );
+                                  return (
+                                    <button
+                                      key={`${wc.chordIndex}-${cIdx}`}
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setManualScrollPaused(false);
+                                        seekTo(wc.startTime);
+                                      }}
+                                      className={`cursor-pointer border-0 bg-transparent p-0 text-sm leading-none tracking-tight transition-colors duration-150 sm:text-base ${
+                                        isChordSounding
+                                          ? isLight
+                                            ? "font-bold text-[#0F172A]"
+                                            : "font-bold text-[#FFFFFF]"
+                                          : isLight
+                                            ? "font-semibold text-slate-900/35 hover:text-slate-900/75"
+                                            : "font-semibold text-white/40 hover:text-white/80"
+                                      }`}
+                                    >
+                                      {chordLabel}
+                                    </button>
+                                  );
+                                })}
+                              </span>
+                            )}
+
+                            {/* Lyric Word — Exact Lyrics-Only Bold Figtree Scale */}
+                            <span
+                              className={`text-2xl font-bold leading-[1.35] tracking-[-0.02em] transition-colors duration-200 sm:text-3xl xl:text-[2.15rem] ${
+                                isLineActive
+                                  ? isLight
+                                    ? "text-[var(--text-primary)]"
+                                    : "text-[#FFFFFF]"
+                                  : isLinePast
+                                    ? isLight
+                                      ? "text-[#1C1B18]/38 group-hover:text-[#1C1B18]/80"
+                                      : "text-white/40 group-hover:text-white/85"
+                                    : isLight
+                                      ? "text-[#1C1B18]/45 group-hover:text-[#1C1B18]/85"
+                                      : "text-white/48 group-hover:text-white/90"
+                              }`}
+                            >
+                              {word.text}
+                            </span>
                           </span>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                     {showRomanization && item.romanized && (
                       <p

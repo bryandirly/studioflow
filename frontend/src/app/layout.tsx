@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import { ThemeProvider } from "@/context/ThemeContext";
 import { ToastProvider } from "@/context/ToastContext";
@@ -32,10 +32,25 @@ export const metadata: Metadata = {
   },
 };
 
-// Synchronous pre-hydration script to prevent theme/texture flash on first paint
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 1,
+  viewportFit: "cover",
+  themeColor: "#0B0B0D",
+};
+
+// Synchronous pre-hydration script to prevent theme/texture flash and route Capacitor Android directly to /mobile/
 const THEME_INIT_SCRIPT = `
 (function() {
   try {
+    if (window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()) {
+      var p = window.location.pathname || '/';
+      if (p === '/' || p === '/index.html') {
+        window.location.replace('/mobile/' + (window.location.search || ''));
+        return;
+      }
+    }
     var saved = localStorage.getItem('studioflow-theme');
     var mode = (saved === 'light' || saved === 'dark' || saved === 'system') ? saved : 'system';
     var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;

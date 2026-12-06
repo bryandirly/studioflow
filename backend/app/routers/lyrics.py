@@ -160,6 +160,9 @@ def update_track_lyrics_text_only(
                 seg_item["end_time"] = round(float(orig_line.end_time), 3)
             if sec_lbl:
                 seg_item["section_label"] = sec_lbl
+            # Preserve per-syllable timing on unchanged lines cleanly
+            if not is_inst and orig_line.syllables and display_text == orig_line.text:
+                seg_item["syllables"] = [s.model_dump() for s in orig_line.syllables]
             segments_list.append(seg_item)
 
         return save_track_lyrics_db(

@@ -218,6 +218,16 @@ export interface ArtistSummary {
   cover_url: string | null;
 }
 
+export type LyricsEngine = "studio_syllable" | "classic";
+
+export interface LyricSyllable {
+  text: string;
+  start: number;
+  end: number;
+  word_index: number;
+  space_after: boolean;
+}
+
 export interface LyricLine {
   start_time: number | null;
   end_time: number | null;
@@ -225,6 +235,7 @@ export interface LyricLine {
   romanized?: string | null;
   is_instrumental?: boolean;
   section_label?: string | null;
+  syllables?: LyricSyllable[] | null;
 }
 
 export interface TrackLyrics {
@@ -446,6 +457,42 @@ export interface SelectLibraryFolderResult {
   error?: string;
 }
 
+export interface DesktopSyncStatus {
+  active: boolean;
+  mode: "lan" | "tunnel";
+  status:
+    | "stopped"
+    | "starting"
+    | "downloading_cloudflared"
+    | "connecting_tunnel"
+    | "active"
+    | "error";
+  downloadProgress?: number;
+  lanUrl?: string | null;
+  lanIp?: string | null;
+  tunnelUrl?: string | null;
+  activeBaseUrl?: string | null;
+  syncPort?: number | null;
+  error?: string | null;
+}
+
+export interface PairedDeviceInfo {
+  name: string;
+  ip: string;
+  last_seen_at: string;
+}
+
+export interface LocalSyncConfig {
+  sync_token: string;
+  server_name: string;
+  version: string;
+  track_count: number;
+  playlist_count: number;
+  total_audio_bytes: number;
+  paired_devices: PairedDeviceInfo[];
+  apk_download_url: string;
+}
+
 export interface StudioFlowDesktopBridge {
   apiBaseUrl: string;
   getAppVersion: () => Promise<string>;
@@ -463,6 +510,10 @@ export interface StudioFlowDesktopBridge {
   saveShortcuts?: (shortcuts: Record<string, string>) => Promise<boolean>;
   getSurfaceTexture?: () => Promise<string | null>;
   saveSurfaceTexture?: (texture: string) => Promise<boolean>;
+  getSyncStatus?: () => Promise<DesktopSyncStatus>;
+  startSync?: (opts?: { mode?: "lan" | "tunnel" }) => Promise<DesktopSyncStatus>;
+  stopSync?: () => Promise<DesktopSyncStatus>;
+  onSyncStatus?: (listener: (status: DesktopSyncStatus) => void) => () => void;
 }
 
 declare global {

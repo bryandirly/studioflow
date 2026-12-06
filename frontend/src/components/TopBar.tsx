@@ -12,6 +12,7 @@ import {
   Moon,
   Search,
   Settings,
+  Smartphone,
   Sun,
   Upload,
   Users,
@@ -38,6 +39,7 @@ interface TopBarProps {
   onSelectWorkspace: (section: WorkspaceSection) => void;
   onGoSettings: () => void;
   onOpenImportModal: () => void;
+  onOpenConnectPhone: () => void;
   onToggleDownloads: () => void;
   onOpenMobileLibrary: () => void;
   onUploadFiles: (files: File[]) => Promise<void>;
@@ -64,6 +66,7 @@ export function TopBar({
   onSelectWorkspace,
   onGoSettings,
   onOpenImportModal,
+  onOpenConnectPhone,
   onToggleDownloads,
   onOpenMobileLibrary,
   onUploadFiles,
@@ -195,8 +198,21 @@ export function TopBar({
         </div>
       </div>
 
-      {/* Right: Studio Actions + Theme Switcher + Downloads + Settings */}
+      {/* Right: Studio Actions + Connect Phone + Theme Switcher + Downloads + Settings */}
       <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+        <Tooltip content="Connect Phone — Offline Android Sync" side="bottom">
+          <button
+            type="button"
+            onClick={onOpenConnectPhone}
+            data-connect-phone-trigger="true"
+            aria-label="Connect Phone"
+            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-[var(--border-panel)] bg-[var(--bg-panel)] px-2.5 text-xs font-semibold text-[var(--text-primary)] transition-all hover:bg-[var(--bg-hover)] sm:h-10 sm:px-3"
+          >
+            <Smartphone className="h-4 w-4 shrink-0 text-[var(--accent-text)]" />
+            <span className="hidden xl:inline">Connect Phone</span>
+          </button>
+        </Tooltip>
+
         <Tooltip content="Import from YouTube or Spotify URL" side="bottom">
           <button
             type="button"

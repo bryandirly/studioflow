@@ -32,6 +32,7 @@ import {
 import { formatTime } from "@/lib/format";
 import { LyricsSearchModal } from "@/components/LyricsSearchModal";
 import { AutoDetectLyricsModal } from "@/components/AutoDetectLyricsModal";
+import { SyllableLineText } from "@/components/SyllableLineText";
 import { Tooltip } from "@/components/Tooltip";
 import { MetaChip, ToolbarButton } from "@/components/ui/controls";
 
@@ -94,14 +95,25 @@ export function LyricsView({
     );
   }, [currentLyrics, offsetMs, totalDuration]);
 
+  const hasAnySyllables = useMemo(
+    () =>
+      syncedTimeline.some(
+        (item) => item.type === "lyric" && item.hasSyllables
+      ),
+    [syncedTimeline]
+  );
+
   // 60fps exclusive active cue (either 1 Lyric line OR 1 Intro / Instrumental / Outro section)
+  // plus smooth 60fps syllable time when Studio Syllable timestamps are present.
   const [activeState, setActiveState] = useState<ActiveTimelineState>(() =>
     findExclusiveActiveTimelineItem(syncedTimeline, currentTime)
   );
+  const [liveTimeSec, setLiveTimeSec] = useState<number>(currentTime);
 
   useEffect(() => {
     if (!currentLyrics?.has_synced || syncedTimeline.length === 0) {
       setActiveState({ activeItemKey: null, activeItemIndex: -1 });
+      setLiveTimeSec(currentTime);
       return;
     }
     if (!isPlaying) {
@@ -112,28 +124,35 @@ export function LyricsView({
           ? prev
           : next
       );
+      setLiveTimeSec(currentTime);
       return;
     }
 
     let rafId = 0;
-    const tick = () => {
-      const next = findExclusiveActiveTimelineItem(
-        syncedTimeline,
-        getPreciseAudioTime()
-      );
+    let lastSylUpdate = 0;
+    const tick = (frameTs: number) => {
+      const now = getPreciseAudioTime();
+      const next = findExclusiveActiveTimelineItem(syncedTimeline, now);
       setActiveState((prev) =>
         prev.activeItemKey === next.activeItemKey &&
         prev.activeItemIndex === next.activeItemIndex
           ? prev
           : next
       );
+      if (hasAnySyllables && next.activeItemKey?.startsWith("lyric-")) {
+        if (frameTs - lastSylUpdate >= 16) {
+          lastSylUpdate = frameTs;
+          setLiveTimeSec(now);
+        }
+      }
       rafId = window.requestAnimationFrame(tick);
     };
-    tick();
+    rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
   }, [
     currentLyrics?.has_synced,
     syncedTimeline,
+    hasAnySyllables,
     currentTime,
     isPlaying,
     getPreciseAudioTime,
@@ -681,7 +700,17 @@ export function LyricsView({
                                       : "text-white/48 group-hover:text-white/90"
                               }`}
                             >
-                              {item.rawText}
+                              {item.hasSyllables ? (
+                                <SyllableLineText
+                                  rawText={item.rawText}
+                                  syllables={item.syllables}
+                                  isActive={isActive}
+                                  liveTimeSec={isPlaying ? liveTimeSec : currentTime}
+                                  isLight={isLight}
+                                />
+                              ) : (
+                                item.rawText
+                              )}
                             </span>
                             {showRomanization && item.romanized && (
                               <span

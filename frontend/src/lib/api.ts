@@ -15,6 +15,8 @@ import type {
   GenreSummary,
   HealthResponse,
   Job,
+  LocalSyncConfig,
+  LyricsEngine,
   LyricsSearchResponse,
   MixerStemsClearResponse,
   Playlist,
@@ -342,6 +344,7 @@ export const api = {
       language?: string;
       reference_lyrics?: string | null;
       strict_reference?: boolean;
+      engine?: LyricsEngine;
     }
   ) =>
     requestJson<AnalysisJobResponse>(
@@ -638,6 +641,14 @@ export const api = {
 
   deduplicateLibrary: () =>
     requestJson<DeduplicateResponse>("/api/library/deduplicate", {
+      method: "POST",
+    }),
+
+  getLocalSyncConfig: () =>
+    requestJson<LocalSyncConfig>("/api/sync/local-config"),
+
+  regenerateSyncToken: () =>
+    requestJson<LocalSyncConfig>("/api/sync/regenerate-token", {
       method: "POST",
     }),
 };

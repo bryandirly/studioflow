@@ -8,6 +8,7 @@ from typing import Any, Optional
 from app.database import db_session
 from app.schemas import (
     LyricLineResponse,
+    LyricSyllableResponse,
     LyricsSearchCandidate,
     LyricsSearchResponse,
     TrackLyricsResponse,
@@ -297,6 +298,32 @@ def row_to_track_lyrics(row: sqlite3.Row) -> TrackLyricsResponse:
                     et = item.get("end_time")
                     is_inst = bool(item.get("is_instrumental", False))
                     sec_lbl = item.get("section_label")
+                    raw_syls = item.get("syllables")
+                    parsed_syls: Optional[list[LyricSyllableResponse]] = None
+                    if not is_inst and isinstance(raw_syls, list) and len(raw_syls) > 0:
+                        syl_items: list[LyricSyllableResponse] = []
+                        for s in raw_syls:
+                            if not isinstance(s, dict):
+                                continue
+                            s_txt = str(s.get("text") or "")
+                            if not s_txt:
+                                continue
+                            try:
+                                s_start = float(s["start"])
+                                s_end = float(s["end"])
+                            except (KeyError, TypeError, ValueError):
+                                continue
+                            syl_items.append(
+                                LyricSyllableResponse(
+                                    text=s_txt,
+                                    start=round(max(0.0, s_start), 3),
+                                    end=round(max(s_start, s_end), 3),
+                                    word_index=int(s.get("word_index", 0) or 0),
+                                    space_after=bool(s.get("space_after", False)),
+                                )
+                            )
+                        if syl_items:
+                            parsed_syls = syl_items
                     lines.append(
                         LyricLineResponse(
                             start_time=float(st) if st is not None else None,
@@ -304,6 +331,7 @@ def row_to_track_lyrics(row: sqlite3.Row) -> TrackLyricsResponse:
                             text=text,
                             is_instrumental=is_inst,
                             section_label=str(sec_lbl).strip() if sec_lbl else None,
+                            syllables=parsed_syls,
                         )
                     )
                 has_synced = any(ln.start_time is not None for ln in lines)

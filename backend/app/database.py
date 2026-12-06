@@ -205,6 +205,29 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_user_genres_sort
                 ON user_genres (sort_order ASC, name ASC);
+
+            CREATE TABLE IF NOT EXISTS sync_tombstones (
+                entity_type TEXT NOT NULL,
+                entity_id TEXT NOT NULL,
+                deleted_at TEXT NOT NULL,
+                PRIMARY KEY (entity_type, entity_id)
+            );
+
+            CREATE TRIGGER IF NOT EXISTS trg_tracks_sync_tombstone
+            AFTER DELETE ON tracks
+            BEGIN
+                INSERT INTO sync_tombstones (entity_type, entity_id, deleted_at)
+                VALUES ('track', OLD.id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                ON CONFLICT(entity_type, entity_id) DO UPDATE SET deleted_at = excluded.deleted_at;
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS trg_playlists_sync_tombstone
+            AFTER DELETE ON playlists
+            BEGIN
+                INSERT INTO sync_tombstones (entity_type, entity_id, deleted_at)
+                VALUES ('playlist', OLD.id, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                ON CONFLICT(entity_type, entity_id) DO UPDATE SET deleted_at = excluded.deleted_at;
+            END;
             """
         )
 

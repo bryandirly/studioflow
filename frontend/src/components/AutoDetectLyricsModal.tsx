@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Clock, Eraser, Loader2, Pencil, Sparkles, X } from "lucide-react";
-import type { Track, TrackLyrics } from "@/types/studioflow";
+import type { LyricsEngine, Track, TrackLyrics } from "@/types/studioflow";
 import { api } from "@/lib/api";
 import { usePlayer } from "@/context/PlayerContext";
 import { useToast } from "@/context/ToastContext";
@@ -14,6 +14,18 @@ interface AutoDetectLyricsModalProps {
   onClose: () => void;
   onJobQueued?: () => void;
   onLyricsSaved?: () => Promise<void> | void;
+}
+
+const LYRICS_ENGINE_STORAGE_KEY = "studioflow-lyrics-engine";
+
+function readSavedLyricsEngine(): LyricsEngine {
+  if (typeof window === "undefined") return "studio_syllable";
+  try {
+    const saved = window.localStorage.getItem(LYRICS_ENGINE_STORAGE_KEY);
+    return saved === "classic" ? "classic" : "studio_syllable";
+  } catch {
+    return "studio_syllable";
+  }
 }
 
 const LRC_TAG_RE = /\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]/g;
@@ -110,6 +122,16 @@ export function AutoDetectLyricsModal({
   const [savingTextOnly, setSavingTextOnly] = useState(false);
   const [hadInitialLyrics, setHadInitialLyrics] = useState(false);
   const [livePinLabel, setLivePinLabel] = useState<string>("[00:00]");
+  const [lyricsEngine, setLyricsEngine] = useState<LyricsEngine>(readSavedLyricsEngine);
+
+  const selectLyricsEngine = (next: LyricsEngine) => {
+    setLyricsEngine(next);
+    try {
+      window.localStorage.setItem(LYRICS_ENGINE_STORAGE_KEY, next);
+    } catch {
+      // Non-blocking storage write
+    }
+  };
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -257,6 +279,7 @@ export function AutoDetectLyricsModal({
       const res = await api.startLyricsTranscription(track.id, {
         reference_lyrics: trimmed ? trimmed : null,
         strict_reference: Boolean(trimmed),
+        engine: lyricsEngine,
       });
       showToast(res.message, "info");
       onJobQueued?.();
@@ -318,6 +341,74 @@ export function AutoDetectLyricsModal({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="space-y-3 p-5">
+          {/* Dual-Mode AI Lyrics Engine Selector */}
+          <div
+            data-lyrics-engine-selector="true"
+            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]/70 p-2.5"
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                Sync Engine
+              </span>
+              <span className="text-[11px] text-[var(--text-subdued)]">
+                {lyricsEngine === "studio_syllable"
+                  ? "Singing pitch + per-syllable karaoke & chord snap"
+                  : "Fast line-level Whisper + vocal VAD (v1.0.5)"}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled={busy}
+                aria-pressed={lyricsEngine === "studio_syllable"}
+                data-engine-option="studio_syllable"
+                onClick={() => selectLyricsEngine("studio_syllable")}
+                className={`flex flex-col items-start rounded-lg border px-3 py-2 text-left transition-all disabled:opacity-50 ${
+                  lyricsEngine === "studio_syllable"
+                    ? "adaptive-accent-soft border-[var(--accent-border)] shadow-xs"
+                    : "border-transparent bg-[var(--bg-card)]/60 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <div className="flex w-full items-center justify-between gap-1.5">
+                  <span className="text-xs font-bold text-[var(--text-primary)]">
+                    Studio Syllable
+                  </span>
+                  <span className="rounded-full bg-[var(--accent-color)]/15 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-[var(--accent-text)]">
+                    Recommended
+                  </span>
+                </div>
+                <span className="mt-0.5 text-[10px] leading-snug text-[var(--text-secondary)]">
+                  Syllable-exact sync, held notes & local recovery
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                aria-pressed={lyricsEngine === "classic"}
+                data-engine-option="classic"
+                onClick={() => selectLyricsEngine("classic")}
+                className={`flex flex-col items-start rounded-lg border px-3 py-2 text-left transition-all disabled:opacity-50 ${
+                  lyricsEngine === "classic"
+                    ? "adaptive-accent-soft border-[var(--accent-border)] shadow-xs"
+                    : "border-transparent bg-[var(--bg-card)]/60 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <div className="flex w-full items-center justify-between gap-1.5">
+                  <span className="text-xs font-bold text-[var(--text-primary)]">
+                    Classic Sync
+                  </span>
+                  <span className="rounded-full bg-[var(--bg-hover)] px-1.5 py-0.5 text-[9px] font-semibold text-[var(--text-subdued)]">
+                    v1.0.5
+                  </span>
+                </div>
+                <span className="mt-0.5 text-[10px] leading-snug text-[var(--text-secondary)]">
+                  Fast line-level vocal alignment
+                </span>
+              </button>
+            </div>
+          </div>
+
           <div className="flex items-start justify-between gap-3">
             <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
               Add <code className="rounded bg-[var(--bg-elevated)] px-1 py-0.5 text-[11px] text-[var(--text-primary)]">[Intro]</code>,{" "}

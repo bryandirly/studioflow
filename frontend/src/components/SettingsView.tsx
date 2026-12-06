@@ -12,6 +12,7 @@ import {
   Moon,
   RefreshCw,
   RotateCcw,
+  Smartphone,
   Sparkles,
   Sun,
   X,
@@ -39,6 +40,7 @@ import { ToolbarButton } from "@/components/ui/controls";
 interface SettingsViewProps {
   onLibraryFolderChanged?: () => void;
   onLibraryMutated?: () => void;
+  onOpenConnectPhone?: () => void;
 }
 
 const THEME_OPTIONS: Array<{
@@ -102,6 +104,7 @@ const SURFACE_TEXTURE_OPTIONS: Array<{
 export function SettingsView({
   onLibraryFolderChanged,
   onLibraryMutated,
+  onOpenConnectPhone,
 }: SettingsViewProps) {
   const { mode, resolvedTheme, surfaceTexture, setThemeMode, setSurfaceTexture } =
     useTheme();
@@ -439,7 +442,7 @@ export function SettingsView({
 
   const appVersionLabel = desktopInfo?.version
     ? `StudioFlow v${desktopInfo.version}`
-    : "StudioFlow v1.0.5";
+    : "StudioFlow v1.0.6";
 
   const updateSubtext = (() => {
     if (!desktopInfo?.isDesktop) {
@@ -602,6 +605,40 @@ export function SettingsView({
           </div>
         </div>
       </section>
+
+      {/* Section: Mobile Sync */}
+      {onOpenConnectPhone && (
+        <section className="space-y-3">
+          <h2 className="text-xs font-medium text-[var(--text-secondary)]">
+            Mobile Sync
+          </h2>
+          <div className={`rounded-2xl border px-5 py-4 ${cardSurface}`}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="adaptive-accent-soft mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--accent-border)]">
+                  <Smartphone className="h-4 w-4" />
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-[var(--text-primary)]">
+                    StudioFlow Mobile Companion (Android)
+                  </p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                    Pair via QR code over Same Wi-Fi or Remote Tunnel to sync original lossless/HQ audio, syllable lyrics, and chords for permanent offline listening.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenConnectPhone}
+                className="adaptive-accent inline-flex items-center gap-1.5 rounded-full border border-[var(--accent-border)] px-4 py-2 text-xs font-bold shadow-xs transition-transform hover:scale-[1.02]"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                <span>Connect Phone</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
 
       {error && (
         <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-600 dark:text-red-300">

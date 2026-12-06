@@ -23,6 +23,7 @@ from app.routers import (
     sheets,
     stems,
     storage,
+    sync,
     tracks,
 )
 from app.services.cache_manager import (
@@ -73,19 +74,23 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(
     title="StudioFlow API",
     description="Offline-first musician audio player, URL downloader, chords/lyrics, 6-stem mixer, sheet music, and adaptive AI library suite.",
-    version="1.0.5",
+    version="1.0.6",
     lifespan=lifespan,
 )
 
-# Allow Electron desktop loopback server (any port), localhost dev servers, and local LAN Wi-Fi
+# Allow Electron desktop loopback server (any port), Capacitor Android WebView, LAN Wi-Fi, and Cloudflare Quick Tunnels
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:3000",
         "http://127.0.0.1:3000",
+        "https://localhost",
+        "http://localhost",
+        "capacitor://localhost",
+        "ionic://localhost",
         "app://studioflow",
     ],
-    allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1)(:\d+)?|http://(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+):3000|app://.*)$",
+    allow_origin_regex=r"^(https?://(localhost|127\.0\.0\.1)(:\d+)?|https?://(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?|https://[a-z0-9-]+\.trycloudflare\.com|capacitor://.*|app://.*)$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -122,3 +127,5 @@ app.include_router(stems.router, prefix="/api")
 app.include_router(sheets.router, prefix="/api")
 app.include_router(storage.router, prefix="/api")
 app.include_router(library.router, prefix="/api")
+app.include_router(sync.router, prefix="/api")
+app.include_router(sync.connect_router)

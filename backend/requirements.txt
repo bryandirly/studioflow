@@ -140,6 +140,7 @@ spotapi==1.2.8
 spotdl==4.6.0
 spotipy==2.26.0
 spotipyfree==1.9.15
+stable-ts==2.19.1
 starlette==1.10.0
 submitit==1.5.4
 sympy==1.14.0

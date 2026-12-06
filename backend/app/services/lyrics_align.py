@@ -23,7 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 import re
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 import unicodedata
 
 
@@ -105,6 +105,7 @@ class AlignedLyricSegment:
     text: str
     is_instrumental: bool = False
     section_label: Optional[str] = None
+    syllables: Optional[list[dict[str, Any]]] = None
 
 
 def _is_cjk_char(ch: str) -> bool:

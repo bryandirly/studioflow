@@ -82,6 +82,11 @@ const PlaylistModal = dynamic(
   () => import("@/components/PlaylistModal").then((m) => m.PlaylistModal),
   { ssr: false }
 );
+const ConnectPhoneModal = dynamic(
+  () =>
+    import("@/components/ConnectPhoneModal").then((m) => m.ConnectPhoneModal),
+  { ssr: false }
+);
 
 const DEFAULT_LEFT_WIDTH = 280;
 const MIN_LEFT_WIDTH = 200;
@@ -245,6 +250,7 @@ export default function StudioFlowApp() {
   const [editingTrack, setEditingTrack] = useState<Track | null>(null);
   const [dragOverlay, setDragOverlay] = useState<boolean>(false);
   const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
+  const [connectPhoneOpen, setConnectPhoneOpen] = useState<boolean>(false);
   const [playlistModalOpen, setPlaylistModalOpen] = useState<boolean>(false);
   const [editingPlaylist, setEditingPlaylist] = useState<Playlist | null>(null);
   const [pendingTrackForNewPlaylist, setPendingTrackForNewPlaylist] = useState<
@@ -1556,6 +1562,7 @@ export default function StudioFlowApp() {
           setActiveView({ type: "settings" });
         }}
         onOpenImportModal={() => setImportModalOpen(true)}
+        onOpenConnectPhone={() => setConnectPhoneOpen(true)}
         onToggleDownloads={() => toggleRightTab("downloads")}
         onOpenMobileLibrary={() => setMobileLibraryOpen(true)}
         onUploadFiles={handleUploadFiles}
@@ -1741,6 +1748,7 @@ export default function StudioFlowApp() {
           ) : activeView.type === "settings" ? (
             <div className="mb-scroll min-h-0 flex-1 overflow-y-auto">
               <SettingsView
+                onOpenConnectPhone={() => setConnectPhoneOpen(true)}
                 onLibraryFolderChanged={() => {
                   setActiveView({ type: "library" });
                   void Promise.all([
@@ -2366,6 +2374,11 @@ export default function StudioFlowApp() {
         open={importModalOpen}
         onClose={() => setImportModalOpen(false)}
         onSubmitUrl={handleImportUrl}
+      />
+
+      <ConnectPhoneModal
+        open={connectPhoneOpen}
+        onClose={() => setConnectPhoneOpen(false)}
       />
 
       <PlaylistModal

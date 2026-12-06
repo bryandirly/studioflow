@@ -138,7 +138,17 @@ def retry_background_job(job_id: str) -> JobResponse:
         language = payload.get("language")
         reference_lyrics = payload.get("reference_lyrics")
         strict_reference = bool(payload.get("strict_reference", True))
-        task_label = "AI Lyrics Re-Sync" if reference_lyrics else "AI Lyrics Detection"
+        engine = (
+            "classic"
+            if str(payload.get("engine") or "").lower() == "classic"
+            else "studio_syllable"
+        )
+        engine_label = "Classic Sync" if engine == "classic" else "Studio Syllable"
+        task_label = (
+            f"AI Lyrics Re-Sync ({engine_label})"
+            if reference_lyrics
+            else f"AI Lyrics ({engine_label})"
+        )
         from app.services.whisper_lyrics import run_whisper_transcription_job
 
         new_job_id = create_job(
@@ -153,6 +163,7 @@ def retry_background_job(job_id: str) -> JobResponse:
                 "language": language,
                 "reference_lyrics": reference_lyrics,
                 "strict_reference": strict_reference,
+                "engine": engine,
             },
         )
         submit_job(
@@ -163,6 +174,7 @@ def retry_background_job(job_id: str) -> JobResponse:
             language,
             reference_lyrics,
             strict_reference,
+            engine=engine,
         )
 
     elif job_type == "separate_stems":
