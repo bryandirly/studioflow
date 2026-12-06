@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub Release tag to attach APK to (e.g. v1.0.6)"
+        description: "Optional GitHub Release tag to attach APK to (e.g. v1.0.7)"
         required: false
         default: ""
 
@@ -34,11 +34,12 @@ jobs:
           distribution: "temurin"
           java-version: "21"
 
-      - name: Install frontend dependencies & build Next.js static export
+      - name: Install frontend dependencies & build mobile-only Next.js export
         working-directory: frontend
         run: |
           npm ci
-          npm run build
+          NEXT_PUBLIC_STUDIOFLOW_MOBILE_APK=1 npm run build
+          node ../mobile/prepare-mobile-web.mjs
 
       - name: Generate & configure Capacitor Android project
         working-directory: frontend

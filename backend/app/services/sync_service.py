@@ -33,7 +33,7 @@ from app.services.lyrics import row_to_track_lyrics
 
 logger = logging.getLogger("studioflow.sync")
 
-APP_VERSION = "1.0.6"
+APP_VERSION = "1.0.7"
 MOBILE_COVER_MAX_DIM = 320
 MOBILE_COVER_JPEG_QUALITY = 82
 

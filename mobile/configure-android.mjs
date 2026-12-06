@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 /**
- * StudioFlow v1.0.6 — Cloud Android Project Configurator.
+ * StudioFlow v1.0.7 — Cloud Android Project Configurator.
  * Executed automatically inside GitHub Actions after `npx cap add android`:
  *  - Sets versionName / versionCode from package.json
  *  - Installs StudioFlow app launcher icons from electron/assets/icon.png
  *  - Enables LAN cleartext sync, `studioflow://pair` deep-link intent-filter,
  *    and Android Foreground Media Playback Service permissions
  *  - Generates native `MediaPlaybackService.java` + `StudioFlowMediaPlugin.java`
- *    and registers the plugin inside `MainActivity.java` so offline music never
- *    pauses when the Android screen turns off or the app is backgrounded.
+ *    and configures `MainActivity.java` with deterministic `WindowInsetsCompat`
+ *    system-bar & cutout padding (Android 10–16 / HyperOS edge-to-edge safe)
+ *    plus dynamic Dark/Light status & navigation bar appearance sync.
  */
 
 import fs from "fs";
@@ -34,8 +35,8 @@ if (!fs.existsSync(manifestPath)) {
 
 // 1. Sync versionName / versionCode from root package.json
 const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
-const versionName = String(rootPkg.version || "1.0.6").replace(/^v/i, "");
-const [maj = 1, min = 0, pat = 6] = versionName.split(".").map((n) => parseInt(n, 10) || 0);
+const versionName = String(rootPkg.version || "1.0.7").replace(/^v/i, "");
+const [maj = 1, min = 0, pat = 7] = versionName.split(".").map((n) => parseInt(n, 10) || 0);
 const versionCode = maj * 10000 + min * 100 + pat;
 
 if (fs.existsSync(buildGradlePath)) {
@@ -282,6 +283,7 @@ public class MediaPlaybackService extends Service {
 
 const mediaPluginJava = `package com.studioflow.mobile;
 
+import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
@@ -344,12 +346,36 @@ public class StudioFlowMediaPlugin extends Plugin {
         }
         call.resolve();
     }
+
+    @PluginMethod
+    public void setSystemBarAppearance(PluginCall call) {
+        final String bgColor = call.getString("backgroundColor", "#121212");
+        final boolean isLight = Boolean.TRUE.equals(call.getBoolean("isLight", false));
+        final Activity act = getActivity();
+        if (act instanceof MainActivity) {
+            act.runOnUiThread(() -> {
+                ((MainActivity) act).applySystemBarAppearance(bgColor, isLight);
+                call.resolve();
+            });
+            return;
+        }
+        call.resolve();
+    }
 }
 `;
 
 const mainActivityJava = `package com.studioflow.mobile;
 
+import android.graphics.Color;
 import android.os.Bundle;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -357,6 +383,73 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(StudioFlowMediaPlugin.class);
         super.onCreate(savedInstanceState);
+        setupSafeSystemBarInsets();
+        applySystemBarAppearance("#121212", false);
+    }
+
+    private void setupSafeSystemBarInsets() {
+        Window window = getWindow();
+        if (window == null) return;
+        View decorView = window.getDecorView();
+
+        // Deterministic native inset handling across Android 10-16 (including Android 15/16 edge-to-edge)
+        ViewCompat.setOnApplyWindowInsetsListener(decorView, (v, insets) -> {
+            Insets systemBars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+            );
+            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            boolean imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime());
+
+            v.setPadding(
+                systemBars.left,
+                systemBars.top,
+                systemBars.right,
+                imeVisible ? Math.max(systemBars.bottom, ime.bottom) : systemBars.bottom
+            );
+
+            // Zero out system bar / cutout insets passed down to Chromium WebView so there is never
+            // double padding, without returning CONSUMED (which breaks Chromium inset updates).
+            return new WindowInsetsCompat.Builder(insets)
+                .setInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout(),
+                    Insets.of(0, 0, 0, 0)
+                )
+                .build();
+        });
+        ViewCompat.requestApplyInsets(decorView);
+    }
+
+    @SuppressWarnings("deprecation")
+    public void applySystemBarAppearance(String hexColor, boolean isLight) {
+        Window window = getWindow();
+        if (window == null) return;
+
+        int parsedColor;
+        try {
+            parsedColor = Color.parseColor(hexColor);
+        } catch (Exception ignored) {
+            parsedColor = isLight ? Color.parseColor("#EFECE6") : Color.parseColor("#121212");
+        }
+
+        View decorView = window.getDecorView();
+        decorView.setBackgroundColor(parsedColor);
+        View contentView = findViewById(android.R.id.content);
+        if (contentView != null) {
+            contentView.setBackgroundColor(parsedColor);
+        }
+
+        try {
+            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            window.setStatusBarColor(parsedColor);
+            window.setNavigationBarColor(parsedColor);
+        } catch (Exception ignored) {
+        }
+
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decorView);
+        if (controller != null) {
+            controller.setAppearanceLightStatusBars(isLight);
+            controller.setAppearanceLightNavigationBars(isLight);
+        }
     }
 
     @Override

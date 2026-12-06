@@ -3,20 +3,24 @@ import type { CapacitorConfig } from "@capacitor/cli";
 const config: CapacitorConfig = {
   appId: "com.studioflow.mobile",
   appName: "StudioFlow",
-  webDir: "out",
+  webDir: "out-mobile",
   server: {
     androidScheme: "https",
     cleartext: true,
   },
   android: {
     allowMixedContent: true,
-    backgroundColor: "#0B0B0D",
+    backgroundColor: "#121212",
   },
   plugins: {
-    StatusBar: {
-      overlaysWebView: true,
+    SystemBars: {
+      insetsHandling: "disable",
       style: "DARK",
-      backgroundColor: "#0B0B0D",
+    },
+    StatusBar: {
+      overlaysWebView: false,
+      style: "DARK",
+      backgroundColor: "#121212",
     },
   },
 };

@@ -1,9 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import { ThemeProvider } from "@/context/ThemeContext";
-import { ToastProvider } from "@/context/ToastContext";
-import { ShortcutsProvider } from "@/context/ShortcutsContext";
-import { PlayerProvider } from "@/context/PlayerContext";
 import "./globals.css";
 
 const figtree = localFont({
@@ -37,20 +34,16 @@ export const viewport: Viewport = {
   initialScale: 1,
   maximumScale: 1,
   viewportFit: "cover",
-  themeColor: "#0B0B0D",
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#121212" },
+    { media: "(prefers-color-scheme: light)", color: "#EFECE6" },
+  ],
 };
 
-// Synchronous pre-hydration script to prevent theme/texture flash and route Capacitor Android directly to /mobile/
+// Synchronous pre-hydration script to prevent Light/Dark and surface texture flash
 const THEME_INIT_SCRIPT = `
 (function() {
   try {
-    if (window.Capacitor && typeof window.Capacitor.isNativePlatform === 'function' && window.Capacitor.isNativePlatform()) {
-      var p = window.location.pathname || '/';
-      if (p === '/' || p === '/index.html') {
-        window.location.replace('/mobile/' + (window.location.search || ''));
-        return;
-      }
-    }
     var saved = localStorage.getItem('studioflow-theme');
     var mode = (saved === 'light' || saved === 'dark' || saved === 'system') ? saved : 'system';
     var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -83,13 +76,7 @@ export default function RootLayout({
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body className="overflow-x-hidden bg-[var(--bg-base)] font-sans text-[var(--text-primary)] antialiased">
-        <ThemeProvider>
-          <ToastProvider>
-            <ShortcutsProvider>
-              <PlayerProvider>{children}</PlayerProvider>
-            </ShortcutsProvider>
-          </ToastProvider>
-        </ThemeProvider>
+        <ThemeProvider>{children}</ThemeProvider>
       </body>
     </html>
   );

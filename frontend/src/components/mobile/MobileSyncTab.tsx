@@ -5,20 +5,19 @@ import jsQR from "jsqr";
 import {
   Camera,
   CheckCircle2,
+  ChevronRight,
   CloudDownload,
   HardDrive,
   Laptop,
   Link2,
   Loader2,
   RefreshCw,
-  Trash2,
   Unlink,
   X,
 } from "lucide-react";
 import type {
   DeltaSyncPreview,
   MobileLibraryState,
-  MobileTrack,
   PairingConfig,
   SyncProgressState,
 } from "@/lib/mobile/types";
@@ -27,6 +26,7 @@ import { parsePairingInput } from "@/lib/mobile/syncClient";
 
 interface MobileSyncTabProps {
   pairing: PairingConfig | null;
+  connectionStatus: "connected" | "offline" | "unpaired";
   library: MobileLibraryState;
   deltaPreview: DeltaSyncPreview | null;
   checkingDelta: boolean;
@@ -37,12 +37,11 @@ interface MobileSyncTabProps {
   onCheckDelta: () => Promise<void>;
   onStartSync: () => Promise<void>;
   onCancelSync: () => void;
-  onDeleteTrackAudio: (track: MobileTrack) => Promise<void>;
-  onClearAllAudio: () => Promise<void>;
+  onOpenSettings: () => void;
 }
 
 function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0.0 MB";
   const mb = bytes / (1024 * 1024);
   if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
   return `${mb.toFixed(1)} MB`;
@@ -50,6 +49,7 @@ function formatBytes(bytes: number): string {
 
 export function MobileSyncTab({
   pairing,
+  connectionStatus,
   library,
   deltaPreview,
   checkingDelta,
@@ -60,14 +60,12 @@ export function MobileSyncTab({
   onCheckDelta,
   onStartSync,
   onCancelSync,
-  onDeleteTrackAudio,
-  onClearAllAudio,
+  onOpenSettings,
 }: MobileSyncTabProps) {
   const [manualLink, setManualLink] = useState("");
   const [pairingBusy, setPairingBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
-  const [manageStorageOpen, setManageStorageOpen] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -91,7 +89,7 @@ export function MobileSyncTab({
       const parsed = parsePairingInput(raw);
       if (!parsed) {
         setLocalError(
-          "Could not recognize pairing link. Paste the URL copied from StudioFlow Desktop."
+          "Could not recognize pairing link. Copy the link from StudioFlow Desktop → Connect Phone."
         );
         return;
       }
@@ -111,7 +109,7 @@ export function MobileSyncTab({
     [onPair]
   );
 
-  // Built-in QR scanner using native getUserMedia + jsQR (zero flaky Gradle plugins!)
+  // Built-in QR scanner using native getUserMedia + jsQR
   useEffect(() => {
     if (!scannerOpen) return;
     let active = true;
@@ -169,7 +167,7 @@ export function MobileSyncTab({
     };
   }, [scannerOpen, stopCamera, handleParsedPairing]);
 
-  const downloadedTracks = library.tracks.filter((t) => t.is_downloaded);
+  const downloadedCount = library.tracks.filter((t) => t.is_downloaded).length;
   const usedBytes = getDownloadedStorageBytes(library.tracks);
   const progressPct =
     syncProgress.totalCount > 0
@@ -179,51 +177,79 @@ export function MobileSyncTab({
         )
       : 0;
 
+  const statusMeta =
+    connectionStatus === "connected"
+      ? {
+          label: "Connected",
+          dotClass: "bg-emerald-500",
+          textClass: "text-emerald-500",
+        }
+      : connectionStatus === "offline"
+        ? {
+            label: "Offline",
+            dotClass: "bg-amber-500",
+            textClass: "text-amber-500",
+          }
+        : {
+            label: "Not Paired",
+            dotClass: "bg-[var(--text-subdued)]",
+            textClass: "text-[var(--text-secondary)]",
+          };
+
   return (
-    <div className="space-y-4 px-4 pb-6 pt-3">
-      {/* Pairing Status Card */}
-      <section className="rounded-2xl border border-white/10 bg-[#14151A] p-4">
+    <div data-mobile-sync-tab="true" className="space-y-4 px-4 pb-8 pt-2">
+      {/* 1. Paired Laptop Status & QR / Paste Pairing Card */}
+      <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4">
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-sky-500/15 text-sky-400">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-primary)]">
               <Laptop className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <p className="text-sm font-bold text-white">
-                {pairing
-                  ? pairing.serverName || library.server_name || "Paired Desktop"
-                  : "Not Paired Yet"}
-              </p>
-              <p className="truncate text-xs text-zinc-400">
+              <div className="flex items-center gap-2">
+                <p className="truncate text-sm font-extrabold text-[var(--text-primary)]">
+                  {pairing
+                    ? pairing.serverName || library.server_name || "Paired PC"
+                    : "Pair with StudioFlow PC"}
+                </p>
+              </div>
+              <p className="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
                 {pairing
                   ? pairing.host
-                  : "Scan the QR code in StudioFlow Desktop → Connect Phone"}
+                  : "Open Connect Phone on StudioFlow Desktop"}
               </p>
             </div>
           </div>
 
-          {pairing && (
-            <button
-              type="button"
-              onClick={() => void onUnpair()}
-              aria-label="Unpair laptop"
-              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/5 text-zinc-400 active:bg-white/10"
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-elevated)] px-2.5 py-1 text-[11px] font-bold ${statusMeta.textClass}`}
             >
-              <Unlink className="h-4 w-4" />
-            </button>
-          )}
+              <span className={`h-2 w-2 rounded-full ${statusMeta.dotClass}`} />
+              {statusMeta.label}
+            </span>
+            {pairing && (
+              <button
+                type="button"
+                onClick={() => void onUnpair()}
+                aria-label="Unpair laptop"
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-secondary)] active:scale-95"
+              >
+                <Unlink className="h-4 w-4" />
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Pair / Re-pair Controls */}
         <div className="mt-4 space-y-2.5">
           <button
             type="button"
             disabled={pairingBusy}
             onClick={() => setScannerOpen(true)}
-            className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-white px-4 text-sm font-bold text-black active:scale-[0.99] disabled:opacity-50"
+            className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full bg-[var(--pill-primary-bg)] px-4 text-sm font-bold text-[var(--pill-primary-fg)] active:scale-[0.99] disabled:opacity-50"
           >
             <Camera className="h-4 w-4" />
-            <span>{pairing ? "Scan New QR Code" : "Scan QR Code from Laptop"}</span>
+            <span>{pairing ? "Scan New QR Code" : "Scan QR Code"}</span>
           </button>
 
           <form
@@ -233,21 +259,21 @@ export function MobileSyncTab({
             }}
             className="flex items-center gap-2"
           >
-            <div className="flex min-h-[44px] flex-1 items-center gap-2 rounded-xl border border-white/10 bg-black/40 px-3">
-              <Link2 className="h-4 w-4 shrink-0 text-zinc-400" />
+            <div className="flex min-h-[44px] flex-1 items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3">
+              <Link2 className="h-4 w-4 shrink-0 text-[var(--text-subdued)]" />
               <input
                 type="text"
                 value={manualLink}
                 onChange={(e) => setManualLink(e.target.value)}
-                placeholder="Or paste pairing link..."
+                placeholder="Paste pairing link..."
                 aria-label="Paste pairing link"
-                className="w-full min-w-0 bg-transparent text-xs text-white placeholder-zinc-500 outline-none"
+                className="w-full min-w-0 bg-transparent text-xs text-[var(--text-primary)] placeholder-[var(--text-subdued)] outline-none"
               />
             </div>
             <button
               type="submit"
               disabled={!manualLink.trim() || pairingBusy}
-              className="min-h-[44px] shrink-0 rounded-xl bg-white/12 px-4 text-xs font-bold text-white disabled:opacity-40"
+              className="min-h-[44px] shrink-0 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-4 text-xs font-bold text-[var(--text-primary)] disabled:opacity-40"
             >
               {pairingBusy ? "..." : "Pair"}
             </button>
@@ -255,28 +281,30 @@ export function MobileSyncTab({
         </div>
 
         {(localError || syncError) && (
-          <div className="mt-3 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+          <div className="mt-3 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-500">
             {localError || syncError}
           </div>
         )}
       </section>
 
-      {/* 1-Button Delta Sync Card */}
+      {/* 2. 1-Button Check & Sync from PC */}
       {pairing && (
-        <section className="rounded-2xl border border-white/10 bg-[#14151A] p-4">
+        <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-bold text-white">Offline Library Sync</h3>
-              <p className="text-xs text-zinc-400">
-                Original lossless / HQ audio — zero compression
+              <h3 className="text-sm font-extrabold text-[var(--text-primary)]">
+                Offline Library Sync
+              </h3>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Exact original audio · Zero compression
               </p>
             </div>
             <button
               type="button"
               disabled={checkingDelta || syncProgress.running}
               onClick={() => void onCheckDelta()}
-              aria-label="Refresh changes from laptop"
-              className="flex h-10 w-10 items-center justify-center rounded-full bg-white/8 text-zinc-200 disabled:opacity-40"
+              aria-label="Check for updates from PC"
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] disabled:opacity-40"
             >
               <RefreshCw
                 className={`h-4 w-4 ${checkingDelta ? "animate-spin" : ""}`}
@@ -284,20 +312,22 @@ export function MobileSyncTab({
             </button>
           </div>
 
-          <div className="mt-3 rounded-xl border border-white/8 bg-black/35 px-3.5 py-3 text-xs text-zinc-300">
+          <div className="mt-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3.5 py-3 text-xs text-[var(--text-secondary)]">
             {checkingDelta ? (
               <span className="inline-flex items-center gap-2">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
-                Checking laptop for new songs, lyrics & chords...
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--text-primary)]" />
+                Checking PC for new songs, lyrics, chords &amp; playlists...
               </span>
             ) : deltaPreview ? (
               deltaPreview.tracksNeedingAudio.length > 0 ||
               deltaPreview.updatedMetadataCount > 0 ||
               deltaPreview.deletedTracksCount > 0 ? (
                 <span>
-                  <strong className="text-white">
+                  <strong className="text-[var(--text-primary)]">
                     {deltaPreview.tracksNeedingAudio.length} new{" "}
-                    {deltaPreview.tracksNeedingAudio.length === 1 ? "song" : "songs"}
+                    {deltaPreview.tracksNeedingAudio.length === 1
+                      ? "song"
+                      : "songs"}
                   </strong>{" "}
                   ({formatBytes(deltaPreview.downloadBytes)})
                   {deltaPreview.updatedMetadataCount > 0
@@ -306,39 +336,41 @@ export function MobileSyncTab({
                   {deltaPreview.deletedTracksCount > 0
                     ? `, ${deltaPreview.deletedTracksCount} removed`
                     : ""}{" "}
-                  — tap Sync Now to save offline.
+                  ready to save offline.
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-500">
                   <CheckCircle2 className="h-4 w-4" />
-                  All {library.tracks.length} songs are up to date offline!
+                  All {library.tracks.length} songs are up to date offline.
                 </span>
               )
             ) : (
-              <span>Tap Check / Sync to fetch updates from your laptop.</span>
+              <span>
+                Tap below to check changes and sync songs, chords &amp; lyrics to your phone.
+              </span>
             )}
           </div>
 
           {syncProgress.running ? (
             <div className="mt-3 space-y-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="truncate font-semibold text-white">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="truncate font-semibold text-[var(--text-primary)]">
                   {syncProgress.message}
                 </span>
-                <span className="shrink-0 tabular-nums text-zinc-400">
+                <span className="shrink-0 tabular-nums text-[var(--text-secondary)]">
                   {progressPct}%
                 </span>
               </div>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-white/12">
+              <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
                 <div
-                  className="h-full rounded-full bg-sky-400 transition-all duration-200"
+                  className="h-full rounded-full bg-emerald-500 transition-all duration-200"
                   style={{ width: `${Math.max(4, progressPct)}%` }}
                 />
               </div>
               <button
                 type="button"
                 onClick={onCancelSync}
-                className="min-h-[44px] w-full rounded-full border border-white/15 bg-white/5 text-xs font-bold text-zinc-200"
+                className="min-h-[44px] w-full rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] text-xs font-bold text-[var(--text-primary)]"
               >
                 Cancel Sync
               </button>
@@ -348,88 +380,41 @@ export function MobileSyncTab({
               type="button"
               disabled={checkingDelta}
               onClick={() => void onStartSync()}
-              className="mt-3 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full bg-sky-500 px-4 text-sm font-bold text-white shadow-lg active:scale-[0.99] disabled:opacity-50"
+              className="mt-3 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full bg-emerald-500 px-4 text-sm font-extrabold text-black shadow-md active:scale-[0.99] disabled:opacity-50"
             >
               <CloudDownload className="h-4.5 w-4.5" />
-              <span>Sync Now</span>
+              <span>Check &amp; Sync from PC</span>
             </button>
           )}
         </section>
       )}
 
-      {/* Manage Phone Storage Card */}
-      <section className="rounded-2xl border border-white/10 bg-[#14151A] p-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
-              <HardDrive className="h-5 w-5" />
-            </div>
-            <div>
-              <p className="text-sm font-bold text-white">Manage Phone Storage</p>
-              <p className="text-xs text-zinc-400">
-                {downloadedTracks.length} offline{" "}
-                {downloadedTracks.length === 1 ? "song" : "songs"} ·{" "}
-                {formatBytes(usedBytes)} on phone
-              </p>
-            </div>
+      {/* 3. Compact Phone Storage Shortcut -> Settings */}
+      <button
+        type="button"
+        onClick={onOpenSettings}
+        className="flex w-full items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-3.5 text-left active:scale-[0.99]"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-primary)]">
+            <HardDrive className="h-5 w-5" />
           </div>
-
-          <button
-            type="button"
-            onClick={() => setManageStorageOpen((v) => !v)}
-            className="min-h-[38px] rounded-full border border-white/12 bg-white/5 px-3.5 text-xs font-semibold text-white"
-          >
-            {manageStorageOpen ? "Hide" : "Manage"}
-          </button>
-        </div>
-
-        {manageStorageOpen && (
-          <div className="mt-3 space-y-2.5 border-t border-white/8 pt-3">
-            <p className="text-[11px] leading-relaxed text-zinc-400">
-              Removing files here frees space on your phone only — your laptop library is never modified.
+          <div className="min-w-0">
+            <p className="text-sm font-bold text-[var(--text-primary)]">
+              Phone Storage
             </p>
-            {downloadedTracks.length > 0 && (
-              <button
-                type="button"
-                onClick={() => void onClearAllAudio()}
-                className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-xl border border-red-500/30 bg-red-500/10 text-xs font-bold text-red-300"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>Remove All Downloaded Audio on Phone</span>
-              </button>
-            )}
-            <div className="max-h-64 space-y-1.5 overflow-y-auto">
-              {downloadedTracks.map((t) => (
-                <div
-                  key={t.id}
-                  className="flex items-center justify-between gap-2 rounded-xl bg-black/35 px-3 py-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-semibold text-white">
-                      {t.title}
-                    </p>
-                    <p className="truncate text-[11px] text-zinc-400">
-                      {t.artist} · {formatBytes(t.downloaded_size_bytes || t.audio_size_bytes)}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void onDeleteTrackAudio(t)}
-                    aria-label={`Remove offline audio for ${t.title}`}
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/8 text-zinc-300 active:bg-red-500/20 active:text-red-300"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
+            <p className="truncate text-xs tabular-nums text-[var(--text-secondary)]">
+              {formatBytes(usedBytes)} · {downloadedCount}{" "}
+              {downloadedCount === 1 ? "song" : "songs"} offline
+            </p>
           </div>
-        )}
-      </section>
+        </div>
+        <ChevronRight className="h-4.5 w-4.5 shrink-0 text-[var(--text-subdued)]" />
+      </button>
 
       {/* Camera QR Scanner Modal Overlay */}
       {scannerOpen && (
-        <div className="fixed inset-0 z-[100] flex flex-col bg-black text-white">
+        <div className="fixed inset-0 z-[110] flex flex-col bg-black text-white">
           <div
             className="flex items-center justify-between px-4 py-3"
             style={{ paddingTop: "max(12px, env(safe-area-inset-top))" }}

@@ -450,3 +450,53 @@ export function getDownloadedStorageBytes(tracks: MobileTrack[]): number {
   }
   return total;
 }
+
+/**
+ * Clear cached 320x320 album cover thumbnails on the phone ONLY (keeps offline audio intact).
+ */
+export async function clearMobileCoverCache(
+  library: MobileLibraryState
+): Promise<MobileLibraryState> {
+  if (isNativeMobile()) {
+    for (const track of library.tracks) {
+      if (!track.local_cover_path) continue;
+      try {
+        await Filesystem.deleteFile({
+          path: `${NATIVE_COVERS_DIR}/${track.id}.jpg`,
+          directory: Directory.Data,
+        });
+      } catch {
+        // Ignore already removed covers
+      }
+    }
+  } else {
+    for (const [key, objUrl] of Array.from(webObjectUrlCache.entries())) {
+      if (key.startsWith("cover:")) {
+        URL.revokeObjectURL(objUrl);
+        webObjectUrlCache.delete(key);
+      }
+    }
+    try {
+      const db = await openWebIdb();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(IDB_COVER_STORE, "readwrite");
+        tx.objectStore(IDB_COVER_STORE).clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+    } catch {
+      // Ignore IDB clear failure
+    }
+  }
+
+  const nextLib: MobileLibraryState = {
+    ...library,
+    tracks: library.tracks.map((t) => ({
+      ...t,
+      local_cover_path: null,
+    })),
+  };
+  await saveMobileLibrary(nextLib);
+  return nextLib;
+}

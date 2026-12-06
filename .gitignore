@@ -31,6 +31,7 @@ node_modules/
 frontend/node_modules/
 frontend/.next/
 frontend/out/
+frontend/out-mobile/
 out/
 electron/node_modules/
 electron/dist/

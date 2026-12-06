@@ -1,4 +1,5 @@
 import { Capacitor, registerPlugin } from "@capacitor/core";
+import { StatusBar, Style } from "@capacitor/status-bar";
 
 interface StudioFlowMediaNativePlugin {
   updateNowPlaying(opts: {
@@ -8,6 +9,10 @@ interface StudioFlowMediaNativePlugin {
     isPlaying: boolean;
   }): Promise<void>;
   stopService(): Promise<void>;
+  setSystemBarAppearance(opts: {
+    backgroundColor: string;
+    isLight: boolean;
+  }): Promise<void>;
   addListener(
     eventName: "mediaAction",
     listenerFunc: (event: { action: "play" | "pause" | "next" | "prev" }) => void
@@ -99,5 +104,34 @@ export function syncMobileMediaMetadata(opts: {
 export function stopMobileMediaService(): void {
   if (NativeMedia) {
     void NativeMedia.stopService().catch(() => {});
+  }
+}
+
+/**
+ * Synchronize Android status bar, navigation bar, icon contrast, and browser theme-color
+ * with StudioFlow Mobile's active Dark (#121212) or warm Light (#EFECE6) theme.
+ */
+export function syncMobileSystemBars(resolvedTheme: "light" | "dark"): void {
+  const isLight = resolvedTheme === "light";
+  const backgroundColor = isLight ? "#EFECE6" : "#121212";
+
+  if (typeof document !== "undefined") {
+    let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (!meta) {
+      meta = document.createElement("meta");
+      meta.name = "theme-color";
+      document.head.appendChild(meta);
+    }
+    meta.content = backgroundColor;
+  }
+
+  if (!Capacitor.isNativePlatform()) return;
+
+  void StatusBar.setOverlaysWebView({ overlay: false }).catch(() => {});
+  void StatusBar.setBackgroundColor({ color: backgroundColor }).catch(() => {});
+  void StatusBar.setStyle({ style: isLight ? Style.Light : Style.Dark }).catch(() => {});
+
+  if (NativeMedia) {
+    void NativeMedia.setSystemBarAppearance({ backgroundColor, isLight }).catch(() => {});
   }
 }
