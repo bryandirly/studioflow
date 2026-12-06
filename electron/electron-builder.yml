@@ -15,6 +15,7 @@ files:
   - main.js
   - preload.js
   - backendManager.js
+  - syncManager.js
   - updater.js
   - splash.html
   - assets/icon.ico
