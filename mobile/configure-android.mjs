@@ -1,20 +1,18 @@
 #!/usr/bin/env node
 /**
- * StudioFlow v1.0.9 — Cloud Android Project Configurator.
+ * StudioFlow v1.0.10 — Cloud Android Project Configurator.
  * Executed automatically inside GitHub Actions after `npx cap add android`:
- *  - Sets versionName / versionCode from package.json
+ *  - Sets deterministic monotonic versionCode (`major*10000 + minor*100 + patch`) & versionName
+ *  - Configures Gradle `signingConfigs.release` from environment variables (permanent release keystore)
  *  - Adds `androidx.media:media:1.7.0` for native MediaSessionCompat & MediaStyle notifications
- *  - Installs StudioFlow app launcher icons from electron/assets/icon.png
- *  - Generates monochrome `ic_stat_studioflow.xml` small notification icon & crisp white
- *    media action vector drawables (`ic_notif_*`)
- *  - Generates `res/xml/network_security_config.xml` + enables cleartext LAN sync,
- *    `studioflow://pair` deep-link intent-filter, Foreground Media Playback permissions,
- *    and `android:stopWithTask="false"` on MediaPlaybackService so `onTaskRemoved()` fires reliably
- *  - Generates native `MediaPlaybackService.java` (START_NOT_STICKY + clean `onTaskRemoved`
- *    dismissal, 512x512 center-cropped album art bitmap for Android 13–16 adaptive blurred card,
- *    monochrome small icon, interactive lockscreen seekbar, Like & Shuffle CustomActions),
- *    `StudioFlowMediaPlugin.java`, and `MainActivity.java` (split top/bottom SystemBarSplitDrawable
- *    so cover-adaptive status bar tint NEVER leaks behind the Android bottom gesture bar).
+ *  - Installs StudioFlow app launcher icons + 9 crisp monochrome notification/media vector drawables
+ *  - Generates `res/xml/network_security_config.xml` & `res/xml/file_paths.xml` (for FileProvider APK install)
+ *  - Patches `AndroidManifest.xml` (LAN cleartext, `REQUEST_INSTALL_PACKAGES`, `studioflow://pair` deep-link,
+ *    and `MediaPlaybackService` with `android:stopWithTask="false"`)
+ *  - Generates `MediaPlaybackService.java`, `StudioFlowMediaPlugin.java`, `MobileUpdaterPlugin.java`
+ *    (Path A instant SHA-256 verified OTA Web Bundle update with crash-safe auto-rollback +
+ *     Path B in-app APK download & native FileProvider installer), and `MainActivity.java`
+ *    (split top/bottom SystemBarSplitDrawable + `AudioManager.STREAM_MUSIC` + OTA boot watchdog).
  */
 
 import fs from "fs";
@@ -35,30 +33,57 @@ const manifestPath = path.join(appDir, "src", "main", "AndroidManifest.xml");
 const buildGradlePath = path.join(appDir, "build.gradle");
 const iconSrc = path.join(repoRoot, "electron", "assets", "icon.png");
 
+const MOBILE_NATIVE_VERSION = 2;
+
 if (!fs.existsSync(manifestPath)) {
   console.error(`Android project not found at ${androidRoot}. Run 'npx cap add android' first.`);
   process.exit(1);
 }
 
-// 1. Sync versionName / versionCode & add androidx.media:media dependency in app/build.gradle
+// 1. Sync deterministic monotonic versionCode / versionName, release signingConfig, & androidx.media dependency
 const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
-const versionName = String(rootPkg.version || "1.0.9").replace(/^v/i, "");
-const [maj = 1, min = 0, pat = 9] = versionName.split(".").map((n) => parseInt(n, 10) || 0);
+const versionName = String(rootPkg.version || "1.0.10").replace(/^v/i, "");
+const [maj = 1, min = 0, pat = 10] = versionName.split(".").map((n) => parseInt(n, 10) || 0);
 const versionCode = maj * 10000 + min * 100 + pat;
 
 if (fs.existsSync(buildGradlePath)) {
   let gradle = fs.readFileSync(buildGradlePath, "utf8");
   gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
   gradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${versionName}"`);
+
+  if (!gradle.includes("signingConfigs")) {
+    const signingBlock = `    signingConfigs {
+        release {
+            def ksPath = System.getenv("KEYSTORE_FILE")
+            if (ksPath != null && !ksPath.trim().isEmpty()) {
+                storeFile file(ksPath)
+                storePassword System.getenv("KEYSTORE_PASSWORD") ?: ""
+                keyAlias System.getenv("KEY_ALIAS") ?: "studioflow"
+                keyPassword System.getenv("KEY_PASSWORD") ?: ""
+            }
+        }
+    }
+    buildTypes {`;
+    gradle = gradle.replace(/buildTypes\s*\{/, signingBlock);
+  }
+
+  if (!gradle.includes("signingConfig signingConfigs.release")) {
+    gradle = gradle.replace(
+      /(buildTypes\s*\{\s*release\s*\{)/,
+      `$1\n            if (System.getenv("KEYSTORE_FILE")) {\n                signingConfig signingConfigs.release\n            }`
+    );
+  }
+
   if (!gradle.includes("androidx.media:media:")) {
     gradle = gradle.replace(
       /dependencies\s*\{/,
       `dependencies {\n    implementation "androidx.media:media:1.7.0"`
     );
   }
+
   fs.writeFileSync(buildGradlePath, gradle, "utf8");
   console.log(
-    `[StudioFlow Android] Set versionName=${versionName}, versionCode=${versionCode}, added androidx.media:media:1.7.0`
+    `[StudioFlow Android] Set versionName=${versionName}, versionCode=${versionCode}, nativeVersion=${MOBILE_NATIVE_VERSION}, signingConfigs.release & androidx.media:media:1.7.0`
   );
 }
 
@@ -91,7 +116,6 @@ if (fs.existsSync(iconSrc)) {
 // 2b. Generate crisp monochrome notification small icon & Spotify-style media action vectors
 fs.mkdirSync(drawableResDir, { recursive: true });
 const vectorDrawables = {
-  // Clean white-on-transparent StudioFlow wave + eighth-note silhouette for status bar & media badge
   "ic_stat_studioflow.xml": `<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
@@ -206,7 +230,7 @@ console.log(
   `[StudioFlow Android] Wrote ${Object.keys(vectorDrawables).length} monochrome notification & media vector drawables.`
 );
 
-// 3. Write res/xml/network_security_config.xml permitting LAN cleartext HTTP cleanly
+// 3. Write res/xml/network_security_config.xml & res/xml/file_paths.xml (FileProvider for in-app APK install)
 fs.mkdirSync(xmlResDir, { recursive: true });
 const networkSecurityXml = `<?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
@@ -218,9 +242,19 @@ const networkSecurityXml = `<?xml version="1.0" encoding="utf-8"?>
 </network-security-config>
 `;
 fs.writeFileSync(path.join(xmlResDir, "network_security_config.xml"), networkSecurityXml, "utf8");
-console.log("[StudioFlow Android] Wrote res/xml/network_security_config.xml.");
 
-// 4. Patch AndroidManifest.xml (permissions, cleartext LAN, networkSecurityConfig, deep-link, MediaPlaybackService)
+const filePathsXml = `<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-path name="my_images" path="." />
+    <external-cache-path name="apk_updates" path="." />
+    <cache-path name="internal_updates" path="." />
+    <files-path name="files_root" path="." />
+</paths>
+`;
+fs.writeFileSync(path.join(xmlResDir, "file_paths.xml"), filePathsXml, "utf8");
+console.log("[StudioFlow Android] Wrote res/xml/network_security_config.xml and res/xml/file_paths.xml.");
+
+// 4. Patch AndroidManifest.xml (permissions including REQUEST_INSTALL_PACKAGES, cleartext LAN, deep-link, MediaPlaybackService)
 let manifest = fs.readFileSync(manifestPath, "utf8");
 
 const requiredPermissions = [
@@ -231,6 +265,7 @@ const requiredPermissions = [
   "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
   "android.permission.POST_NOTIFICATIONS",
   "android.permission.CAMERA",
+  "android.permission.REQUEST_INSTALL_PACKAGES",
 ];
 
 for (const perm of requiredPermissions) {
@@ -268,8 +303,6 @@ if (!manifest.includes('android:scheme="studioflow"')) {
   manifest = manifest.replace("</activity>", `${deepLinkFilter}\n        </activity>`);
 }
 
-// stopWithTask="false" guarantees onTaskRemoved() fires cleanly before teardown so the notification
-// and playback timer dismiss immediately when the user swipes StudioFlow away from Recents.
 const mediaServiceEntry = `
         <service
             android:name=".MediaPlaybackService"
@@ -289,10 +322,10 @@ if (!manifest.includes("MediaPlaybackService")) {
 
 fs.writeFileSync(manifestPath, manifest, "utf8");
 console.log(
-  "[StudioFlow Android] Patched AndroidManifest.xml with LAN security config, deep-link & MediaPlaybackService (stopWithTask=false)."
+  "[StudioFlow Android] Patched AndroidManifest.xml with LAN security config, REQUEST_INSTALL_PACKAGES, deep-link & MediaPlaybackService."
 );
 
-// 5. Write native MediaPlaybackService.java, StudioFlowMediaPlugin.java, and MainActivity.java
+// 5. Write native MediaPlaybackService.java, StudioFlowMediaPlugin.java, MobileUpdaterPlugin.java & MainActivity.java
 fs.mkdirSync(javaPkgDir, { recursive: true });
 
 const mediaServiceJava = `package com.studioflow.mobile;
@@ -427,7 +460,6 @@ public class MediaPlaybackService extends Service {
         Paint glyph = new Paint(Paint.ANTI_ALIAS_FLAG);
         glyph.setColor(Color.parseColor("#9AFFFFFF"));
         glyph.setStyle(Paint.Style.FILL);
-        // Minimal centered music-note emblem
         canvas.drawCircle(206f, 326f, 34f, glyph);
         canvas.drawCircle(318f, 300f, 34f, glyph);
         canvas.drawRect(228f, 168f, 246f, 324f, glyph);
@@ -894,7 +926,6 @@ public class StudioFlowMediaPlugin extends Plugin {
         intent.putExtra("artist", artist);
         intent.putExtra("album", album);
         intent.putExtra("coverPath", coverPath);
-        // Only send base64 fallback when small enough for Intent extras
         if (coverBase64 != null && !coverBase64.isEmpty() && coverBase64.length() < 350000) {
             intent.putExtra("coverBase64", coverBase64);
         }
@@ -968,9 +999,391 @@ public class StudioFlowMediaPlugin extends Plugin {
 }
 `;
 
+const mobileUpdaterPluginJava = `package com.studioflow.mobile;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+import androidx.core.content.FileProvider;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+@CapacitorPlugin(name = "MobileUpdater")
+public class MobileUpdaterPlugin extends Plugin {
+    public static final String PREFS_NAME = "studioflow_ota_prefs";
+    public static final String KEY_ACTIVE_PATH = "active_ota_path";
+    public static final String KEY_ACTIVE_VERSION = "active_ota_version";
+    public static final String KEY_ACTIVE_APK_CODE = "active_ota_apk_code";
+    public static final String KEY_PENDING_PATH = "pending_ota_path";
+    public static final String KEY_PENDING_VERSION = "pending_ota_version";
+    public static final String KEY_PENDING_ATTEMPTS = "pending_ota_attempts";
+    public static final int NATIVE_VERSION = ${MOBILE_NATIVE_VERSION};
+
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private volatile String lastDownloadedApkPath = null;
+
+    private void emitProgress(String stage, int progress, String message) {
+        JSObject payload = new JSObject();
+        payload.put("stage", stage);
+        payload.put("progress", Math.max(0, Math.min(100, progress)));
+        payload.put("message", message);
+        notifyListeners("updateProgress", payload);
+    }
+
+    @SuppressWarnings("deprecation")
+    public static long getInstalledVersionCode(Context ctx) {
+        try {
+            PackageInfo info = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                return info.getLongVersionCode();
+            }
+            return info.versionCode;
+        } catch (Exception ignored) {
+            return ${versionCode}L;
+        }
+    }
+
+    private HttpURLConnection openWithRedirects(String rawUrl, int maxRedirects) throws IOException {
+        String currentUrl = rawUrl;
+        for (int i = 0; i <= maxRedirects; i++) {
+            HttpURLConnection conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("User-Agent", "StudioFlow-Mobile/${versionName}");
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.trim().isEmpty()) {
+                    throw new IOException("Redirect without Location header.");
+                }
+                currentUrl = new URL(new URL(currentUrl), loc).toString();
+                continue;
+            }
+            if (code < 200 || code >= 300) {
+                conn.disconnect();
+                throw new IOException("HTTP " + code + " while downloading update.");
+            }
+            return conn;
+        }
+        throw new IOException("Too many HTTP redirects.");
+    }
+
+    private String downloadFileWithSha256(String urlStr, File destFile, String stageLabel) throws Exception {
+        HttpURLConnection conn = openWithRedirects(urlStr, 6);
+        long totalBytes = conn.getContentLengthLong();
+        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        long downloaded = 0L;
+        int lastPct = -1;
+
+        File parent = destFile.getParentFile();
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs();
+        }
+
+        try (
+            InputStream in = new BufferedInputStream(conn.getInputStream());
+            FileOutputStream out = new FileOutputStream(destFile)
+        ) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+                sha.update(buf, 0, n);
+                downloaded += n;
+                if (totalBytes > 0) {
+                    int pct = (int) Math.min(100L, (downloaded * 100L) / totalBytes);
+                    if (pct != lastPct && (pct == 100 || pct - lastPct >= 2)) {
+                        lastPct = pct;
+                        emitProgress("downloading", pct, stageLabel + " " + pct + "%");
+                    }
+                }
+            }
+            out.flush();
+        } finally {
+            conn.disconnect();
+        }
+
+        byte[] digest = sha.digest();
+        StringBuilder sb = new StringBuilder(digest.length * 2);
+        for (byte b : digest) {
+            sb.append(String.format(Locale.US, "%02x", b & 0xff));
+        }
+        return sb.toString();
+    }
+
+    public static void deleteRecursive(File target) {
+        if (target == null || !target.exists()) return;
+        if (target.isDirectory()) {
+            File[] children = target.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursive(child);
+                }
+            }
+        }
+        target.delete();
+    }
+
+    private void unzipSafely(File zipFile, File destDir) throws IOException {
+        if (destDir.exists()) {
+            deleteRecursive(destDir);
+        }
+        destDir.mkdirs();
+        String destCanonical = destDir.getCanonicalPath();
+
+        try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(new FileInputStream(zipFile)))) {
+            byte[] buf = new byte[16384];
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                String name = entry.getName();
+                if (name == null || name.isEmpty()) continue;
+                File outFile = new File(destDir, name);
+                String outCanonical = outFile.getCanonicalPath();
+                if (!outCanonical.equals(destCanonical) && !outCanonical.startsWith(destCanonical + File.separator)) {
+                    throw new IOException("Blocked unsafe zip entry path: " + name);
+                }
+                if (entry.isDirectory()) {
+                    outFile.mkdirs();
+                } else {
+                    File parent = outFile.getParentFile();
+                    if (parent != null && !parent.exists()) {
+                        parent.mkdirs();
+                    }
+                    try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                        int n;
+                        while ((n = zis.read(buf)) != -1) {
+                            fos.write(buf, 0, n);
+                        }
+                    }
+                }
+                zis.closeEntry();
+            }
+        }
+    }
+
+    @PluginMethod
+    public void getNativeInfo(PluginCall call) {
+        Context ctx = getContext();
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String activePath = prefs.getString(KEY_ACTIVE_PATH, null);
+        String activeVer = prefs.getString(KEY_ACTIVE_VERSION, null);
+        JSObject res = new JSObject();
+        res.put("nativeVersion", NATIVE_VERSION);
+        res.put("versionCode", getInstalledVersionCode(ctx));
+        res.put("activeOtaVersion", activeVer != null ? activeVer : "");
+        res.put("isUsingOta", activePath != null && new File(activePath, "index.html").exists());
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void confirmBoot(PluginCall call) {
+        Context ctx = getContext();
+        Activity act = getActivity();
+        if (act instanceof MainActivity) {
+            ((MainActivity) act).cancelOtaRollbackWatchdog();
+        }
+        SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String pendingPath = prefs.getString(KEY_PENDING_PATH, null);
+        String pendingVer = prefs.getString(KEY_PENDING_VERSION, null);
+
+        if (pendingPath != null && new File(pendingPath, "index.html").exists()) {
+            long apkCode = getInstalledVersionCode(ctx);
+            prefs.edit()
+                .putString(KEY_ACTIVE_PATH, pendingPath)
+                .putString(KEY_ACTIVE_VERSION, pendingVer != null ? pendingVer : "")
+                .putLong(KEY_ACTIVE_APK_CODE, apkCode)
+                .remove(KEY_PENDING_PATH)
+                .remove(KEY_PENDING_VERSION)
+                .putInt(KEY_PENDING_ATTEMPTS, 0)
+                .apply();
+
+            // Prune older OTA folders safely on background thread
+            final String keepPath = pendingPath;
+            executor.execute(() -> {
+                File otaRoot = new File(ctx.getFilesDir(), "ota");
+                File[] dirs = otaRoot.listFiles();
+                if (dirs != null) {
+                    for (File d : dirs) {
+                        if (!d.getAbsolutePath().equals(keepPath)) {
+                            deleteRecursive(d);
+                        }
+                    }
+                }
+            });
+        }
+        JSObject res = new JSObject();
+        res.put("confirmed", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void downloadAndApplyWebUpdate(PluginCall call) {
+        final String url = call.getString("url", "");
+        final String version = call.getString("version", "").replaceAll("[^a-zA-Z0-9._-]", "");
+        final String expectedSha256 = call.getString("sha256", "").trim().toLowerCase(Locale.US);
+
+        if (url == null || url.trim().isEmpty() || version.isEmpty()) {
+            call.reject("Missing OTA update URL or version.");
+            return;
+        }
+
+        executor.execute(() -> {
+            Context ctx = getContext();
+            File zipFile = new File(ctx.getCacheDir(), "ota-" + version + ".zip");
+            File otaRoot = new File(ctx.getFilesDir(), "ota");
+            File tmpDir = new File(otaRoot, version + ".tmp");
+            File finalDir = new File(otaRoot, version);
+
+            try {
+                emitProgress("downloading", 0, "Downloading update...");
+                String actualSha256 = downloadFileWithSha256(url, zipFile, "Downloading");
+
+                emitProgress("verifying", 100, "Verifying SHA-256 checksum...");
+                if (!expectedSha256.isEmpty() && !expectedSha256.equals(actualSha256)) {
+                    throw new IOException("SHA-256 checksum mismatch for OTA bundle.");
+                }
+
+                emitProgress("extracting", 100, "Extracting update...");
+                unzipSafely(zipFile, tmpDir);
+
+                File indexFile = new File(tmpDir, "index.html");
+                if (!indexFile.exists() || !indexFile.isFile()) {
+                    throw new IOException("Invalid OTA bundle: missing index.html.");
+                }
+
+                if (finalDir.exists()) {
+                    deleteRecursive(finalDir);
+                }
+                if (!tmpDir.renameTo(finalDir)) {
+                    throw new IOException("Failed to finalize extracted OTA bundle.");
+                }
+
+                SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                prefs.edit()
+                    .putString(KEY_PENDING_PATH, finalDir.getAbsolutePath())
+                    .putString(KEY_PENDING_VERSION, version)
+                    .putInt(KEY_PENDING_ATTEMPTS, 0)
+                    .apply();
+
+                emitProgress("applying", 100, "Restarting into v" + version + "...");
+
+                JSObject res = new JSObject();
+                res.put("applied", true);
+                res.put("version", version);
+                call.resolve(res);
+
+                Activity act = getActivity();
+                if (act instanceof MainActivity) {
+                    act.runOnUiThread(() -> ((MainActivity) act).applyPendingOtaAndReload(finalDir.getAbsolutePath()));
+                }
+            } catch (Exception err) {
+                deleteRecursive(tmpDir);
+                call.reject(err.getMessage() != null ? err.getMessage() : "OTA update failed.");
+            } finally {
+                if (zipFile.exists()) {
+                    zipFile.delete();
+                }
+            }
+        });
+    }
+
+    private void launchApkInstaller(Context ctx, File apkFile, PluginCall call) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ctx.getPackageManager().canRequestPackageInstalls()) {
+            Intent permIntent = new Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:" + ctx.getPackageName())
+            );
+            permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(permIntent);
+            JSObject res = new JSObject();
+            res.put("launched", false);
+            res.put("needsPermission", true);
+            res.put("apkPath", apkFile.getAbsolutePath());
+            call.resolve(res);
+            return;
+        }
+
+        Uri apkUri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", apkFile);
+        Intent installIntent = new Intent(Intent.ACTION_VIEW);
+        installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+        installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        ctx.startActivity(installIntent);
+
+        JSObject res = new JSObject();
+        res.put("launched", true);
+        res.put("needsPermission", false);
+        res.put("apkPath", apkFile.getAbsolutePath());
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void downloadAndInstallApk(PluginCall call) {
+        final String url = call.getString("url", "");
+        final String version = call.getString("version", "latest").replaceAll("[^a-zA-Z0-9._-]", "");
+        if (url == null || url.trim().isEmpty()) {
+            call.reject("Missing APK download URL.");
+            return;
+        }
+
+        executor.execute(() -> {
+            Context ctx = getContext();
+            File baseDir = ctx.getExternalCacheDir() != null ? ctx.getExternalCacheDir() : ctx.getCacheDir();
+            File apkFile = new File(baseDir, "StudioFlow-Mobile-" + version + ".apk");
+
+            try {
+                // If user just granted unknown-sources permission for this exact APK, launch immediately!
+                if (
+                    lastDownloadedApkPath != null &&
+                    lastDownloadedApkPath.equals(apkFile.getAbsolutePath()) &&
+                    apkFile.exists() &&
+                    apkFile.length() > 500000
+                ) {
+                    emitProgress("installing", 100, "Opening Android installer...");
+                    launchApkInstaller(ctx, apkFile, call);
+                    return;
+                }
+
+                emitProgress("downloading", 0, "Downloading APK...");
+                downloadFileWithSha256(url, apkFile, "Downloading APK");
+                lastDownloadedApkPath = apkFile.getAbsolutePath();
+                emitProgress("installing", 100, "Opening Android installer...");
+                launchApkInstaller(ctx, apkFile, call);
+            } catch (Exception err) {
+                call.reject(err.getMessage() != null ? err.getMessage() : "APK download failed.");
+            }
+        });
+    }
+}
+`;
+
 const mainActivityJava = `package com.studioflow.mobile;
 
 import android.Manifest;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -979,8 +1392,11 @@ import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
@@ -992,18 +1408,16 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
+import java.io.File;
 
 public class MainActivity extends BridgeActivity {
     private static final int REQ_POST_NOTIFICATIONS = 4108;
+    private static final long OTA_BOOT_TIMEOUT_MS = 6000L;
 
     private SystemBarSplitDrawable systemBarSplitDrawable;
+    private final Handler otaWatchdogHandler = new Handler(Looper.getMainLooper());
+    private Runnable otaRollbackRunnable = null;
 
-    /**
-     * Paints the top status bar band (0..statusBarHeightPx) with the active cover-blended
-     * top color while painting the rest of the decorView — including the entire bottom Android
-     * gesture/navigation bar inset — strictly with the opaque bottom navigation surface color.
-     * Prevents any top cover-color bleed behind the gesture pill on Android 10–16 edge-to-edge.
-     */
     private static final class SystemBarSplitDrawable extends Drawable {
         private final Paint statusPaint = new Paint();
         private final Paint navPaint = new Paint();
@@ -1063,10 +1477,99 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(StudioFlowMediaPlugin.class);
+        registerPlugin(MobileUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
+        // Bind hardware volume keys cleanly to Android Media Music stream
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
         setupSafeSystemBarInsets();
         applySystemBarAppearance("#121212", false, "#121212", false);
+        restoreOtaBundleIfAvailable();
         requestNotificationPermissionIfNeeded();
+    }
+
+    private void restoreOtaBundleIfAvailable() {
+        if (bridge == null) return;
+        SharedPreferences prefs = getSharedPreferences(MobileUpdaterPlugin.PREFS_NAME, MODE_PRIVATE);
+        long currentApkCode = MobileUpdaterPlugin.getInstalledVersionCode(this);
+        long savedApkCode = prefs.getLong(MobileUpdaterPlugin.KEY_ACTIVE_APK_CODE, -1L);
+
+        // If user installed a newer native APK, discard any older OTA bundle cleanly
+        if (savedApkCode > 0 && savedApkCode < currentApkCode) {
+            prefs.edit()
+                .remove(MobileUpdaterPlugin.KEY_ACTIVE_PATH)
+                .remove(MobileUpdaterPlugin.KEY_ACTIVE_VERSION)
+                .remove(MobileUpdaterPlugin.KEY_PENDING_PATH)
+                .remove(MobileUpdaterPlugin.KEY_PENDING_VERSION)
+                .putInt(MobileUpdaterPlugin.KEY_PENDING_ATTEMPTS, 0)
+                .apply();
+            return;
+        }
+
+        String pendingPath = prefs.getString(MobileUpdaterPlugin.KEY_PENDING_PATH, null);
+        int attempts = prefs.getInt(MobileUpdaterPlugin.KEY_PENDING_ATTEMPTS, 0);
+
+        if (pendingPath != null) {
+            File pendingDir = new File(pendingPath);
+            if (attempts >= 1 || !new File(pendingDir, "index.html").exists()) {
+                // Previous boot failed to confirm -> crash-safe rollback to last known good bundle!
+                prefs.edit()
+                    .remove(MobileUpdaterPlugin.KEY_PENDING_PATH)
+                    .remove(MobileUpdaterPlugin.KEY_PENDING_VERSION)
+                    .putInt(MobileUpdaterPlugin.KEY_PENDING_ATTEMPTS, 0)
+                    .apply();
+                MobileUpdaterPlugin.deleteRecursive(pendingDir);
+            } else {
+                prefs.edit().putInt(MobileUpdaterPlugin.KEY_PENDING_ATTEMPTS, attempts + 1).apply();
+                bridge.setServerBasePath(pendingPath);
+                startOtaRollbackWatchdog(pendingPath);
+                return;
+            }
+        }
+
+        String activePath = prefs.getString(MobileUpdaterPlugin.KEY_ACTIVE_PATH, null);
+        if (activePath != null && new File(activePath, "index.html").exists()) {
+            bridge.setServerBasePath(activePath);
+        }
+    }
+
+    public void applyPendingOtaAndReload(String pendingPath) {
+        if (bridge == null || pendingPath == null) return;
+        SharedPreferences prefs = getSharedPreferences(MobileUpdaterPlugin.PREFS_NAME, MODE_PRIVATE);
+        prefs.edit().putInt(MobileUpdaterPlugin.KEY_PENDING_ATTEMPTS, 1).apply();
+        bridge.setServerBasePath(pendingPath);
+        startOtaRollbackWatchdog(pendingPath);
+    }
+
+    private void startOtaRollbackWatchdog(final String pendingPath) {
+        cancelOtaRollbackWatchdog();
+        otaRollbackRunnable = () -> {
+            SharedPreferences prefs = getSharedPreferences(MobileUpdaterPlugin.PREFS_NAME, MODE_PRIVATE);
+            String stillPending = prefs.getString(MobileUpdaterPlugin.KEY_PENDING_PATH, null);
+            if (stillPending != null && stillPending.equals(pendingPath)) {
+                prefs.edit()
+                    .remove(MobileUpdaterPlugin.KEY_PENDING_PATH)
+                    .remove(MobileUpdaterPlugin.KEY_PENDING_VERSION)
+                    .putInt(MobileUpdaterPlugin.KEY_PENDING_ATTEMPTS, 0)
+                    .apply();
+                MobileUpdaterPlugin.deleteRecursive(new File(pendingPath));
+                String fallback = prefs.getString(MobileUpdaterPlugin.KEY_ACTIVE_PATH, null);
+                if (bridge != null) {
+                    if (fallback != null && new File(fallback, "index.html").exists()) {
+                        bridge.setServerBasePath(fallback);
+                    } else {
+                        bridge.setServerAssetPath("public");
+                    }
+                }
+            }
+        };
+        otaWatchdogHandler.postDelayed(otaRollbackRunnable, OTA_BOOT_TIMEOUT_MS);
+    }
+
+    public void cancelOtaRollbackWatchdog() {
+        if (otaRollbackRunnable != null) {
+            otaWatchdogHandler.removeCallbacks(otaRollbackRunnable);
+            otaRollbackRunnable = null;
+        }
     }
 
     private void requestNotificationPermissionIfNeeded() {
@@ -1098,7 +1601,6 @@ public class MainActivity extends BridgeActivity {
             decorView.setBackground(systemBarSplitDrawable);
         }
 
-        // Deterministic native inset handling across Android 10-16 (including Android 15/16 edge-to-edge)
         ViewCompat.setOnApplyWindowInsetsListener(decorView, (v, insets) -> {
             Insets systemBars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
@@ -1117,8 +1619,6 @@ public class MainActivity extends BridgeActivity {
                 imeVisible ? Math.max(systemBars.bottom, ime.bottom) : systemBars.bottom
             );
 
-            // Zero out system bar / cutout insets passed down to Chromium WebView so there is never
-            // double padding, without returning CONSUMED (which breaks Chromium inset updates).
             return new WindowInsetsCompat.Builder(insets)
                 .setInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout(),
@@ -1185,18 +1685,24 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         super.onPause();
-        // Keep WebView media timers & HTML5 audio alive when screen locks during music playback
         if (StudioFlowMediaPlugin.audioActivelyPlaying && bridge != null && bridge.getWebView() != null) {
             bridge.getWebView().onResume();
             bridge.getWebView().resumeTimers();
         }
+    }
+
+    @Override
+    public void onDestroy() {
+        cancelOtaRollbackWatchdog();
+        super.onDestroy();
     }
 }
 `;
 
 fs.writeFileSync(path.join(javaPkgDir, "MediaPlaybackService.java"), mediaServiceJava, "utf8");
 fs.writeFileSync(path.join(javaPkgDir, "StudioFlowMediaPlugin.java"), mediaPluginJava, "utf8");
+fs.writeFileSync(path.join(javaPkgDir, "MobileUpdaterPlugin.java"), mobileUpdaterPluginJava, "utf8");
 fs.writeFileSync(path.join(javaPkgDir, "MainActivity.java"), mainActivityJava, "utf8");
 console.log(
-  "[StudioFlow Android] Wrote MediaPlaybackService (START_NOT_STICKY + onTaskRemoved + 512x512 art + CustomActions), StudioFlowMediaPlugin & split-bar MainActivity."
+  "[StudioFlow Android] Wrote MediaPlaybackService, StudioFlowMediaPlugin, MobileUpdaterPlugin (OTA + In-App APK) & MainActivity."
 );

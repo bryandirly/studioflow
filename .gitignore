@@ -38,7 +38,10 @@ electron/dist/
 frontend/android/
 dist-mobile/
 *.apk
+*.jks
 *.keystore
+*.b64
+keystore.properties
 dist/
 release/
 build-temp/

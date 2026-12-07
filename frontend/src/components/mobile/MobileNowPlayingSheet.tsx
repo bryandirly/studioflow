@@ -22,6 +22,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
 } from "lucide-react";
 import type { MobileTrack } from "@/lib/mobile/types";
 import type { ChordMode, RepeatMode } from "@/types/studioflow";
@@ -50,6 +51,7 @@ import {
 } from "@/components/mobile/MobileChordifyGrid";
 import { MobileCoverArt } from "@/components/mobile/MobileCoverArt";
 import { MobileQueueSheet } from "@/components/mobile/MobileQueueSheet";
+import { getEqPresetLabel, isEqFlat, type MobileEqState } from "@/lib/mobile/eqPresets";
 
 interface MobileNowPlayingSheetProps {
   open: boolean;
@@ -69,9 +71,11 @@ interface MobileNowPlayingSheetProps {
   shuffle: boolean;
   repeatMode: RepeatMode;
   transposeSemitones: number;
+  eqState: MobileEqState;
   getPreciseTime: () => number;
   onClose: () => void;
   onSetQueueOpen: (open: boolean) => void;
+  onOpenEqualizer: () => void;
   onTogglePlay: () => void;
   onNext: () => void;
   onPrev: () => void;
@@ -80,6 +84,8 @@ interface MobileNowPlayingSheetProps {
   onCycleRepeat: () => void;
   onToggleLike: (trackId: string) => void;
   onSelectQueueIndex: (index: number) => void;
+  onReorderUpcoming: (fromUpcomingIdx: number, toUpcomingIdx: number) => void;
+  onRemoveUpcoming: (queueIndex: number) => void;
   onChangeTranspose: (nextSemitones: number) => void;
 }
 
@@ -100,9 +106,11 @@ export function MobileNowPlayingSheet({
   shuffle,
   repeatMode,
   transposeSemitones,
+  eqState,
   getPreciseTime,
   onClose,
   onSetQueueOpen,
+  onOpenEqualizer,
   onTogglePlay,
   onNext,
   onPrev,
@@ -111,6 +119,8 @@ export function MobileNowPlayingSheet({
   onCycleRepeat,
   onToggleLike,
   onSelectQueueIndex,
+  onReorderUpcoming,
+  onRemoveUpcoming,
   onChangeTranspose,
 }: MobileNowPlayingSheetProps) {
   const { resolvedTheme } = useTheme();
@@ -682,17 +692,54 @@ export function MobileNowPlayingSheet({
 
   const renderCompactTransportFooter = () => (
     <div
-      className={`flex shrink-0 items-center justify-between border-t px-5 py-2.5 backdrop-blur-md ${footerSurface}`}
+      data-mobile-study-footer="true"
+      className={`flex shrink-0 flex-col gap-1 border-t px-4 pb-2 pt-2 backdrop-blur-md ${footerSurface}`}
     >
-      <span className={`text-xs font-medium tabular-nums ${textSecondary}`}>
-        {formatTime(currentTime)} / {formatTime(totalDuration)}
-      </span>
-      <div className="flex items-center gap-3">
+      {/* Interactive Touch-Friendly Seekbar (Lyrics, Chords & Combined modes) */}
+      <div
+        className="flex items-center gap-2.5"
+        onTouchStart={(e) => e.stopPropagation()}
+        onTouchMove={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <span
+          className={`w-[36px] shrink-0 text-[11px] font-semibold tabular-nums ${textSecondary}`}
+        >
+          {formatTime(currentTime)}
+        </span>
+        <div className="flex min-h-[32px] flex-1 items-center">
+          <input
+            type="range"
+            min={0}
+            max={Math.max(1, totalDuration)}
+            step={0.1}
+            value={Math.min(currentTime, Math.max(1, totalDuration))}
+            onChange={(e) => onSeek(Number(e.target.value))}
+            aria-label="Seek playback position"
+            data-mobile-study-seekbar="true"
+            className="h-1.5 w-full cursor-pointer appearance-none rounded-full"
+            style={{
+              accentColor: "var(--accent-color)",
+              background: isLight
+                ? `linear-gradient(90deg, var(--accent-color) ${progressPct}%, rgba(28,27,24,0.18) ${progressPct}%)`
+                : `linear-gradient(90deg, var(--accent-color) ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%)`,
+            }}
+          />
+        </div>
+        <span
+          className={`w-[36px] shrink-0 text-right text-[11px] font-semibold tabular-nums ${textSecondary}`}
+        >
+          {formatTime(totalDuration)}
+        </span>
+      </div>
+
+      {/* Compact Centered Transport Controls */}
+      <div className="flex items-center justify-center gap-5">
         <button
           type="button"
           onClick={onPrev}
           aria-label="Previous track"
-          className={`flex h-11 w-11 items-center justify-center active:scale-90 ${textPrimary}`}
+          className={`flex h-10 w-10 items-center justify-center active:scale-90 ${textPrimary}`}
         >
           <SkipBack className="h-5 w-5 fill-current" />
         </button>
@@ -700,7 +747,7 @@ export function MobileNowPlayingSheet({
           type="button"
           onClick={onTogglePlay}
           aria-label={isPlaying ? "Pause" : "Play"}
-          className={`flex h-11 w-11 items-center justify-center rounded-full transition-transform active:scale-90 ${primaryBtn}`}
+          className={`flex h-11 w-11 items-center justify-center rounded-full shadow-md transition-transform active:scale-90 ${primaryBtn}`}
         >
           {isPlaying ? (
             <Pause className="h-5 w-5 fill-current" />
@@ -712,7 +759,7 @@ export function MobileNowPlayingSheet({
           type="button"
           onClick={onNext}
           aria-label="Next track"
-          className={`flex h-11 w-11 items-center justify-center active:scale-90 ${textPrimary}`}
+          className={`flex h-10 w-10 items-center justify-center active:scale-90 ${textPrimary}`}
         >
           <SkipForward className="h-5 w-5 fill-current" />
         </button>
@@ -1035,9 +1082,25 @@ export function MobileNowPlayingSheet({
                 </button>
               </div>
 
-              {/* Compact Dedicated Mobile Live Transpose Pill */}
-              <div className="flex items-center justify-center pt-0.5">
+              {/* Compact Dedicated Mobile Live Transpose & Equalizer Action Row */}
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
                 {renderTransposeStepper(false)}
+                <button
+                  type="button"
+                  data-mobile-eq-trigger="true"
+                  onClick={onOpenEqualizer}
+                  aria-label="Open Equalizer"
+                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-full border px-3.5 text-xs font-extrabold transition-colors active:scale-95 ${
+                    !isEqFlat(eqState)
+                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-text)]"
+                      : `${surfacePill} ${textPrimary}`
+                  }`}
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5" />
+                  <span>
+                    {!isEqFlat(eqState) ? getEqPresetLabel(eqState.presetId) : "EQ"}
+                  </span>
+                </button>
               </div>
             </div>
           </div>
@@ -1845,7 +1908,7 @@ export function MobileNowPlayingSheet({
         </div>
       )}
 
-      {/* Slide-Up Mobile Queue Sheet */}
+      {/* Slide-Up Mobile Queue Sheet (Touch-Isolated Drag-to-Reorder & Remove) */}
       <MobileQueueSheet
         open={queueOpen}
         queue={queue}
@@ -1854,6 +1917,8 @@ export function MobileNowPlayingSheet({
         contextLabel={contextLabel}
         onClose={() => onSetQueueOpen(false)}
         onSelectTrack={onSelectQueueIndex}
+        onReorderUpcoming={onReorderUpcoming}
+        onRemoveUpcoming={onRemoveUpcoming}
       />
     </div>
   );

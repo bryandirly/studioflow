@@ -13,6 +13,8 @@ import {
   Monitor,
   Moon,
   RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
   Sun,
   Trash2,
   Unlink,
@@ -24,17 +26,33 @@ import type {
   PairingConfig,
 } from "@/lib/mobile/types";
 import { getDownloadedStorageBytes } from "@/lib/mobile/storage";
-import type { MobileUpdateCheckResult } from "@/lib/mobile/updateChecker";
+import {
+  getEqPresetLabel,
+  isEqFlat,
+  type MobileEqState,
+} from "@/lib/mobile/eqPresets";
+import {
+  MOBILE_APP_VERSION,
+  MOBILE_NATIVE_VERSION,
+  type MobileUpdateCheckResult,
+  type MobileUpdateProgressEvent,
+} from "@/lib/mobile/updateChecker";
 
-export const MOBILE_APP_VERSION = "1.0.9";
+export { MOBILE_APP_VERSION, MOBILE_NATIVE_VERSION };
 
 interface MobileSettingsViewProps {
   pairing: PairingConfig | null;
   connectionStatus: "connected" | "offline" | "unpaired";
   library: MobileLibraryState;
+  eqState: MobileEqState;
   updateResult: MobileUpdateCheckResult | null;
   checkingUpdate: boolean;
+  applyingUpdate: boolean;
+  updateProgress: MobileUpdateProgressEvent | null;
+  updateStatusMessage: string | null;
   onCheckForUpdate: () => Promise<void>;
+  onApplyUpdate: () => Promise<void>;
+  onOpenEqualizer: () => void;
   onBack: () => void;
   onOpenSync: () => void;
   onUnpair: () => Promise<void>;
@@ -96,9 +114,15 @@ export function MobileSettingsView({
   pairing,
   connectionStatus,
   library,
+  eqState,
   updateResult,
   checkingUpdate,
+  applyingUpdate,
+  updateProgress,
+  updateStatusMessage,
   onCheckForUpdate,
+  onApplyUpdate,
+  onOpenEqualizer,
   onBack,
   onOpenSync,
   onUnpair,
@@ -110,6 +134,7 @@ export function MobileSettingsView({
 
   const downloadedTracks = library.tracks.filter((t) => t.is_downloaded);
   const usedBytes = getDownloadedStorageBytes(library.tracks);
+  const eqFlat = isEqFlat(eqState);
 
   const statusPill =
     connectionStatus === "connected"
@@ -129,6 +154,8 @@ export function MobileSettingsView({
             dotClass: "bg-[var(--text-subdued)]",
             textClass: "text-[var(--text-secondary)]",
           };
+
+  const isOtaUpdate = updateResult?.updateKind === "ota";
 
   return (
     <div
@@ -232,7 +259,48 @@ export function MobileSettingsView({
           </div>
         </section>
 
-        {/* 2. PC Connection */}
+        {/* 2. Audio & Equalizer */}
+        <section
+          data-mobile-settings-eq-card="true"
+          className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-primary)]">
+                <SlidersHorizontal className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-extrabold text-[var(--text-primary)]">
+                  Audio &amp; Equalizer
+                </h2>
+                <p className="truncate text-xs text-[var(--text-secondary)]">
+                  {getEqPresetLabel(eqState.presetId)}
+                  {eqFlat ? " · True native bypass" : " · Anti-clipping active"}
+                </p>
+              </div>
+            </div>
+            <span
+              className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-extrabold ${
+                eqFlat
+                  ? "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
+                  : "bg-[var(--accent-soft)] text-[var(--accent-text)]"
+              }`}
+            >
+              {eqFlat ? "Off" : "On"}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            data-mobile-settings-open-eq="true"
+            onClick={onOpenEqualizer}
+            className="mt-3 min-h-[42px] w-full rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-4 text-xs font-bold text-[var(--text-primary)] active:scale-[0.99]"
+          >
+            Open Equalizer &amp; Presets
+          </button>
+        </section>
+
+        {/* 3. PC Connection */}
         <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4">
           <div className="flex items-start justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
@@ -285,7 +353,7 @@ export function MobileSettingsView({
           </div>
         </section>
 
-        {/* 3. Phone Storage */}
+        {/* 4. Phone Storage */}
         <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4">
           <div className="flex items-start justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
@@ -370,7 +438,7 @@ export function MobileSettingsView({
           )}
         </section>
 
-        {/* 4. Updates & App Info (Direct GitHub Releases APK Check) */}
+        {/* 5. Hybrid Auto-Updater (Instant OTA Quick Restart + In-App APK Installer) */}
         <section
           data-mobile-updates-card="true"
           className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4"
@@ -385,7 +453,7 @@ export function MobileSettingsView({
                   Updates
                 </h2>
                 <p className="text-xs text-[var(--text-secondary)]">
-                  StudioFlow Mobile v{MOBILE_APP_VERSION}
+                  StudioFlow Mobile v{MOBILE_APP_VERSION} · Engine r{MOBILE_NATIVE_VERSION}
                 </p>
               </div>
             </div>
@@ -395,9 +463,27 @@ export function MobileSettingsView({
             <div className="mt-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-2.5 text-xs">
               {updateResult.status === "available" ? (
                 <div className="space-y-1.5">
-                  <p className="font-extrabold text-[var(--accent-text)]">
-                    Update available: v{updateResult.latestVersion}
-                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <p className="font-extrabold text-[var(--accent-text)]">
+                      Update available: v{updateResult.latestVersion}
+                    </p>
+                    <span
+                      data-mobile-update-badge={updateResult.updateKind}
+                      className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-extrabold text-[var(--accent-text)]"
+                    >
+                      {isOtaUpdate ? (
+                        <>
+                          <Sparkles className="h-2.5 w-2.5" />
+                          <span>Quick Restart Update</span>
+                        </>
+                      ) : (
+                        <>
+                          <Download className="h-2.5 w-2.5" />
+                          <span>App Update (APK)</span>
+                        </>
+                      )}
+                    </span>
+                  </div>
                   {updateResult.changelogSummary && (
                     <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
                       {updateResult.changelogSummary}
@@ -417,23 +503,66 @@ export function MobileSettingsView({
             </div>
           )}
 
+          {/* Live In-App Download / Verify / Extract Progress Bar */}
+          {applyingUpdate && updateProgress && (
+            <div
+              data-mobile-update-progress="true"
+              className="mt-3 space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-2.5"
+            >
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="truncate font-semibold text-[var(--text-primary)]">
+                  {updateProgress.message}
+                </span>
+                <span className="shrink-0 font-bold tabular-nums text-[var(--text-secondary)]">
+                  {updateProgress.progress}%
+                </span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+                <div
+                  className="h-full rounded-full bg-[var(--accent-color)] transition-all duration-200"
+                  style={{ width: `${Math.max(4, updateProgress.progress)}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {updateStatusMessage && !applyingUpdate && (
+            <p className="mt-2.5 rounded-xl bg-[var(--bg-elevated)] px-3 py-2 text-[11px] font-medium leading-relaxed text-[var(--text-secondary)]">
+              {updateStatusMessage}
+            </p>
+          )}
+
           <div className="mt-3 flex flex-col gap-2">
-            {updateResult?.status === "available" && updateResult.apkDownloadUrl && (
-              <a
-                href={updateResult.apkDownloadUrl}
-                target="_blank"
-                rel="noreferrer"
-                data-mobile-download-apk="true"
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-[var(--accent-color)] px-4 text-xs font-extrabold text-[var(--accent-foreground)] shadow-sm active:scale-[0.99]"
+            {updateResult?.status === "available" && (
+              <button
+                type="button"
+                disabled={applyingUpdate}
+                data-mobile-apply-update="true"
+                onClick={() => void onApplyUpdate()}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-[var(--accent-color)] px-4 text-xs font-extrabold text-[var(--accent-foreground)] shadow-sm active:scale-[0.99] disabled:opacity-60"
               >
-                <Download className="h-4 w-4" />
-                <span>Download Update (APK)</span>
-              </a>
+                {applyingUpdate ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : isOtaUpdate ? (
+                  <Sparkles className="h-4 w-4" />
+                ) : (
+                  <Download className="h-4 w-4" />
+                )}
+                <span>
+                  {applyingUpdate
+                    ? isOtaUpdate
+                      ? "Applying Update..."
+                      : "Downloading APK..."
+                    : isOtaUpdate
+                      ? "Download & Restart"
+                      : "Download & Install"}
+                </span>
+              </button>
             )}
 
             <button
               type="button"
-              disabled={checkingUpdate}
+              disabled={checkingUpdate || applyingUpdate}
               data-mobile-check-updates="true"
               onClick={() => void onCheckForUpdate()}
               className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-4 text-xs font-bold text-[var(--text-primary)] active:scale-[0.99] disabled:opacity-50"

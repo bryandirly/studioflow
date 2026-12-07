@@ -6,8 +6,9 @@
 
 Standalone Windows desktop app and local web suite featuring ad-free offline playback, YouTube/Spotify URL import, real-time pitch & speed practice tools, beat-synced 170-class chord & key modulation detection, multilingual synced lyrics with offline romanization, 3-stage 6-stem mixing, on-demand sheet music engraving, and adaptive offline AI library organization.
 
-[![Release](https://img.shields.io/badge/Release-v1.0.9-2F855A?style=flat-square)](https://github.com/bryandirly/studioflow/releases/tag/v1.0.9)
+[![Release](https://img.shields.io/badge/Release-v1.0.10-2F855A?style=flat-square)](https://github.com/bryandirly/studioflow/releases/tag/v1.0.10)
 [![Electron](https://img.shields.io/badge/Electron-Desktop%20App-47848F?style=flat-square&logo=electron&logoColor=white)](https://www.electronjs.org/)
+[![Android](https://img.shields.io/badge/Android-Capacitor%20Companion-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/bryandirly/studioflow/releases/latest)
 [![Next.js](https://img.shields.io/badge/Next.js-15-000000?style=flat-square&logo=next.js)](https://nextjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-Python%203.12-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
@@ -49,6 +50,41 @@ Standalone Windows desktop app and local web suite featuring ad-free offline pla
       <strong>Warm-Paper Light Mode, Customizable Surface Textures &amp; Drag-and-Drop Queue</strong>
       <br />
       <sub>Low-glare warm studio paper palette, four pure-CSS/SVG panel finishes (<code>Plain</code>, <code>Marble</code>, <code>Paper</code>, <code>Fine Grain</code>), and interactive queue reordering.</sub>
+    </td>
+  </tr>
+</table>
+
+### StudioFlow Mobile (Android Companion)
+
+<table>
+  <tr>
+    <td width="25%" align="center" valign="top">
+      <img src="docs/screenshots/mobile-library.png" alt="StudioFlow Mobile Offline Library with Cover-Adaptive Glow and Floating Mini-Player" width="100%" />
+      <br />
+      <strong>Offline Library &amp; Mini-Player</strong>
+      <br />
+      <sub>Zero-compression offline library, sticky filters, cover-adaptive top ambient glow &amp; floating Mini-Player.</sub>
+    </td>
+    <td width="25%" align="center" valign="top">
+      <img src="docs/screenshots/mobile-now-playing.png" alt="StudioFlow Mobile Full-Screen Now Playing with Lyrics and Chords Toggles" width="100%" />
+      <br />
+      <strong>Now Playing &amp; Study Toggles</strong>
+      <br />
+      <sub>Scrollable player with independent <code>Lyrics</code> &amp; <code>Chords</code> pills, live Transpose, EQ trigger &amp; Lyrics Preview card.</sub>
+    </td>
+    <td width="25%" align="center" valign="top">
+      <img src="docs/screenshots/mobile-lyrics-chords.png" alt="StudioFlow Mobile Live Chords and Synced Lyrics with Interactive Seekbar" width="100%" />
+      <br />
+      <strong>Live Chords + Karaoke Lyrics</strong>
+      <br />
+      <sub>Beat-synced top chord strip, inline slash chords, upper-zone auto-scroll &amp; interactive study-mode seekbar.</sub>
+    </td>
+    <td width="25%" align="center" valign="top">
+      <img src="docs/screenshots/mobile-equalizer.png" alt="StudioFlow Mobile 5-Band Equalizer and Presets with Automatic Headroom" width="100%" />
+      <br />
+      <strong>5-Band Equalizer &amp; Headroom</strong>
+      <br />
+      <sub>9 presets with true native <code>Flat (Off)</code> bypass, automatic negative preamp headroom &amp; safety peak limiter.</sub>
     </td>
   </tr>
 </table>
@@ -102,10 +138,16 @@ All shortcuts can be customized or reset to defaults in **Settings → Keyboard 
 | Toggle Shuffle | `S` |
 | Cycle Repeat Mode | `R` |
 
+### StudioFlow Mobile Companion (Android APK)
+- **Zero-Compression Laptop-to-Phone Sync:** Pair via QR code over Same Wi-Fi (LAN) or on-demand `cloudflared` tunnel, preview exact new/updated songs, chords, lyrics, and playlists before syncing, and play original lossless/high-bitrate audio 100% offline.
+- **Studio-Clean Mobile Audio, Transpose & 5-Band Equalizer:** True native audio bypass at `0 st` & `Flat (Off)` with `-1.72 dB` inter-sample peak headroom matching PC, studio-grade offline **Signalsmith Stretch WASM** pitch transposition (`-12` to `+12 st`) locked to live chord/key transposition, and a 5-band Equalizer (`60 Hz`–`14 kHz`, 9 presets + `Custom`) with automatic negative preamp headroom compensation and a transparent peak limiter.
+- **Spotify-Grade Player, Study Modes & Queue Reordering:** Native Android `MediaSessionCompat` lockscreen controls with blurred cover art, interactive seekbar across `Now Playing`, `Lyrics`, `Chords`, and `Lyrics + Chords`, touch-friendly drag-to-reorder Queue (`⋮⋮`), and **Hybrid Auto-Updates** (instant SHA-256 verified OTA web patches with crash-safe rollback + 1-tap in-app signed APK updates).
+
 ---
 
 ## Release Highlights
 
+- **`v1.0.10`:** Added permanent Android release signing keystore & deterministic monotonic `versionCode` in GitHub Actions for clean in-place APK upgrades; built a **Hybrid Mobile Auto-Updater** (`MobileUpdaterPlugin` + `mobile-update.json`) supporting instant SHA-256 verified **OTA Web Updates** (`StudioFlow-Mobile-Web.zip` with crash-safe boot watchdog & auto-rollback) alongside 1-tap **In-App APK Installation** via `FileProvider`; restored the interactive playback **Seekbar** right above `Prev / Play-Pause / Next` across Mobile `Lyrics`, `Chords`, and `Lyrics + Chords`; completed empirical forensic audio diagnostics & root-cause fixes eliminating harsh/clipped phone playback (`0.82` / `-1.72 dB` true-peak native headroom matching PC + `AudioManager.STREAM_MUSIC` + deep-buffer `latencyHint: "playback"`) and transpose buzzing ("dengung") by replacing the 2-tap WSOLA worklet with offline MIT **Signalsmith Stretch WASM** (`+12.2 dB` polyphonic SNR, zero stale-buffer corruption); introduced a 5-band **Mobile Equalizer** (`Flat (Off)` true bypass, 8 curated presets + `Custom`, automatic preamp headroom + `-1 dB` safety limiter); added touch-friendly **Drag-to-Reorder Queue** (`⋮⋮` drag handles + quick remove) in `MobileQueueSheet`; and added live **StudioFlow Mobile** screenshots to `README.md`.
 - **`v1.0.9`:** Eliminated bottom Android gesture-bar cover-color bleed via split native top/bottom system-bar rendering (`SystemBarSplitDrawable` + opaque Bottom Nav extending cleanly through `safe-area-inset-bottom`) and sticky Library filter chips (`All | Liked | Artists | Genres`); removed `Clear Cover Cache` in favor of automatic per-track & orphan cover cleanup, resilient `MobileCoverArt` music-note fallbacks (zero broken-image icons), and clean player/queue reset on offline track deletion; added `START_NOT_STICKY` + `onTaskRemoved()` (`stopWithTask="false"`) so force-closing StudioFlow Mobile immediately dismisses the Android media notification and stops its timer; fixed `Scan Desktop QR Code` centered square camera framing & viewfinder alignment; upgraded the Android Media Notification to Spotify-grade polish (center-cropped `512x512` album art for Android 13–16 adaptive blurred media cards, monochrome `ic_stat_studioflow` small icon, interactive lockscreen seekbar, and live Like + Shuffle `CustomAction` controls); redesigned Full-Screen `Now Playing` into a scrollable Spotify-style screen (`Lyrics Preview`, `Chords Preview` with 1-tap `+ Lyrics`, `Up Next`, and `Track Details` cards) controlled by two independent `Lyrics` & `Chords` toggle pills; switched portrait Mobile `Chords` grid to 1 full-width bar per row with dynamic beat columns (preserving every detected beat with zero `...` chord truncation); and raised auto-scroll & `Sync to playback` targeting to the upper ~22% reading zone across Lyrics, Chords, and Combined views.
 - **`v1.0.8`:** Permanent Same Wi-Fi (LAN) sync reliability across Windows + WSL2 + Android (Electron streaming LAN reverse proxy with strict physical Wi-Fi IPv4 selection & adapter selector dropdown, `/api/sync/ping`, `CapacitorHttp` native bridge + Android `network_security_config.xml`); native Spotify-style Android `MediaSessionCompat` + `MediaStyle` lockscreen & shade controls with offline album artwork; cover-adaptive top ambient glow, active track accent, and live Android status bar color blending; itemized **"What's New on PC"** hash-based sync preview showing exact song/chord/lyrics/playlist changes before downloading; floating **`Sync to playback`** pill across Lyrics, Chords & Both; in-app GitHub Releases APK update checker in Mobile Settings; full PC-parity **Track | Lyrics | Chords (beat-synced grid) | Both (Top Beat Strip + syllable chords)** modes with an always-visible compact Track Identity Bar; dedicated offline real-time **Mobile Transpose** (zero-overhead native bypass at `0 st` + offline stereo WSOLA `AudioWorklet` `-12 st` to `+12 st` lockstep with live chord & key transposition); and smooth GPU-composited transitions, Mini-Player swipe-up expand, swipe-down dismiss, and native Android back-button stack navigation.
 - **`v1.0.7`:** Dedicated standalone **StudioFlow Mobile** Android companion architecture (`out-mobile/` mobile-only Capacitor entrypoint with zero Desktop UI leakage and zero localhost boot calls), deterministic Android 10–16 / HyperOS `WindowInsetsCompat` status-bar & navigation-bar protection with live Light/Dark contrast sync, and a redesigned Spotify-style mobile player (clean top header, 3-tab bottom navigation across `Library` with `All`/`Liked`/`Artists`/`Genres`, `Playlists` with 2×2 mosaics, and `Sync`, cover-adaptive Floating Mini-Player, Full-Screen Now Playing with `Track` / read-only `Lyrics` / read-only `Chords` + slide-up Queue Sheet, and Mobile-Only Settings with Light/Dark/System themes, Surface Textures, and Phone Storage management).
@@ -241,7 +283,7 @@ Open **http://localhost:3000** in your browser, or double-click **`start-studiof
 - [x] **Phase 4:** 3-Stage 6-Stem Separation & Live Web Audio Mixer, Selective Stem Export & On-Demand Sheet Music (PDF / MusicXML / MIDI)
 - [x] **Phase 5:** Complete Playlists + Auto-Playlist Import, Smart Individual Artist Splitting, Liked Songs, Adaptive Offline AI Auto-Genre (Few-Shot Embedding Learning), Dual-Mode Chord Persistence & Pre-Electron Performance Optimization
 - [x] **Phase 6:** Standalone Electron Windows Desktop App, Portable Persistent Library (`%APPDATA%\StudioFlow\storage`) & Differential GitHub Releases Auto-Updating (`.blockmap`)
-- [x] **Patches `v1.0.1` – `v1.0.9`:** Full-title list layout, animated boot splash, quick genre learning & custom genres, OS fullscreen, cover-adaptive accents, title cleaner, offline romanization with unified active highlighting, customizable shortcuts, warm-paper Light Mode, Windows 11 SMTC controls, smart duplicate prevention, drag-and-drop queue reordering, customizable surface textures, isolated cancelable/retryable chord & background jobs, cover-resilient vocal-isolated karaoke lyrics alignment with `[Intro]`/`[Instrumen]`/`[mm:ss]` markers, upgraded key-consistent Viterbi chord recognition, 3-stage `Studio Syllable` per-syllable karaoke & syllable-exact chord projection, rock-solid Laptop ↔ Phone zero-compression LAN + `cloudflared` QR sync with itemized diff previews, and a standalone Spotify-style **StudioFlow Mobile** Android companion app featuring Spotify-grade `MediaSessionCompat` lockscreen & blurred cover-art controls (`onTaskRemoved` auto-dismiss, Like & Shuffle actions, interactive seekbar), split status/nav bar appearance with sticky filters, resilient `MobileCoverArt` fallbacks, scrollable `Now Playing` with independent `Lyrics` & `Chords` toggles, full-width 1-bar-per-row untruncated chord grids, upper-zone auto-scroll, offline real-time WSOLA audio+chord Transpose, smooth gestures & Android back navigation, in-app APK update checks, and automated cloud APK builds
+- [x] **Patches `v1.0.1` – `v1.0.10`:** Full-title list layout, animated boot splash, quick genre learning & custom genres, OS fullscreen, cover-adaptive accents, title cleaner, offline romanization with unified active highlighting, customizable shortcuts, warm-paper Light Mode, Windows 11 SMTC controls, smart duplicate prevention, drag-and-drop queue reordering, customizable surface textures, isolated cancelable/retryable chord & background jobs, cover-resilient vocal-isolated karaoke lyrics alignment with `[Intro]`/`[Instrumen]`/`[mm:ss]` markers, upgraded key-consistent Viterbi chord recognition, 3-stage `Studio Syllable` per-syllable karaoke & syllable-exact chord projection, rock-solid Laptop ↔ Phone zero-compression LAN + `cloudflared` QR sync with itemized diff previews, and a standalone Spotify-style **StudioFlow Mobile** Android companion app featuring Spotify-grade `MediaSessionCompat` lockscreen & blurred cover-art controls (`onTaskRemoved` auto-dismiss, Like & Shuffle actions, interactive seekbar), split status/nav bar appearance with sticky filters, resilient `MobileCoverArt` fallbacks, scrollable `Now Playing` with independent `Lyrics` & `Chords` toggles, interactive study-mode seekbar, full-width 1-bar-per-row untruncated chord grids, upper-zone auto-scroll, true-bypass `-1.72 dB` headroom audio + offline **Signalsmith Stretch WASM** pitch Transpose + 5-band **Equalizer** with automatic headroom, drag-to-reorder Queue, permanent release signing, and **Hybrid Auto-Updates** (instant SHA-256 OTA web patches with auto-rollback + 1-tap in-app signed APK installs)
 
 ---
 

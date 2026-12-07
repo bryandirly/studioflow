@@ -1,4 +1,4 @@
-name: Build StudioFlow Mobile APK
+name: Build StudioFlow Mobile APK & OTA Bundle
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Optional GitHub Release tag to attach APK to (e.g. v1.0.9)"
+        description: "Optional GitHub Release tag to attach mobile assets to (e.g. v1.0.10)"
         required: false
         default: ""
 
@@ -41,6 +41,52 @@ jobs:
           NEXT_PUBLIC_STUDIOFLOW_MOBILE_APK=1 npm run build
           node ../mobile/prepare-mobile-web.mjs
 
+      - name: Package StudioFlow-Mobile-Web.zip for instant OTA updates
+        run: |
+          set -euo pipefail
+          mkdir -p dist-mobile
+          (cd frontend/out-mobile && zip -qr ../../dist-mobile/StudioFlow-Mobile-Web.zip .)
+          WEB_SHA256="$(sha256sum dist-mobile/StudioFlow-Mobile-Web.zip | awk '{print $1}')"
+          echo "WEB_ZIP_SHA256=${WEB_SHA256}" >> "$GITHUB_ENV"
+          echo "Packaged StudioFlow-Mobile-Web.zip (SHA-256: ${WEB_SHA256})"
+          ls -lh dist-mobile/StudioFlow-Mobile-Web.zip
+
+      - name: Decode permanent Android release signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="${RUNNER_TEMP}/studioflow-release.jks"
+          if [ -n "${KEYSTORE_B64}" ] && [ -n "${KEYSTORE_PASS}" ]; then
+            printf '%s' "${KEYSTORE_B64}" | tr -d '\r\n ' | base64 -d > "${KEYSTORE_PATH}"
+            echo "KEYSTORE_FILE=${KEYSTORE_PATH}" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=${KEYSTORE_PASS}" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${KEY_ALIAS:-studioflow}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${KEY_PASS:-${KEYSTORE_PASS}}" >> "$GITHUB_ENV"
+            echo "Decoded permanent Android release keystore cleanly."
+          else
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              echo "::error::Missing ANDROID_KEYSTORE_BASE64 or ANDROID_KEYSTORE_PASSWORD secrets on tagged release! Refusing to sign a release APK with an ephemeral key."
+              exit 1
+            fi
+            echo "Non-release manual dispatch without keystore secrets — generating temporary test keystore."
+            keytool -genkeypair -v \
+              -storetype PKCS12 \
+              -keystore "${KEYSTORE_PATH}" \
+              -storepass "studioflow-dev-test" \
+              -alias "studioflow" \
+              -keypass "studioflow-dev-test" \
+              -keyalg RSA -keysize 2048 -validity 365 \
+              -dname "CN=StudioFlow Dev, OU=StudioFlow, O=StudioFlow, L=ID, S=ID, C=ID"
+            echo "KEYSTORE_FILE=${KEYSTORE_PATH}" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=studioflow-dev-test" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=studioflow" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=studioflow-dev-test" >> "$GITHUB_ENV"
+          fi
+
       - name: Generate & configure Capacitor Android project
         working-directory: frontend
         run: |
@@ -48,18 +94,13 @@ jobs:
           node ../mobile/configure-android.mjs
           npx cap sync android
 
-      - name: Build release APK with Gradle
+      - name: Build permanently signed release APK with Gradle
         working-directory: frontend/android
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
-      - name: Align & sign installable StudioFlow-Mobile.apk
-        env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      - name: Verify signed APK & generate mobile-update.json manifest
         run: |
           set -euo pipefail
           BUILD_TOOLS_DIR="$(ls -d "${ANDROID_HOME}/build-tools"/* | sort -V | tail -n 1)"
@@ -71,63 +112,77 @@ jobs:
             exit 1
           fi
 
-          mkdir -p dist-mobile
-          ALIGNED_APK="dist-mobile/StudioFlow-Mobile-aligned.apk"
-          "${BUILD_TOOLS_DIR}/zipalign" -v -p 4 "${RAW_APK}" "${ALIGNED_APK}"
-
-          KEYSTORE_PATH="dist-mobile/release.keystore"
-          if [ -n "${KEYSTORE_B64}" ]; then
-            echo "${KEYSTORE_B64}" | base64 -d > "${KEYSTORE_PATH}"
-            KS_PASS="${KEYSTORE_PASS}"
-            KS_ALIAS="${KEY_ALIAS:-studioflow}"
-            K_PASS="${KEY_PASS:-${KEYSTORE_PASS}}"
-          else
-            # Zero-config CI release keystore so APK is always validly signed and directly installable on Android
-            KS_PASS="studioflow-mobile-release"
-            KS_ALIAS="studioflow"
-            K_PASS="studioflow-mobile-release"
-            keytool -genkeypair -v \
-              -keystore "${KEYSTORE_PATH}" \
-              -storepass "${KS_PASS}" \
-              -alias "${KS_ALIAS}" \
-              -keypass "${K_PASS}" \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=StudioFlow Mobile, OU=StudioFlow, O=StudioFlow, L=ID, S=ID, C=ID"
-          fi
-
           VERSION_TAG="${GITHUB_REF_NAME}"
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ -n "${{ inputs.release_tag }}" ]; then
             VERSION_TAG="${{ inputs.release_tag }}"
           fi
+          PKG_VER="$(node -p "require('./package.json').version")"
           if [[ "${VERSION_TAG}" != v* ]]; then
-            PKG_VER="$(node -p "require('./package.json').version")"
             VERSION_TAG="v${PKG_VER}"
           fi
+          APP_VERSION="${VERSION_TAG#v}"
           echo "VERSION_TAG=${VERSION_TAG}" >> "$GITHUB_ENV"
 
           FINAL_APK="dist-mobile/StudioFlow-Mobile.apk"
-          "${BUILD_TOOLS_DIR}/apksigner" sign \
-            --ks "${KEYSTORE_PATH}" \
-            --ks-pass "pass:${KS_PASS}" \
-            --ks-key-alias "${KS_ALIAS}" \
-            --key-pass "pass:${K_PASS}" \
-            --out "${FINAL_APK}" \
-            "${ALIGNED_APK}"
+          cp "${RAW_APK}" "${FINAL_APK}"
 
-          "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "${FINAL_APK}"
+          # Verify Gradle-signed release APK signature; if unsigned for any reason, zipalign & sign explicitly
+          if ! "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "${FINAL_APK}"; then
+            ALIGNED_APK="dist-mobile/StudioFlow-Mobile-aligned.apk"
+            "${BUILD_TOOLS_DIR}/zipalign" -v -p 4 "${RAW_APK}" "${ALIGNED_APK}"
+            "${BUILD_TOOLS_DIR}/apksigner" sign \
+              --ks "${KEYSTORE_FILE}" \
+              --ks-pass "pass:${KEYSTORE_PASSWORD}" \
+              --ks-key-alias "${KEY_ALIAS}" \
+              --key-pass "pass:${KEY_PASSWORD}" \
+              --out "${FINAL_APK}" \
+              "${ALIGNED_APK}"
+            rm -f "${ALIGNED_APK}"
+            "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "${FINAL_APK}"
+          fi
+
           cp "${FINAL_APK}" "dist-mobile/StudioFlow-Mobile-${VERSION_TAG}.apk"
-          rm -f "${ALIGNED_APK}" "${KEYSTORE_PATH}"
+
+          # Generate dual-version hybrid update manifest (`mobile-update.json`)
+          APP_VERSION="${APP_VERSION}" VERSION_TAG="${VERSION_TAG}" WEB_ZIP_SHA256="${WEB_ZIP_SHA256}" REPO="${GITHUB_REPOSITORY}" node - <<'NODE'
+          const fs = require("fs");
+          const ver = process.env.APP_VERSION;
+          const tag = process.env.VERSION_TAG;
+          const repo = process.env.REPO || "bryandirly/studioflow";
+          const [maj = 1, min = 0, pat = 0] = ver.split(".").map((n) => parseInt(n, 10) || 0);
+          const versionCode = maj * 10000 + min * 100 + pat;
+          const cfgSrc = fs.readFileSync("mobile/configure-android.mjs", "utf8");
+          const nvMatch = cfgSrc.match(/const MOBILE_NATIVE_VERSION\s*=\s*(\d+)/);
+          const nativeVersion = nvMatch ? parseInt(nvMatch[1], 10) : 2;
+          const baseDownload = `https://github.com/${repo}/releases/download/${tag}`;
+          const manifest = {
+            version: ver,
+            nativeVersion,
+            versionCode,
+            webZipUrl: `${baseDownload}/StudioFlow-Mobile-Web.zip`,
+            webZipSha256: process.env.WEB_ZIP_SHA256,
+            apkUrl: `${baseDownload}/StudioFlow-Mobile.apk`,
+            releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
+            releaseNotes: `StudioFlow Mobile v${ver} — includes instant OTA web updates, improved audio clarity & transpose, Equalizer presets, and queue reordering.`,
+          };
+          fs.writeFileSync("dist-mobile/mobile-update.json", JSON.stringify(manifest, null, 2) + "\n", "utf8");
+          console.log("Generated mobile-update.json:\n", JSON.stringify(manifest, null, 2));
+          NODE
+
+          rm -f "${KEYSTORE_FILE}"
           ls -lh dist-mobile/
 
-      - name: Upload APK build artifact
+      - name: Upload mobile build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: StudioFlow-Mobile-${{ env.VERSION_TAG }}
           path: |
             dist-mobile/StudioFlow-Mobile.apk
             dist-mobile/StudioFlow-Mobile-${{ env.VERSION_TAG }}.apk
+            dist-mobile/StudioFlow-Mobile-Web.zip
+            dist-mobile/mobile-update.json
 
-      - name: Attach APK to GitHub Release
+      - name: Attach mobile APK & OTA assets to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
         env:
           GH_TOKEN: ${{ github.token }}
@@ -138,11 +193,15 @@ jobs:
             gh release upload "${TAG}" \
               dist-mobile/StudioFlow-Mobile.apk \
               "dist-mobile/StudioFlow-Mobile-${TAG}.apk" \
+              dist-mobile/StudioFlow-Mobile-Web.zip \
+              dist-mobile/mobile-update.json \
               --clobber
           else
             gh release create "${TAG}" \
               dist-mobile/StudioFlow-Mobile.apk \
               "dist-mobile/StudioFlow-Mobile-${TAG}.apk" \
+              dist-mobile/StudioFlow-Mobile-Web.zip \
+              dist-mobile/mobile-update.json \
               --title "StudioFlow ${TAG}" \
-              --notes "Automated StudioFlow Mobile Android companion APK build for ${TAG}."
+              --notes "Automated StudioFlow Mobile Android APK & OTA Web Bundle for ${TAG}."
           fi

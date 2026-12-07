@@ -65,12 +65,30 @@ import {
   syncMobileMediaMetadata,
   syncMobileSystemBars,
 } from "@/lib/mobile/mediaBridge";
-import { MobilePitchEngine } from "@/lib/mobile/pitchEngine";
 import {
+  MOBILE_NATIVE_HEADROOM_GAIN,
+  MobileAudioEngine,
+} from "@/lib/mobile/audioEngine";
+import {
+  applyEqPreset,
+  DEFAULT_MOBILE_EQ_STATE,
+  isEqFlat,
+  loadMobileEqState,
+  saveMobileEqState,
+  updateEqBandGain,
+  type MobileEqPresetId,
+  type MobileEqState,
+} from "@/lib/mobile/eqPresets";
+import {
+  applyMobileUpdate,
   checkForMobileUpdate,
+  confirmMobileOtaBoot,
+  subscribeMobileUpdateProgress,
   type MobileUpdateCheckResult,
+  type MobileUpdateProgressEvent,
 } from "@/lib/mobile/updateChecker";
 import { MobileCoverArt } from "@/components/mobile/MobileCoverArt";
+import { MobileEqualizerSheet } from "@/components/mobile/MobileEqualizerSheet";
 import { MobileNowPlayingSheet } from "@/components/mobile/MobileNowPlayingSheet";
 import { MobileSyncTab } from "@/components/mobile/MobileSyncTab";
 import {
@@ -183,14 +201,21 @@ export function MobileApp() {
   const syncAbortRef = useRef<AbortController | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Mobile In-App Update state
+  // Mobile In-App Hybrid Update state (OTA Web Restart + In-App APK Installer)
   const [updateResult, setUpdateResult] =
     useState<MobileUpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] =
+    useState<MobileUpdateProgressEvent | null>(null);
+  const [updateStatusMessage, setUpdateStatusMessage] = useState<string | null>(
+    null
+  );
 
-  // Audio playback & live real-time Transpose state
+  // Audio playback, Buzz-Free Signalsmith Transpose & 5-Band Equalizer state
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const pitchEngineRef = useRef<MobilePitchEngine | null>(null);
+  const [audioElementKey, setAudioElementKey] = useState(0);
+  const audioEngineRef = useRef<MobileAudioEngine | null>(null);
   const [queue, setQueue] = useState<MobileTrack[]>([]);
   const [queueIndex, setQueueIndex] = useState<number>(-1);
   const [playingContextLabel, setPlayingContextLabel] =
@@ -201,7 +226,9 @@ export function MobileApp() {
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>("off");
   const [transposeSemitones, setTransposeSemitones] = useState(0);
-  const [pitchBypassed, setPitchBypassed] = useState(true);
+  const [eqState, setEqState] = useState<MobileEqState>(DEFAULT_MOBILE_EQ_STATE);
+  const [eqOpen, setEqOpen] = useState(false);
+  const [audioBypassed, setAudioBypassed] = useState(true);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -234,16 +261,49 @@ export function MobileApp() {
     }, 3200);
   }, []);
 
-  // Initialize lazy WSOLA pitch engine handle (AudioContext is NOT created while 0 st!)
+  // Confirm OTA boot cleanly on mount & subscribe to native update progress events
   useEffect(() => {
-    const engine = new MobilePitchEngine();
-    pitchEngineRef.current = engine;
+    void confirmMobileOtaBoot();
+    return subscribeMobileUpdateProgress((ev) => {
+      setUpdateProgress(ev);
+    });
+  }, []);
+
+  // Initialize unified MobileAudioEngine (AudioContext is NOT created while 0 st & EQ Flat!)
+  useEffect(() => {
+    const engine = new MobileAudioEngine();
+    audioEngineRef.current = engine;
     if (audioRef.current) {
       engine.attachAudioElement(audioRef.current);
     }
     return () => {
       engine.dispose();
-      pitchEngineRef.current = null;
+      audioEngineRef.current = null;
+    };
+  }, []);
+
+  // Re-attach `<audio>` whenever audioElementKey increments (returning to pure native bypass)
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.volume = MOBILE_NATIVE_HEADROOM_GAIN;
+      audioEngineRef.current?.attachAudioElement(audioRef.current);
+    }
+  }, [audioElementKey]);
+
+  // Load persisted Equalizer settings on boot
+  useEffect(() => {
+    let active = true;
+    void loadMobileEqState().then((loaded) => {
+      if (!active) return;
+      setEqState(loaded);
+      if (audioEngineRef.current) {
+        void audioEngineRef.current.setEqState(loaded).then((st) => {
+          if (active) setAudioBypassed(st.bypassed);
+        });
+      }
+    });
+    return () => {
+      active = false;
     };
   }, []);
 
@@ -251,26 +311,58 @@ export function MobileApp() {
   const currentTrackId = currentTrack?.id ?? null;
   useEffect(() => {
     setTransposeSemitones(0);
-    if (pitchEngineRef.current) {
-      void pitchEngineRef.current.setSemitones(0).then((st) => {
-        setPitchBypassed(st.bypassed);
+    const engine = audioEngineRef.current;
+    if (engine) {
+      void engine.setSemitones(0).then((st) => {
+        setAudioBypassed(st.bypassed);
       });
     } else {
-      setPitchBypassed(true);
+      setAudioBypassed(isEqFlat(eqState));
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentTrackId]);
 
   const handleChangeTranspose = useCallback(async (nextSemitones: number) => {
     const clamped = Math.max(-12, Math.min(12, Math.round(nextSemitones)));
     setTransposeSemitones(clamped);
-    const engine = pitchEngineRef.current;
+    const engine = audioEngineRef.current;
     if (!engine) return;
     if (audioRef.current) {
       engine.attachAudioElement(audioRef.current);
     }
     const st = await engine.setSemitones(clamped);
-    setPitchBypassed(st.bypassed);
+    setAudioBypassed(st.bypassed);
   }, []);
+
+  const handleSelectEqPreset = useCallback((presetId: MobileEqPresetId) => {
+    setEqState((prev) => {
+      const next = applyEqPreset(prev, presetId);
+      void saveMobileEqState(next);
+      const engine = audioEngineRef.current;
+      if (engine) {
+        if (audioRef.current) engine.attachAudioElement(audioRef.current);
+        void engine.setEqState(next).then((st) => setAudioBypassed(st.bypassed));
+      }
+      return next;
+    });
+  }, []);
+
+  const handleChangeEqBand = useCallback((bandIndex: number, gainDb: number) => {
+    setEqState((prev) => {
+      const next = updateEqBandGain(prev, bandIndex, gainDb);
+      void saveMobileEqState(next);
+      const engine = audioEngineRef.current;
+      if (engine) {
+        if (audioRef.current) engine.attachAudioElement(audioRef.current);
+        void engine.setEqState(next).then((st) => setAudioBypassed(st.bypassed));
+      }
+      return next;
+    });
+  }, []);
+
+  const handleResetEq = useCallback(() => {
+    handleSelectEqPreset("flat");
+  }, [handleSelectEqPreset]);
 
   // Extract WCAG-clamped cover-adaptive palette whenever playing track cover changes
   useEffect(() => {
@@ -339,6 +431,7 @@ export function MobileApp() {
   // Silent non-blocking update check once on launch (for subtle badge dot on Settings gear)
   const handleCheckForUpdate = useCallback(async () => {
     setCheckingUpdate(true);
+    setUpdateStatusMessage(null);
     try {
       const res = await checkForMobileUpdate(MOBILE_APP_VERSION);
       setUpdateResult(res);
@@ -346,6 +439,35 @@ export function MobileApp() {
       setCheckingUpdate(false);
     }
   }, []);
+
+  const handleApplyUpdate = useCallback(async () => {
+    if (!updateResult || updateResult.status !== "available" || applyingUpdate) {
+      return;
+    }
+    setApplyingUpdate(true);
+    setUpdateStatusMessage(null);
+    setUpdateProgress({
+      stage: "downloading",
+      progress: 0,
+      message:
+        updateResult.updateKind === "ota"
+          ? "Starting quick update..."
+          : "Starting APK download...",
+    });
+    try {
+      const res = await applyMobileUpdate(updateResult);
+      setUpdateStatusMessage(res.message);
+      notify(res.message);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Could not apply update right now.";
+      setUpdateStatusMessage(msg);
+      notify(msg);
+    } finally {
+      setApplyingUpdate(false);
+      setUpdateProgress(null);
+    }
+  }, [updateResult, applyingUpdate, notify]);
 
   useEffect(() => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
@@ -601,10 +723,11 @@ export function MobileApp() {
 
   // ---------------------------------------------------------------------------
   // Centralized Native Android System Back Stack (`@capacitor/app` `backButton`)
-  // Priority: QR Scanner -> Queue Sheet -> Now Playing -> Search -> Sub-screens -> Library -> Minimize
+  // Priority: QR Scanner -> Equalizer -> Queue Sheet -> Now Playing -> Search -> Sub-screens -> Library -> Minimize
   // ---------------------------------------------------------------------------
   const navStateRef = useRef({
     scannerOpen,
+    eqOpen,
     queueOpen,
     sheetOpen,
     searchOpen,
@@ -616,6 +739,7 @@ export function MobileApp() {
   });
   navStateRef.current = {
     scannerOpen,
+    eqOpen,
     queueOpen,
     sheetOpen,
     searchOpen,
@@ -631,6 +755,10 @@ export function MobileApp() {
     if (s.scannerOpen) {
       setScannerOpen(false);
       return "closed-scanner";
+    }
+    if (s.eqOpen) {
+      setEqOpen(false);
+      return "closed-equalizer";
     }
     if (s.queueOpen) {
       setQueueOpen(false);
@@ -696,19 +824,32 @@ export function MobileApp() {
   // ---------------------------------------------------------------------------
   const loadAndPlayTrack = useCallback(
     async (track: MobileTrack) => {
-      const audio = audioRef.current;
-      if (!audio) return;
       const src = await resolvePlayableAudioUrl(track, pairing);
       if (!src) {
         notify("Track not downloaded yet. Sync from your PC to listen offline.");
         return;
+      }
+
+      // If AudioContext was initialized earlier for Transpose/EQ but BOTH are now off,
+      // release AudioContext cleanly on track switch so this track plays on 100% pure native `<audio>`!
+      const engine = audioEngineRef.current;
+      if (engine && engine.shouldResetElementForPureNativeBypass()) {
+        engine.dispose();
+        setAudioElementKey((k) => k + 1);
+        await new Promise<void>((r) => window.requestAnimationFrame(() => r()));
+      }
+
+      const audio = audioRef.current;
+      if (!audio) return;
+      if (!audioEngineRef.current?.getState().initialized) {
+        audio.volume = MOBILE_NATIVE_HEADROOM_GAIN;
       }
       audio.src = src;
       audio.currentTime = 0;
       setCurrentTime(0);
       setDuration(track.duration_sec || 0);
       try {
-        await pitchEngineRef.current?.resumeIfNeeded();
+        await audioEngineRef.current?.resumeIfNeeded();
         await audio.play();
         setIsPlaying(true);
       } catch {
@@ -738,11 +879,48 @@ export function MobileApp() {
     [queue, loadAndPlayTrack]
   );
 
+  const handleReorderUpcoming = useCallback(
+    (fromUpcomingIdx: number, toUpcomingIdx: number) => {
+      setQueue((prev) => {
+        const split = queueIndex + 1;
+        if (split < 0 || split >= prev.length) return prev;
+        const head = prev.slice(0, split);
+        const upcoming = prev.slice(split);
+        if (
+          fromUpcomingIdx < 0 ||
+          fromUpcomingIdx >= upcoming.length ||
+          toUpcomingIdx < 0 ||
+          toUpcomingIdx >= upcoming.length ||
+          fromUpcomingIdx === toUpcomingIdx
+        ) {
+          return prev;
+        }
+        const [moved] = upcoming.splice(fromUpcomingIdx, 1);
+        upcoming.splice(toUpcomingIdx, 0, moved);
+        return [...head, ...upcoming];
+      });
+    },
+    [queueIndex]
+  );
+
+  const handleRemoveUpcoming = useCallback(
+    (removeQueueIdx: number) => {
+      if (removeQueueIdx <= queueIndex) return;
+      setQueue((prev) => {
+        if (removeQueueIdx < 0 || removeQueueIdx >= prev.length) return prev;
+        const next = prev.slice();
+        next.splice(removeQueueIdx, 1);
+        return next;
+      });
+    },
+    [queueIndex]
+  );
+
   const handleTogglePlay = useCallback(() => {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
     if (audio.paused) {
-      void pitchEngineRef.current?.resumeIfNeeded();
+      void audioEngineRef.current?.resumeIfNeeded();
       void audio.play().then(() => setIsPlaying(true)).catch(() => {});
     } else {
       audio.pause();
@@ -892,7 +1070,7 @@ export function MobileApp() {
     return bindMobileMediaControls({
       onPlay: () => {
         if (audioRef.current && audioRef.current.paused) {
-          void pitchEngineRef.current?.resumeIfNeeded();
+          void audioEngineRef.current?.resumeIfNeeded();
           void audioRef.current
             .play()
             .then(() => setIsPlaying(true))
@@ -1268,12 +1446,14 @@ export function MobileApp() {
       data-studioflow-mobile="true"
       data-mobile-ambient-glow={showTopAmbientGlow ? "true" : "false"}
       data-mobile-transpose={transposeSemitones}
-      data-mobile-pitch-bypassed={pitchBypassed ? "true" : "false"}
+      data-mobile-pitch-bypassed={audioBypassed ? "true" : "false"}
+      data-mobile-eq-preset={eqState.presetId}
       className="marble-panel flex h-[100dvh] w-full max-w-full flex-col overflow-hidden bg-[var(--bg-panel)] text-[var(--text-primary)] select-none"
       style={rootStyle}
     >
-      {/* Hidden native HTML5 Audio element (crossOrigin anonymous enables offline WSOLA AudioWorklet when transposed) */}
+      {/* Hidden native HTML5 Audio element (pure native bypass at 0 st & EQ Off; deep-buffer Signalsmith/EQ when active) */}
       <audio
+        key={audioElementKey}
         ref={audioRef}
         crossOrigin="anonymous"
         preload="auto"
@@ -1323,9 +1503,15 @@ export function MobileApp() {
             pairing={pairing}
             connectionStatus={connectionStatus}
             library={library}
+            eqState={eqState}
             updateResult={updateResult}
             checkingUpdate={checkingUpdate}
+            applyingUpdate={applyingUpdate}
+            updateProgress={updateProgress}
+            updateStatusMessage={updateStatusMessage}
             onCheckForUpdate={handleCheckForUpdate}
+            onApplyUpdate={handleApplyUpdate}
+            onOpenEqualizer={() => setEqOpen(true)}
             onBack={() => setSettingsOpen(false)}
             onOpenSync={() => {
               setSettingsOpen(false);
@@ -1986,7 +2172,7 @@ export function MobileApp() {
         )}
       </div>
 
-      {/* Full-Screen Now Playing Sheet (4 Modes + Live Transpose + Swipe-Up Reveal) */}
+      {/* Full-Screen Now Playing Sheet (Scrollable + Independent Lyrics/Chords + Transpose + EQ + DnD Queue) */}
       {currentTrack && (
         <MobileNowPlayingSheet
           open={sheetOpen}
@@ -2005,12 +2191,14 @@ export function MobileApp() {
           shuffle={shuffle}
           repeatMode={repeatMode}
           transposeSemitones={transposeSemitones}
+          eqState={eqState}
           getPreciseTime={getPreciseTime}
           onClose={() => {
             setQueueOpen(false);
             setSheetOpen(false);
           }}
           onSetQueueOpen={setQueueOpen}
+          onOpenEqualizer={() => setEqOpen(true)}
           onTogglePlay={handleTogglePlay}
           onNext={handleNext}
           onPrev={handlePrev}
@@ -2023,9 +2211,21 @@ export function MobileApp() {
           }
           onToggleLike={handleToggleLike}
           onSelectQueueIndex={handleSelectQueueIndex}
+          onReorderUpcoming={handleReorderUpcoming}
+          onRemoveUpcoming={handleRemoveUpcoming}
           onChangeTranspose={(next) => void handleChangeTranspose(next)}
         />
       )}
+
+      {/* Slide-Up Mobile Equalizer Sheet (accessible from Now Playing & Settings) */}
+      <MobileEqualizerSheet
+        open={eqOpen}
+        eqState={eqState}
+        onClose={() => setEqOpen(false)}
+        onSelectPreset={handleSelectEqPreset}
+        onChangeBand={handleChangeEqBand}
+        onReset={handleResetEq}
+      />
     </div>
   );
 }
