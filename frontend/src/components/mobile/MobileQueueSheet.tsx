@@ -1,8 +1,9 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from "react";
-import { Disc3, ListMusic, X } from "lucide-react";
+import { ListMusic, X } from "lucide-react";
 import type { MobileTrack } from "@/lib/mobile/types";
+import { MobileCoverArt } from "@/components/mobile/MobileCoverArt";
 
 interface MobileQueueSheetProps {
   open: boolean;
@@ -129,20 +130,12 @@ export function MobileQueueSheet({
                 Now Playing
               </p>
               <div className="flex items-center gap-3 rounded-2xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-2.5">
-                <div className="h-11 w-11 shrink-0 overflow-hidden rounded-lg bg-[var(--bg-elevated)]">
-                  {coverUrls[currentTrack.id] ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={coverUrls[currentTrack.id]}
-                      alt=""
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center">
-                      <Disc3 className="h-5 w-5 text-[var(--text-subdued)]" />
-                    </div>
-                  )}
-                </div>
+                <MobileCoverArt
+                  src={coverUrls[currentTrack.id]}
+                  alt={currentTrack.title}
+                  className="h-11 w-11 rounded-lg"
+                  iconClassName="h-5 w-5"
+                />
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-bold text-[var(--accent-text)]">
                     {currentTrack.title}
@@ -180,20 +173,12 @@ export function MobileQueueSheet({
                       }}
                       className="flex min-h-[56px] w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors active:bg-[var(--bg-hover)]"
                     >
-                      <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-[var(--bg-elevated)]">
-                        {thumb ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={thumb}
-                            alt=""
-                            className="h-full w-full object-cover"
-                          />
-                        ) : (
-                          <div className="flex h-full w-full items-center justify-center">
-                            <Disc3 className="h-4.5 w-4.5 text-[var(--text-subdued)]" />
-                          </div>
-                        )}
-                      </div>
+                      <MobileCoverArt
+                        src={thumb}
+                        alt={track.title}
+                        className="h-10 w-10 rounded-lg"
+                        iconClassName="h-4.5 w-4.5"
+                      />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-semibold text-[var(--text-primary)]">
                           {track.title}

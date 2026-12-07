@@ -173,7 +173,7 @@ function downloadFileWithRedirects(url, destPath, onProgress, redirectsLeft = 6)
       url,
       {
         headers: {
-          "User-Agent": "StudioFlow-Desktop/1.0.8",
+          "User-Agent": "StudioFlow-Desktop/1.0.9",
         },
       },
       (res) => {

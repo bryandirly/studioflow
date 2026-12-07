@@ -386,26 +386,31 @@ export async function resolveMobileCoverUrl(
 
 /**
  * Resolve native on-device filesystem path for a cached cover JPEG so Android's
- * MediaPlaybackService (`BitmapFactory.decodeFile`) renders album art on the lockscreen.
+ * MediaPlaybackService (`BitmapFactory.decodeFile`) renders full-res album art on the
+ * lockscreen and triggers Android 13–16 cover-adaptive blurred media cards.
  */
 export async function resolveNativeCoverFilePath(
   track: MobileTrack
 ): Promise<string | null> {
-  if (!isNativeMobile() || !track.has_cover || !track.local_cover_path) {
+  if (!isNativeMobile() || !track.has_cover) {
     return null;
   }
+  const relPath =
+    track.local_cover_path && !track.local_cover_path.startsWith("idb://")
+      ? track.local_cover_path
+      : `${NATIVE_COVERS_DIR}/${track.id}.jpg`;
   try {
     const uriRes = await Filesystem.getUri({
-      path: `${NATIVE_COVERS_DIR}/${track.id}.jpg`,
+      path: relPath,
       directory: Directory.Data,
     });
     if (uriRes.uri) {
       return decodeURIComponent(uriRes.uri.replace(/^file:\/\//i, ""));
     }
   } catch {
-    // Non-blocking fallback
+    // Fall back to relative path resolved against Android getFilesDir()
   }
-  return null;
+  return relPath;
 }
 
 /**
@@ -476,51 +481,70 @@ export function getDownloadedStorageBytes(tracks: MobileTrack[]): number {
 }
 
 /**
- * Clear cached 320x320 album cover thumbnails on the phone ONLY (keeps offline audio intact).
+ * Safely garbage-collect orphaned local cover thumbnails whose track IDs are no longer
+ * in the phone's synced library (called automatically during sync cleanup).
  */
-export async function clearMobileCoverCache(
-  library: MobileLibraryState
-): Promise<MobileLibraryState> {
+export async function cleanupOrphanedCovers(
+  liveTrackIds: Set<string>
+): Promise<void> {
   if (isNativeMobile()) {
-    for (const track of library.tracks) {
-      if (!track.local_cover_path) continue;
-      try {
-        await Filesystem.deleteFile({
-          path: `${NATIVE_COVERS_DIR}/${track.id}.jpg`,
-          directory: Directory.Data,
-        });
-      } catch {
-        // Ignore already removed covers
+    try {
+      const listing = await Filesystem.readdir({
+        path: NATIVE_COVERS_DIR,
+        directory: Directory.Data,
+      });
+      for (const entry of listing.files) {
+        const name = typeof entry === "string" ? entry : entry.name;
+        if (!name || !name.endsWith(".jpg")) continue;
+        const trackId = name.slice(0, -4);
+        if (!liveTrackIds.has(trackId)) {
+          try {
+            await Filesystem.deleteFile({
+              path: `${NATIVE_COVERS_DIR}/${name}`,
+              directory: Directory.Data,
+            });
+          } catch {
+            // Already removed
+          }
+        }
       }
+    } catch {
+      // Covers directory may not exist yet
     }
-  } else {
-    for (const [key, objUrl] of Array.from(webObjectUrlCache.entries())) {
-      if (key.startsWith("cover:")) {
+    return;
+  }
+
+  for (const [key, objUrl] of Array.from(webObjectUrlCache.entries())) {
+    if (key.startsWith("cover:")) {
+      const tid = key.slice("cover:".length);
+      if (!liveTrackIds.has(tid)) {
         URL.revokeObjectURL(objUrl);
         webObjectUrlCache.delete(key);
       }
     }
-    try {
-      const db = await openWebIdb();
+  }
+  try {
+    const db = await openWebIdb();
+    const existingKeys = await new Promise<IDBValidKey[]>((resolve, reject) => {
+      const tx = db.transaction(IDB_COVER_STORE, "readonly");
+      const req = tx.objectStore(IDB_COVER_STORE).getAllKeys();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+    const staleKeys = existingKeys.filter(
+      (k) => typeof k === "string" && !liveTrackIds.has(k)
+    );
+    if (staleKeys.length > 0) {
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction(IDB_COVER_STORE, "readwrite");
-        tx.objectStore(IDB_COVER_STORE).clear();
+        const store = tx.objectStore(IDB_COVER_STORE);
+        for (const k of staleKeys) store.delete(k);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });
-      db.close();
-    } catch {
-      // Ignore IDB clear failure
     }
+    db.close();
+  } catch {
+    // Non-blocking IDB cleanup
   }
-
-  const nextLib: MobileLibraryState = {
-    ...library,
-    tracks: library.tracks.map((t) => ({
-      ...t,
-      local_cover_path: null,
-    })),
-  };
-  await saveMobileLibrary(nextLib);
-  return nextLib;
 }

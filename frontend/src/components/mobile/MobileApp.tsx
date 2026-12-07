@@ -42,8 +42,7 @@ import {
   extractArtworkPalette,
 } from "@/lib/color";
 import {
-  clearMobileCoverCache,
-  deleteLocalTrackAudio,
+  deleteLocalTrackAssets,
   isNativeMobile,
   loadMobileLibrary,
   loadPairingConfig,
@@ -71,6 +70,7 @@ import {
   checkForMobileUpdate,
   type MobileUpdateCheckResult,
 } from "@/lib/mobile/updateChecker";
+import { MobileCoverArt } from "@/components/mobile/MobileCoverArt";
 import { MobileNowPlayingSheet } from "@/components/mobile/MobileNowPlayingSheet";
 import { MobileSyncTab } from "@/components/mobile/MobileSyncTab";
 import {
@@ -113,12 +113,12 @@ function PlaylistMosaicThumb({
         className={`${sizeClass} grid grid-cols-2 grid-rows-2 overflow-hidden rounded-xl bg-[var(--bg-elevated)]`}
       >
         {unique.map((src, i) => (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
+          <MobileCoverArt
             key={`${src}-${i}`}
             src={src}
             alt=""
-            className="h-full w-full object-cover"
+            className="h-full w-full rounded-none"
+            iconClassName="h-4 w-4"
           />
         ))}
       </div>
@@ -126,16 +126,12 @@ function PlaylistMosaicThumb({
   }
   if (unique.length > 0) {
     return (
-      <div
-        className={`${sizeClass} overflow-hidden rounded-xl bg-[var(--bg-elevated)]`}
-      >
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
-          src={unique[0]}
-          alt=""
-          className="h-full w-full object-cover"
-        />
-      </div>
+      <MobileCoverArt
+        src={unique[0]}
+        alt=""
+        className={`${sizeClass} rounded-xl`}
+        iconClassName="h-9 w-9"
+      />
     );
   }
   return (
@@ -304,9 +300,10 @@ export function MobileApp() {
       activeTab !== "sync"
   );
 
-  // Sync Android StatusBar + NavigationBar color seamlessly with the active screen's top edge
+  // Sync Android StatusBar (cover-adaptive top wash) & NavigationBar (opaque bottom bar) independently
   useEffect(() => {
     const baseHex = isLight ? "#EFECE6" : "#121212";
+    const navHex = sheetOpen ? (isLight ? "#E6E2DA" : "#121212") : baseHex;
     let topBlendAlpha = 0;
 
     if (currentTrack && !activePalette.isDefault) {
@@ -317,14 +314,17 @@ export function MobileApp() {
       }
     }
 
-    const { hex, isLightSurface } = blendSurfaceWithAccent(
-      baseHex,
-      topBlendAlpha > 0 ? activeAccent.rgb : null,
-      topBlendAlpha
-    );
+    const { hex: statusHex, isLightSurface: isLightStatus } =
+      blendSurfaceWithAccent(
+        baseHex,
+        topBlendAlpha > 0 ? activeAccent.rgb : null,
+        topBlendAlpha
+      );
     syncMobileSystemBars({
-      backgroundColor: hex,
-      isLight: isLightSurface,
+      statusBarColor: statusHex,
+      isLightStatus,
+      navBarColor: navHex,
+      isLightNav: isLight,
     });
   }, [
     isLight,
@@ -563,55 +563,22 @@ export function MobileApp() {
     syncAbortRef.current?.abort();
   }, []);
 
-  const handleDeleteTrackAudio = useCallback(
-    async (track: MobileTrack) => {
-      await deleteLocalTrackAudio(track);
-      const nextLib: MobileLibraryState = {
-        ...library,
-        tracks: library.tracks.map((t) =>
-          t.id === track.id
-            ? {
-                ...t,
-                is_downloaded: false,
-                local_audio_path: null,
-                downloaded_size_bytes: 0,
-              }
-            : t
-        ),
-      };
-      await saveMobileLibrary(nextLib);
-      setLibrary(nextLib);
-      notify(`Removed "${track.title}" from phone storage.`);
-    },
-    [library, notify]
-  );
-
-  const handleClearAllAudio = useCallback(async () => {
-    for (const t of library.tracks) {
-      if (t.is_downloaded) {
-        await deleteLocalTrackAudio(t);
-      }
+  const clearPlaybackCompletely = useCallback(() => {
+    const audio = audioRef.current;
+    if (audio) {
+      audio.pause();
+      audio.removeAttribute("src");
+      audio.load();
     }
-    const nextLib: MobileLibraryState = {
-      ...library,
-      tracks: library.tracks.map((t) => ({
-        ...t,
-        is_downloaded: false,
-        local_audio_path: null,
-        downloaded_size_bytes: 0,
-      })),
-    };
-    await saveMobileLibrary(nextLib);
-    setLibrary(nextLib);
-    notify("Removed all offline audio from phone.");
-  }, [library, notify]);
-
-  const handleClearCoverCache = useCallback(async () => {
-    const nextLib = await clearMobileCoverCache(library);
-    setLibrary(nextLib);
-    setCoverUrls({});
-    notify("Cleared cached album covers on phone.");
-  }, [library, notify]);
+    setQueue([]);
+    setQueueIndex(-1);
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setSheetOpen(false);
+    setQueueOpen(false);
+    stopMobileMediaService();
+  }, []);
 
   const handleToggleLike = useCallback(
     (trackId: string) => {
@@ -820,6 +787,75 @@ export function MobileApp() {
     void loadAndPlayTrack(queue[prevIdx]);
   }, [queue, queueIndex, loadAndPlayTrack]);
 
+  const handleDeleteTrackAudio = useCallback(
+    async (track: MobileTrack) => {
+      const wasPlayingCurrent = currentTrack?.id === track.id;
+      const oldQueue = queue;
+      const oldIdx = queueIndex;
+      const nextQueue = oldQueue.filter((t) => t.id !== track.id);
+
+      await deleteLocalTrackAssets(track);
+
+      const nextLib: MobileLibraryState = {
+        ...library,
+        tracks: library.tracks.filter((t) => t.id !== track.id),
+      };
+      await saveMobileLibrary(nextLib);
+      setLibrary(nextLib);
+      setCoverUrls((prev) => {
+        if (!(track.id in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[track.id];
+        return copy;
+      });
+      setDeltaPreview(null);
+
+      if (wasPlayingCurrent) {
+        if (nextQueue.length === 0) {
+          clearPlaybackCompletely();
+        } else {
+          const nextIdx = Math.min(Math.max(0, oldIdx), nextQueue.length - 1);
+          setQueue(nextQueue);
+          setQueueIndex(nextIdx);
+          void loadAndPlayTrack(nextQueue[nextIdx]);
+        }
+      } else if (nextQueue.length !== oldQueue.length) {
+        const removedBefore = oldQueue
+          .slice(0, Math.max(0, oldIdx))
+          .filter((t) => t.id === track.id).length;
+        setQueue(nextQueue);
+        setQueueIndex(Math.max(0, oldIdx - removedBefore));
+      }
+
+      notify(`Removed "${track.title}" from phone storage.`);
+    },
+    [
+      currentTrack,
+      queue,
+      queueIndex,
+      library,
+      clearPlaybackCompletely,
+      loadAndPlayTrack,
+      notify,
+    ]
+  );
+
+  const handleClearAllAudio = useCallback(async () => {
+    for (const t of library.tracks) {
+      await deleteLocalTrackAssets(t);
+    }
+    clearPlaybackCompletely();
+    const nextLib: MobileLibraryState = {
+      ...library,
+      tracks: [],
+    };
+    await saveMobileLibrary(nextLib);
+    setLibrary(nextLib);
+    setCoverUrls({});
+    setDeltaPreview(null);
+    notify("Removed all offline tracks from phone.");
+  }, [library, clearPlaybackCompletely, notify]);
+
   const handleSeek = useCallback(
     (sec: number) => {
       const audio = audioRef.current;
@@ -838,18 +874,20 @@ export function MobileApp() {
             durationSec: duration || currentTrack.duration_sec,
             positionSec: target,
             isPlaying,
+            isLiked: Boolean(currentTrack.is_liked),
+            shuffle,
           });
         });
       }
     },
-    [currentTrack, coverUrls, duration, isPlaying]
+    [currentTrack, coverUrls, duration, isPlaying, shuffle]
   );
 
   const getPreciseTime = useCallback(() => {
     return audioRef.current?.currentTime ?? currentTime;
   }, [currentTime]);
 
-  // Wire Native Android MediaSessionCompat + Web MediaSession controls
+  // Wire Native Android MediaSessionCompat + Web MediaSession controls (including Like & Shuffle CustomActions)
   useEffect(() => {
     return bindMobileMediaControls({
       onPlay: () => {
@@ -870,8 +908,14 @@ export function MobileApp() {
       onNext: handleNext,
       onPrev: handlePrev,
       onSeekTo: handleSeek,
+      onToggleLike: () => {
+        if (currentTrack) handleToggleLike(currentTrack.id);
+      },
+      onToggleShuffle: () => {
+        setShuffle((v) => !v);
+      },
     });
-  }, [handleNext, handlePrev, handleSeek]);
+  }, [handleNext, handlePrev, handleSeek, currentTrack, handleToggleLike]);
 
   useEffect(() => {
     if (!currentTrack) {
@@ -890,14 +934,16 @@ export function MobileApp() {
         durationSec: duration || currentTrack.duration_sec,
         positionSec: audioRef.current?.currentTime ?? currentTime,
         isPlaying,
+        isLiked: Boolean(currentTrack.is_liked),
+        shuffle,
       });
     });
     return () => {
       active = false;
     };
-    // Sync metadata & lockscreen progress whenever track, cover, duration, or play/pause changes
+    // Sync metadata, album art & lockscreen actions whenever track, cover, duration, play/pause, like, or shuffle changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentTrack, coverUrls, duration, isPlaying]);
+  }, [currentTrack, currentTrack?.is_liked, coverUrls, duration, isPlaying, shuffle]);
 
   // ---------------------------------------------------------------------------
   // Library Filtering, Artists Grouping, Genres Grouping, Playlists
@@ -1115,16 +1161,12 @@ export function MobileApp() {
           isCurrent ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--bg-hover)]"
         }`}
       >
-        <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-[var(--bg-elevated)]">
-          {thumb ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={thumb} alt="" className="h-full w-full object-cover" />
-          ) : (
-            <div className="flex h-full w-full items-center justify-center">
-              <Disc3 className="h-5 w-5 text-[var(--text-subdued)]" />
-            </div>
-          )}
-        </div>
+        <MobileCoverArt
+          src={thumb}
+          alt={track.title}
+          className="h-12 w-12 rounded-lg"
+          iconClassName="h-5 w-5"
+        />
         <div className="min-w-0 flex-1">
           <p
             className={`truncate text-[15px] font-bold leading-snug ${
@@ -1180,9 +1222,11 @@ export function MobileApp() {
         : "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
   };
 
-  // Cover-adaptive CSS vars + top ambient gradient wash for Library & Playlists
+  // Cover-adaptive CSS vars on root shell — keep root background solid neutral so NO cover tint
+  // ever leaks beneath the Bottom Navigation Bar or behind the Android bottom gesture pill.
   const rootStyle: React.CSSProperties = {
     paddingTop: "env(safe-area-inset-top)",
+    backgroundColor: isLight ? "#EFECE6" : "#121212",
     ["--accent-rgb" as string]: activeAccent.rgb,
     ["--accent-color" as string]: activeAccent.color,
     ["--accent-hover" as string]: activeAccent.hover,
@@ -1193,13 +1237,29 @@ export function MobileApp() {
     ["--accent-text" as string]: activeAccent.text,
     ["--accent-text-soft" as string]: activeAccent.textSoft,
     ["--accent-foreground" as string]: activeAccent.foreground,
-    backgroundImage: showTopAmbientGlow
-      ? isLight
-        ? `linear-gradient(180deg, rgba(${activeAccent.rgb}, 0.20) 0px, rgba(${activeAccent.rgb}, 0.07) 145px, transparent 275px)`
-        : `linear-gradient(180deg, rgba(${activeAccent.rgb}, 0.36) 0px, rgba(${activeAccent.rgb}, 0.14) 145px, transparent 275px)`
-      : undefined,
-    transition: "background 350ms ease, background-color 220ms ease",
+    transition: "background-color 220ms ease",
   };
+
+  const topAmbientOverlayStyle: React.CSSProperties | undefined =
+    showTopAmbientGlow
+      ? {
+          backgroundImage: isLight
+            ? `linear-gradient(180deg, rgba(${activeAccent.rgb}, 0.20) 0px, rgba(${activeAccent.rgb}, 0.07) 145px, transparent 275px)`
+            : `linear-gradient(180deg, rgba(${activeAccent.rgb}, 0.36) 0px, rgba(${activeAccent.rgb}, 0.14) 145px, transparent 275px)`,
+        }
+      : undefined;
+
+  const stickyFilterBgStyle: React.CSSProperties = useMemo(() => {
+    const baseHex = isLight ? "#EFECE6" : "#121212";
+    const { hex } = blendSurfaceWithAccent(
+      baseHex,
+      showTopAmbientGlow ? activeAccent.rgb : null,
+      showTopAmbientGlow ? (isLight ? 0.14 : 0.26) : 0
+    );
+    return {
+      backgroundColor: `${hex}E6`,
+    };
+  }, [isLight, showTopAmbientGlow, activeAccent.rgb]);
 
   const hasUpdateDot = updateResult?.status === "available";
 
@@ -1239,7 +1299,7 @@ export function MobileApp() {
 
       {/* Underlying App Shell (gently recedes while Full-Screen Now Playing is open) */}
       <div
-        className="flex min-h-0 flex-1 flex-col overflow-hidden will-change-transform"
+        className="relative flex min-h-0 flex-1 flex-col overflow-hidden will-change-transform"
         style={{
           transform: sheetOpen ? "scale(0.97)" : "scale(1)",
           opacity: sheetOpen ? 0.72 : 1,
@@ -1247,6 +1307,16 @@ export function MobileApp() {
             "transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease",
         }}
       >
+        {/* Top-Only Cover-Adaptive Ambient Glow (Strictly restricted to top hero/header band!) */}
+        {showTopAmbientGlow && topAmbientOverlayStyle && (
+          <div
+            aria-hidden="true"
+            data-mobile-ambient-overlay="true"
+            className="pointer-events-none absolute inset-x-0 top-0 z-0 h-[275px] transition-opacity duration-300"
+            style={topAmbientOverlayStyle}
+          />
+        )}
+
         {/* Mobile-Only Settings Screen */}
         {settingsOpen ? (
           <MobileSettingsView
@@ -1264,14 +1334,13 @@ export function MobileApp() {
             onUnpair={handleUnpair}
             onDeleteTrackAudio={handleDeleteTrackAudio}
             onClearAllAudio={handleClearAllAudio}
-            onClearCoverCache={handleClearCoverCache}
           />
         ) : (
           <>
             {/* Clean Mobile Top Header (Title + Search Toggle / Settings Gear ONLY) */}
             <header
               data-mobile-header="true"
-              className="flex shrink-0 items-center justify-between gap-2 px-4 pb-2 pt-3"
+              className="relative z-10 flex shrink-0 items-center justify-between gap-2 px-4 pb-2 pt-3"
             >
               <div className="flex min-w-0 flex-1 items-center gap-2.5">
                 {hasDetailBack && (
@@ -1334,7 +1403,10 @@ export function MobileApp() {
             </header>
 
             {/* Main Scrollable Content Area */}
-            <main className="no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+            <main
+              data-mobile-main-scroll="true"
+              className="no-scrollbar relative z-10 min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
+            >
               {/* TAB 1: LIBRARY */}
               {activeTab === "library" && (
                 <div
@@ -1465,61 +1537,66 @@ export function MobileApp() {
                     </div>
                   ) : (
                     <>
-                      {/* Collapsible Offline Search Bar */}
-                      {searchOpen && (
-                        <div className="flex min-h-[44px] items-center gap-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5">
-                          <Search className="h-4 w-4 shrink-0 text-[var(--text-subdued)]" />
-                          <input
-                            ref={searchInputRef}
-                            type="text"
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder="Search songs, artists, genres..."
-                            aria-label="Search mobile library"
-                            className="w-full min-w-0 bg-transparent text-sm text-[var(--text-primary)] placeholder-[var(--text-subdued)] outline-none"
-                          />
-                          {searchQuery && (
-                            <button
-                              type="button"
-                              onClick={() => setSearchQuery("")}
-                              aria-label="Clear search"
-                              className="p-1 text-[var(--text-secondary)]"
-                            >
-                              <X className="h-4 w-4" />
-                            </button>
-                          )}
-                        </div>
-                      )}
+                      {/* Sticky Filter Chips (All | Liked | Artists | Genres) + Optional Search Bar */}
+                      <div
+                        data-mobile-sticky-filters="true"
+                        style={stickyFilterBgStyle}
+                        className="sticky top-0 z-20 -mx-4 space-y-2.5 border-b border-[var(--border-subtle)]/40 px-4 pb-2.5 pt-1 backdrop-blur-md transition-colors duration-300"
+                      >
+                        {searchOpen && (
+                          <div className="flex min-h-[44px] items-center gap-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5">
+                            <Search className="h-4 w-4 shrink-0 text-[var(--text-subdued)]" />
+                            <input
+                              ref={searchInputRef}
+                              type="text"
+                              value={searchQuery}
+                              onChange={(e) => setSearchQuery(e.target.value)}
+                              placeholder="Search songs, artists, genres..."
+                              aria-label="Search mobile library"
+                              className="w-full min-w-0 bg-transparent text-sm text-[var(--text-primary)] placeholder-[var(--text-subdued)] outline-none"
+                            />
+                            {searchQuery && (
+                              <button
+                                type="button"
+                                onClick={() => setSearchQuery("")}
+                                aria-label="Clear search"
+                                className="p-1 text-[var(--text-secondary)]"
+                              >
+                                <X className="h-4 w-4" />
+                              </button>
+                            )}
+                          </div>
+                        )}
 
-                      {/* Quick Filter Chips: All | Liked | Artists | Genres */}
-                      <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
-                        {(
-                          [
-                            { id: "all", label: "All" },
-                            { id: "liked", label: "Liked" },
-                            { id: "artists", label: "Artists" },
-                            { id: "genres", label: "Genres" },
-                          ] as Array<{ id: LibraryFilterChip; label: string }>
-                        ).map((chip) => (
-                          <button
-                            key={chip.id}
-                            type="button"
-                            data-mobile-filter={chip.id}
-                            aria-pressed={filterChip === chip.id}
-                            onClick={() => {
-                              setFilterChip(chip.id);
-                              setSelectedArtist(null);
-                              setSelectedGenre(null);
-                            }}
-                            className={`min-h-[36px] shrink-0 rounded-full px-4 text-xs font-bold transition-all active:scale-95 ${
-                              filterChip === chip.id
-                                ? "bg-[var(--pill-primary-bg)] text-[var(--pill-primary-fg)]"
-                                : "bg-[var(--bg-elevated)]/85 text-[var(--text-secondary)]"
-                            }`}
-                          >
-                            {chip.label}
-                          </button>
-                        ))}
+                        <div className="no-scrollbar flex items-center gap-2 overflow-x-auto">
+                          {(
+                            [
+                              { id: "all", label: "All" },
+                              { id: "liked", label: "Liked" },
+                              { id: "artists", label: "Artists" },
+                              { id: "genres", label: "Genres" },
+                            ] as Array<{ id: LibraryFilterChip; label: string }>
+                          ).map((chip) => (
+                            <button
+                              key={chip.id}
+                              type="button"
+                              data-mobile-filter={chip.id}
+                              aria-pressed={filterChip === chip.id}
+                              onClick={() => {
+                                setFilterChip(chip.id);
+                                setSelectedArtist(null);
+                                setSelectedGenre(null);
+                              }}
+                              className={`min-h-[36px] shrink-0 rounded-full px-4 text-xs font-bold transition-all active:scale-95 ${
+                                filterChip === chip.id
+                                  ? "bg-[var(--pill-primary-bg)] text-[var(--pill-primary-fg)]"
+                                  : "bg-[var(--bg-elevated)]/90 text-[var(--text-secondary)]"
+                              }`}
+                            >
+                              {chip.label}
+                            </button>
+                          ))}
+                        </div>
                       </div>
 
                       {/* Empty Library CTA */}
@@ -1555,20 +1632,13 @@ export function MobileApp() {
                                 onClick={() => setSelectedArtist(group.name)}
                                 className="flex min-h-[60px] w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left active:bg-[var(--bg-hover)]"
                               >
-                                <div className="h-12 w-12 shrink-0 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                                  {group.coverUrl ? (
-                                    // eslint-disable-next-line @next/next/no-img-element
-                                    <img
-                                      src={group.coverUrl}
-                                      alt=""
-                                      className="h-full w-full object-cover"
-                                    />
-                                  ) : (
-                                    <div className="flex h-full w-full items-center justify-center text-xs font-extrabold text-[var(--text-secondary)]">
-                                      {getInitials(group.name)}
-                                    </div>
-                                  )}
-                                </div>
+                                <MobileCoverArt
+                                  src={group.coverUrl}
+                                  alt={group.name}
+                                  fallbackText={getInitials(group.name)}
+                                  className="h-12 w-12 rounded-full"
+                                  iconClassName="h-5 w-5"
+                                />
                                 <div className="min-w-0 flex-1">
                                   <p className="truncate text-[15px] font-bold text-[var(--text-primary)]">
                                     {group.name}
@@ -1826,20 +1896,12 @@ export function MobileApp() {
                     }}
                     className="flex min-w-0 flex-1 items-center gap-3 text-left"
                   >
-                    <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-[var(--bg-elevated)]">
-                      {coverUrls[currentTrack.id] ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img
-                          src={coverUrls[currentTrack.id]}
-                          alt=""
-                          className="h-full w-full object-cover"
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center">
-                          <Disc3 className="h-5 w-5 text-[var(--text-subdued)]" />
-                        </div>
-                      )}
-                    </div>
+                    <MobileCoverArt
+                      src={coverUrls[currentTrack.id]}
+                      alt={currentTrack.title}
+                      className="h-10 w-10 rounded-lg"
+                      iconClassName="h-5 w-5"
+                    />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-xs font-extrabold text-[var(--text-primary)]">
                         {currentTrack.title}
@@ -1875,12 +1937,13 @@ export function MobileApp() {
               </div>
             )}
 
-            {/* Spotify-Style 3-Tab Bottom Navigation Bar */}
+            {/* Spotify-Style 3-Tab Bottom Navigation Bar — 100% opaque surface through safe-area-inset-bottom */}
             <nav
               aria-label="Mobile Navigation"
               data-mobile-bottom-nav="true"
-              className="grid shrink-0 grid-cols-3 border-t border-[var(--border-subtle)] bg-[var(--bg-glass-strong)] backdrop-blur-lg"
+              className="relative z-20 grid shrink-0 grid-cols-3 border-t border-[var(--border-subtle)]"
               style={{
+                backgroundColor: isLight ? "#EFECE6" : "#121212",
                 paddingBottom: "max(8px, env(safe-area-inset-bottom))",
               }}
             >

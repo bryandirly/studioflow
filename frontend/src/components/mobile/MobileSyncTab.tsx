@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import jsQR from "jsqr";
 import {
   Camera,
@@ -580,44 +581,82 @@ export function MobileSyncTab({
         <ChevronRight className="h-4.5 w-4.5 shrink-0 text-[var(--text-subdued)]" />
       </button>
 
-      {/* Camera QR Scanner Modal Overlay */}
-      {scannerOpen && (
-        <div
-          data-mobile-qr-scanner="true"
-          className="fixed inset-0 z-[110] flex flex-col bg-black text-white"
-        >
+      {/* Camera QR Scanner Modal Overlay — Portaled to document.body so fixed inset-0 covers full viewport above header & bottom nav */}
+      {scannerOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
           <div
-            className="flex items-center justify-between px-4 py-3"
-            style={{ paddingTop: "max(12px, env(safe-area-inset-top))" }}
+            data-mobile-qr-scanner="true"
+            className="fixed inset-0 z-[110] flex flex-col bg-black text-white"
           >
-            <p className="text-sm font-bold">Scan Desktop QR Code</p>
-            <button
-              type="button"
-              onClick={stopCamera}
-              aria-label="Close QR scanner"
-              className="flex h-11 w-11 items-center justify-center rounded-full bg-white/15"
+            <div
+              className="flex shrink-0 items-center justify-between px-4 py-3"
+              style={{ paddingTop: "max(12px, env(safe-area-inset-top))" }}
             >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
-          <div className="relative flex flex-1 items-center justify-center overflow-hidden">
-            <video
-              ref={videoRef}
-              playsInline
-              muted
-              className="h-full w-full object-cover"
-            />
-            <canvas ref={canvasRef} className="hidden" />
-            <div className="pointer-events-none h-60 w-60 rounded-3xl border-2 border-white/90 shadow-[0_0_0_9999px_rgba(0,0,0,0.55)]" />
-          </div>
-          <p
-            className="px-6 py-4 text-center text-xs text-zinc-300"
-            style={{ paddingBottom: "max(20px, env(safe-area-inset-bottom))" }}
-          >
-            Point camera at the QR code inside StudioFlow Desktop → Connect Phone.
-          </p>
-        </div>
-      )}
+              <p className="text-sm font-bold">Scan Desktop QR Code</p>
+              <button
+                type="button"
+                onClick={stopCamera}
+                aria-label="Close QR scanner"
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-white/15 active:scale-95"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6">
+              <div
+                data-mobile-qr-frame="true"
+                className="relative mx-auto flex aspect-square w-full max-w-[320px] items-center justify-center overflow-hidden rounded-2xl bg-black shadow-2xl ring-1 ring-white/15"
+              >
+                <video
+                  ref={videoRef}
+                  data-mobile-qr-video="true"
+                  playsInline
+                  muted
+                  className="!absolute !inset-0 !m-0 !h-full !w-full !object-cover"
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "cover",
+                    margin: 0,
+                  }}
+                />
+                <canvas ref={canvasRef} className="hidden" />
+
+                {/* Centered Viewfinder Overlay + Subtle Corner Brackets + Scan Line */}
+                <div
+                  data-mobile-qr-viewfinder-wrap="true"
+                  className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                >
+                  <div
+                    data-mobile-qr-viewfinder="true"
+                    className="relative h-[68%] w-[68%] overflow-hidden rounded-2xl border border-white/25 shadow-[0_0_0_9999px_rgba(0,0,0,0.52)]"
+                  >
+                    {/* Crisp Corner Brackets */}
+                    <span className="absolute left-0 top-0 h-6 w-6 rounded-tl-xl border-l-[3px] border-t-[3px] border-white" />
+                    <span className="absolute right-0 top-0 h-6 w-6 rounded-tr-xl border-r-[3px] border-t-[3px] border-white" />
+                    <span className="absolute bottom-0 left-0 h-6 w-6 rounded-bl-xl border-b-[3px] border-l-[3px] border-white" />
+                    <span className="absolute bottom-0 right-0 h-6 w-6 rounded-br-xl border-b-[3px] border-r-[3px] border-white" />
+
+                    {/* Gentle Animated Scan Line */}
+                    <div className="sf-qr-scan-line absolute inset-x-3 top-2 h-0.5 rounded-full bg-white/85 shadow-[0_0_12px_rgba(255,255,255,0.85)]" />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <p
+              className="shrink-0 px-6 py-4 text-center text-xs text-zinc-300"
+              style={{ paddingBottom: "max(20px, env(safe-area-inset-bottom))" }}
+            >
+              Point camera at the QR code inside StudioFlow Desktop → Connect Phone.
+            </p>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

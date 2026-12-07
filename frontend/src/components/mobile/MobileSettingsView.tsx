@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   Download,
   HardDrive,
-  ImageOff,
   Info,
   Laptop,
   Loader2,
@@ -27,7 +26,7 @@ import type {
 import { getDownloadedStorageBytes } from "@/lib/mobile/storage";
 import type { MobileUpdateCheckResult } from "@/lib/mobile/updateChecker";
 
-export const MOBILE_APP_VERSION = "1.0.8";
+export const MOBILE_APP_VERSION = "1.0.9";
 
 interface MobileSettingsViewProps {
   pairing: PairingConfig | null;
@@ -41,7 +40,6 @@ interface MobileSettingsViewProps {
   onUnpair: () => Promise<void>;
   onDeleteTrackAudio: (track: MobileTrack) => Promise<void>;
   onClearAllAudio: () => Promise<void>;
-  onClearCoverCache: () => Promise<void>;
 }
 
 const THEME_OPTIONS: Array<{
@@ -106,16 +104,11 @@ export function MobileSettingsView({
   onUnpair,
   onDeleteTrackAudio,
   onClearAllAudio,
-  onClearCoverCache,
 }: MobileSettingsViewProps) {
   const { mode, surfaceTexture, setThemeMode, setSurfaceTexture } = useTheme();
   const [manageTracksOpen, setManageTracksOpen] = useState(false);
-  const [clearingCovers, setClearingCovers] = useState(false);
 
   const downloadedTracks = library.tracks.filter((t) => t.is_downloaded);
-  const cachedCoversCount = library.tracks.filter((t) =>
-    Boolean(t.local_cover_path)
-  ).length;
   const usedBytes = getDownloadedStorageBytes(library.tracks);
 
   const statusPill =
@@ -314,23 +307,11 @@ export function MobileSettingsView({
           <div className="mt-3 flex flex-col gap-2">
             <button
               type="button"
+              data-mobile-manage-tracks="true"
               onClick={() => setManageTracksOpen((v) => !v)}
               className="min-h-[42px] w-full rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-4 text-xs font-bold text-[var(--text-primary)]"
             >
               {manageTracksOpen ? "Hide Offline Tracks" : "Manage Offline Tracks"}
-            </button>
-
-            <button
-              type="button"
-              disabled={clearingCovers || cachedCoversCount === 0}
-              onClick={() => {
-                setClearingCovers(true);
-                void onClearCoverCache().finally(() => setClearingCovers(false));
-              }}
-              className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-4 text-xs font-semibold text-[var(--text-secondary)] disabled:opacity-45"
-            >
-              <ImageOff className="h-3.5 w-3.5" />
-              <span>Clear Cover Cache</span>
             </button>
           </div>
 

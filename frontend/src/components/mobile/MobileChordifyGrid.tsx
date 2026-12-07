@@ -5,7 +5,6 @@ import { LocateFixed, Sparkles } from "lucide-react";
 import type { ChordSegment, KeySegment } from "@/types/studioflow";
 import {
   EnharmonicPreference,
-  parseBeatsPerBar,
   transposeChord,
   transposeKey,
 } from "@/lib/chordTranspose";
@@ -27,6 +26,28 @@ export interface MobileChordMeasure {
   endTime: number;
   beats: MobileChordBeatCell[];
   modulationKey: string | null;
+}
+
+/**
+ * Smoothly aligns a target element inside a scrollable container to the upper ~22%
+ * reading zone (so upcoming lyric lines & chord bars have generous look-ahead room).
+ */
+export function scrollElementToUpperZone(
+  container: HTMLElement | null,
+  targetEl: HTMLElement | null,
+  ratio = 0.22,
+  behavior: ScrollBehavior = "smooth"
+): void {
+  if (!container || !targetEl) return;
+  const containerRect = container.getBoundingClientRect();
+  const targetRect = targetEl.getBoundingClientRect();
+  const targetTopInContent =
+    container.scrollTop + (targetRect.top - containerRect.top);
+  const desiredScrollTop = Math.max(
+    0,
+    Math.round(targetTopInContent - container.clientHeight * ratio)
+  );
+  container.scrollTo({ top: desiredScrollTop, behavior });
 }
 
 export function buildMobileChordMeasures(
@@ -108,6 +129,23 @@ export function findMobileActiveBeatIndex(
   return -1;
 }
 
+function getAdaptiveChordFontClass(label: string, beatCount: number): string {
+  const len = label.length;
+  if (beatCount >= 6) {
+    if (len >= 7) return "text-[10px] font-bold tracking-tight";
+    if (len >= 5) return "text-[11px] font-extrabold tracking-tight";
+    return "text-xs font-extrabold";
+  }
+  if (beatCount === 5) {
+    if (len >= 7) return "text-[11px] font-bold tracking-tight";
+    if (len >= 5) return "text-xs font-extrabold tracking-tight";
+    return "text-[13px] font-extrabold";
+  }
+  if (len >= 8) return "text-[11px] font-bold tracking-tight";
+  if (len >= 5) return "text-xs font-extrabold";
+  return "text-sm font-extrabold";
+}
+
 interface MobileChordifyGridProps {
   trackId: string;
   chords: ChordSegment[];
@@ -125,7 +163,6 @@ export function MobileChordifyGrid({
   trackId,
   chords,
   keySegments,
-  timeSignature,
   liveTimeSec,
   transposeSemitones,
   enharmonicPref,
@@ -133,7 +170,6 @@ export function MobileChordifyGrid({
   variant,
   onSeek,
 }: MobileChordifyGridProps) {
-  const beatsPerBar = parseBeatsPerBar(timeSignature);
   const measures = useMemo(
     () => buildMobileChordMeasures(chords, keySegments),
     [chords, keySegments]
@@ -170,10 +206,10 @@ export function MobileChordifyGrid({
     if (progTimerRef.current) window.clearTimeout(progTimerRef.current);
     progTimerRef.current = window.setTimeout(() => {
       programmaticScrollRef.current = false;
-    }, 450);
+    }, 950);
   };
 
-  // Auto-scroll smoothly when not manually paused
+  // Auto-scroll smoothly into upper ~22% reading zone when not manually paused
   useEffect(() => {
     if (manualScrollPaused || activeBeatIndex < 0) return;
     const container = containerRef.current;
@@ -184,7 +220,7 @@ export function MobileChordifyGrid({
       if (!beatNode) return;
       const targetLeft = Math.max(
         0,
-        beatNode.offsetLeft - container.clientWidth * 0.25
+        beatNode.offsetLeft - container.clientWidth * 0.22
       );
       if (Math.abs(container.scrollLeft - targetLeft) < 8) return;
       markProgrammaticScroll();
@@ -196,7 +232,7 @@ export function MobileChordifyGrid({
     const barNode = barRefs.current.get(activeBar);
     if (!barNode) return;
     markProgrammaticScroll();
-    barNode.scrollIntoView({ behavior: "smooth", block: "center" });
+    scrollElementToUpperZone(container, barNode, 0.22, "smooth");
   }, [activeBeatIndex, activeBar, manualScrollPaused, variant]);
 
   const handleManualScroll = () => {
@@ -208,11 +244,12 @@ export function MobileChordifyGrid({
 
   const handleResync = () => {
     setManualScrollPaused(false);
-    if (activeBar >= 0) {
+    const container = containerRef.current;
+    if (activeBar >= 0 && container) {
       const barNode = barRefs.current.get(activeBar);
       if (barNode) {
         markProgrammaticScroll();
-        barNode.scrollIntoView({ behavior: "smooth", block: "center" });
+        scrollElementToUpperZone(container, barNode, 0.22, "smooth");
       }
     }
   };
@@ -220,15 +257,13 @@ export function MobileChordifyGrid({
   const barBg = isLight
     ? "border-[#1C1B18]/12 bg-[#1C1B18]/[0.04]"
     : "border-white/10 bg-white/[0.04]";
-  const barActiveBg = isLight
-    ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
-    : "border-[var(--accent-border)] bg-[var(--accent-soft)]";
+  const barActiveBg = "border-[var(--accent-border)] bg-[var(--accent-soft)]";
   const beatIdleBg = isLight
-    ? "bg-[#EFECE6]/75 text-[#1C1B18]"
-    : "bg-black/30 text-white/90";
+    ? "bg-[#EFECE6]/85 text-[#1C1B18]"
+    : "bg-black/35 text-white/92";
   const mutedText = isLight ? "text-[#5C5851]" : "text-white/50";
 
-  // Compact Horizontal Top Beat Strip (for `Both` mode)
+  // Compact Horizontal Top Beat Strip (for Combined Lyrics + Chords mode)
   if (variant === "strip") {
     return (
       <div
@@ -271,7 +306,7 @@ export function MobileChordifyGrid({
                     }}
                     type="button"
                     onClick={() => onSeek(cell.startTime)}
-                    className={`min-w-[34px] rounded-lg px-1.5 py-1 text-center text-xs font-extrabold transition-all active:scale-95 ${
+                    className={`min-w-[36px] whitespace-nowrap rounded-lg px-2 py-1 text-center text-xs font-extrabold transition-all active:scale-95 ${
                       isActive
                         ? "bg-[var(--accent-color)] text-[var(--accent-foreground)] shadow-sm"
                         : cell.isChange
@@ -290,25 +325,21 @@ export function MobileChordifyGrid({
     );
   }
 
-  // Full Beat-Synced Chordify Measure Grid (for `Chords` only mode — 2 bars per row on portrait phone)
-  const beatColsClass =
-    beatsPerBar === 3
-      ? "grid-cols-3"
-      : beatsPerBar >= 6
-        ? "grid-cols-3"
-        : beatsPerBar === 2
-          ? "grid-cols-2"
-          : "grid-cols-4";
-
+  // Full Beat-Synced Chordify Measure Grid:
+  // Portrait phones (<640px) use 1 FULL-WIDTH bar per row with dynamic columns strictly matching
+  // each measure's detected beat count — ZERO chord truncation (`...`) and ZERO orphan beat wraps!
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
         ref={containerRef}
         data-mobile-chordify-grid="true"
         onScroll={handleManualScroll}
-        className="no-scrollbar min-h-0 flex-1 overflow-y-auto px-3.5 pb-20 pt-3"
+        className="no-scrollbar min-h-0 flex-1 overflow-y-auto px-3.5 pb-[55vh] pt-3"
       >
-        <div className="grid grid-cols-2 gap-2">
+        <div
+          data-mobile-chord-grid-layout="true"
+          className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+        >
           {measures.map((measure) => {
             const isBarActive = measure.bar === activeBar;
             const modKeyLabel = measure.modulationKey
@@ -318,6 +349,7 @@ export function MobileChordifyGrid({
                   enharmonicPref
                 )
               : null;
+            const beatCount = Math.max(1, measure.beats.length);
 
             return (
               <div
@@ -326,27 +358,35 @@ export function MobileChordifyGrid({
                   barRefs.current.set(measure.bar, el);
                 }}
                 data-mobile-chord-bar={measure.bar}
-                className={`flex flex-col gap-1.5 rounded-2xl border p-2 transition-colors ${
+                data-mobile-chord-bar-active={isBarActive ? "true" : undefined}
+                data-beat-count={beatCount}
+                className={`flex flex-col gap-2 rounded-2xl border p-2.5 transition-colors ${
                   isBarActive ? barActiveBg : barBg
                 }`}
               >
                 <div className="flex items-center justify-between gap-1 px-0.5">
                   <span
-                    className={`text-[10px] font-bold tabular-nums ${
+                    className={`text-[11px] font-bold tabular-nums ${
                       isBarActive ? "text-[var(--accent-text)]" : mutedText
                     }`}
                   >
                     Bar {measure.bar}
                   </span>
                   {modKeyLabel && (
-                    <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--accent-soft)] px-1.5 py-0.5 text-[9px] font-extrabold text-[var(--accent-text)]">
+                    <span className="inline-flex items-center gap-0.5 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-extrabold text-[var(--accent-text)]">
                       <Sparkles className="h-2.5 w-2.5" />
                       {modKeyLabel}
                     </span>
                   )}
                 </div>
 
-                <div className={`grid ${beatColsClass} gap-1`}>
+                <div
+                  data-mobile-bar-beats-row="true"
+                  className="grid gap-1.5"
+                  style={{
+                    gridTemplateColumns: `repeat(${beatCount}, minmax(0, 1fr))`,
+                  }}
+                >
                   {measure.beats.map((cell) => {
                     const isActive = cell.index === activeBeatIndex;
                     const label = cell.isRest
@@ -356,6 +396,13 @@ export function MobileChordifyGrid({
                           transposeSemitones,
                           enharmonicPref
                         );
+                    const displayed =
+                      cell.isChange || isActive || cell.isRest ? label : "·";
+                    const fontClass =
+                      displayed === "·"
+                        ? "text-sm font-extrabold"
+                        : getAdaptiveChordFontClass(displayed, beatCount);
+
                     return (
                       <button
                         key={cell.index}
@@ -363,8 +410,9 @@ export function MobileChordifyGrid({
                           beatRefs.current.set(cell.index, el);
                         }}
                         type="button"
+                        data-mobile-chord-cell="true"
                         onClick={() => onSeek(cell.startTime)}
-                        className={`flex min-h-[42px] items-center justify-center rounded-xl px-1 text-center text-[11px] font-extrabold leading-tight transition-all active:scale-95 ${
+                        className={`flex min-h-[46px] items-center justify-center rounded-xl px-1 text-center leading-tight transition-all active:scale-95 ${fontClass} ${
                           isActive
                             ? "bg-[var(--accent-color)] text-[var(--accent-foreground)] shadow-sm"
                             : cell.isChange
@@ -374,9 +422,7 @@ export function MobileChordifyGrid({
                                 : "bg-white/[0.03] text-white/35"
                         }`}
                       >
-                        <span className="truncate">
-                          {cell.isChange || isActive || cell.isRest ? label : "·"}
-                        </span>
+                        <span className="whitespace-nowrap">{displayed}</span>
                       </button>
                     );
                   })}

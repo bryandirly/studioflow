@@ -560,9 +560,25 @@
   animation: sf-mobile-push-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+@keyframes sf-qr-scan {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate3d(0, 180px, 0);
+    opacity: 0.95;
+  }
+}
+
+.sf-qr-scan-line {
+  animation: sf-qr-scan 2.4s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sf-mobile-tab-enter,
-  .sf-mobile-push-enter {
+  .sf-mobile-push-enter,
+  .sf-qr-scan-line {
     animation: none !important;
   }
 }

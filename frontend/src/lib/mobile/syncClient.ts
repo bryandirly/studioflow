@@ -12,6 +12,7 @@ import type {
   SyncProgressState,
 } from "@/lib/mobile/types";
 import {
+  cleanupOrphanedCovers,
   deleteLocalTrackAssets,
   downloadOriginalTrackAudio,
   downloadTrackCoverThumbnail,
@@ -579,13 +580,16 @@ export async function executeDeltaSync(
     message: "Saving offline library...",
   });
 
+  const finalTracks = Array.from(trackMap.values()).sort((a, b) =>
+    b.created_at.localeCompare(a.created_at)
+  );
+  await cleanupOrphanedCovers(new Set(finalTracks.map((t) => t.id)));
+
   const finalLib: MobileLibraryState = {
     version: 1,
     last_synced_at: manifest.server_time,
     server_name: manifest.server_name,
-    tracks: Array.from(trackMap.values()).sort((a, b) =>
-      b.created_at.localeCompare(a.created_at)
-    ),
+    tracks: finalTracks,
     playlists: manifest.playlists,
   };
   await saveMobileLibrary(finalLib);

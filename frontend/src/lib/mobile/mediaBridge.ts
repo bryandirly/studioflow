@@ -7,19 +7,33 @@ interface StudioFlowMediaNativePlugin {
     artist: string;
     album?: string;
     coverPath?: string | null;
+    coverBase64?: string | null;
     durationMs?: number;
     positionMs?: number;
     isPlaying: boolean;
+    isLiked?: boolean;
+    shuffle?: boolean;
   }): Promise<void>;
   clearNotification(): Promise<void>;
   setSystemBarAppearance(opts: {
-    backgroundColor: string;
-    isLight: boolean;
+    statusBarColor: string;
+    isLightStatus: boolean;
+    navBarColor: string;
+    isLightNav: boolean;
+    backgroundColor?: string;
+    isLight?: boolean;
   }): Promise<void>;
   addListener(
     eventName: "mediaAction",
     listenerFunc: (event: {
-      action: "play" | "pause" | "next" | "prev" | "seekTo";
+      action:
+        | "play"
+        | "pause"
+        | "next"
+        | "prev"
+        | "seekTo"
+        | "toggleLike"
+        | "toggleShuffle";
       positionSec?: number;
     }) => void
   ): Promise<{ remove: () => Promise<void> }>;
@@ -35,6 +49,8 @@ export interface MediaActionHandlers {
   onNext: () => void;
   onPrev: () => void;
   onSeekTo?: (sec: number) => void;
+  onToggleLike?: () => void;
+  onToggleShuffle?: () => void;
 }
 
 export function bindMobileMediaControls(handlers: MediaActionHandlers): () => void {
@@ -61,6 +77,8 @@ export function bindMobileMediaControls(handlers: MediaActionHandlers): () => vo
       else if (action === "pause") handlers.onPause();
       else if (action === "next") handlers.onNext();
       else if (action === "prev") handlers.onPrev();
+      else if (action === "toggleLike") handlers.onToggleLike?.();
+      else if (action === "toggleShuffle") handlers.onToggleShuffle?.();
       else if (
         action === "seekTo" &&
         typeof positionSec === "number" &&
@@ -86,9 +104,12 @@ export function syncMobileMediaMetadata(opts: {
   album?: string;
   artworkUrl?: string | null;
   nativeCoverPath?: string | null;
+  coverBase64?: string | null;
   durationSec?: number;
   positionSec?: number;
   isPlaying: boolean;
+  isLiked?: boolean;
+  shuffle?: boolean;
 }): void {
   const durationSec = Number.isFinite(opts.durationSec)
     ? Math.max(0, Number(opts.durationSec))
@@ -100,7 +121,7 @@ export function syncMobileMediaMetadata(opts: {
   if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
     try {
       const artwork: MediaImage[] = opts.artworkUrl
-        ? [{ src: opts.artworkUrl, sizes: "320x320", type: "image/jpeg" }]
+        ? [{ src: opts.artworkUrl, sizes: "512x512", type: "image/jpeg" }]
         : [];
       navigator.mediaSession.metadata = new MediaMetadata({
         title: opts.title,
@@ -115,7 +136,7 @@ export function syncMobileMediaMetadata(opts: {
       ) {
         navigator.mediaSession.setPositionState({
           duration: durationSec,
-          playbackRate: 1.0,
+          playbackRate: opts.isPlaying ? 1.0 : 0.0,
           position: positionSec,
         });
       }
@@ -130,9 +151,12 @@ export function syncMobileMediaMetadata(opts: {
       artist: opts.artist,
       album: opts.album || "StudioFlow",
       coverPath: opts.nativeCoverPath || "",
+      coverBase64: opts.coverBase64 || "",
       durationMs: Math.round(durationSec * 1000),
       positionMs: Math.round(positionSec * 1000),
       isPlaying: opts.isPlaying,
+      isLiked: Boolean(opts.isLiked),
+      shuffle: Boolean(opts.shuffle),
     }).catch(() => {});
   }
 }
@@ -191,22 +215,28 @@ export function blendSurfaceWithAccent(
   return { hex, isLightSurface: luminance > 0.58 };
 }
 
+export interface MobileSystemBarOptions {
+  statusBarColor: string;
+  isLightStatus: boolean;
+  navBarColor: string;
+  isLightNav: boolean;
+}
+
 /**
- * Synchronize Android status bar, navigation bar, icon contrast, and browser theme-color
- * with StudioFlow Mobile's exact top surface color (cover-adaptive tint or Dark/Light neutral).
+ * Synchronize Android status bar & navigation bar independently so the top status bar
+ * blends with the cover-adaptive header tint while the bottom gesture bar ALWAYS matches
+ * the opaque bottom navigation bar / Now Playing bottom surface (zero cover-color bleed).
  */
 export function syncMobileSystemBars(
-  resolvedThemeOrOpts:
-    | "light"
-    | "dark"
-    | { backgroundColor: string; isLight: boolean }
+  resolvedThemeOrOpts: "light" | "dark" | MobileSystemBarOptions
 ): void {
-  const { backgroundColor, isLight } =
+  const opts: MobileSystemBarOptions =
     typeof resolvedThemeOrOpts === "string"
       ? {
-          backgroundColor:
-            resolvedThemeOrOpts === "light" ? "#EFECE6" : "#121212",
-          isLight: resolvedThemeOrOpts === "light",
+          statusBarColor: resolvedThemeOrOpts === "light" ? "#EFECE6" : "#121212",
+          isLightStatus: resolvedThemeOrOpts === "light",
+          navBarColor: resolvedThemeOrOpts === "light" ? "#EFECE6" : "#121212",
+          isLightNav: resolvedThemeOrOpts === "light",
         }
       : resolvedThemeOrOpts;
 
@@ -217,17 +247,27 @@ export function syncMobileSystemBars(
       meta.name = "theme-color";
       document.head.appendChild(meta);
     }
-    meta.content = backgroundColor;
-    document.documentElement.dataset.mobileStatusBarColor = backgroundColor;
+    meta.content = opts.statusBarColor;
+    document.documentElement.dataset.mobileStatusBarColor = opts.statusBarColor;
+    document.documentElement.dataset.mobileNavBarColor = opts.navBarColor;
   }
 
   if (!Capacitor.isNativePlatform()) return;
 
   void StatusBar.setOverlaysWebView({ overlay: false }).catch(() => {});
-  void StatusBar.setBackgroundColor({ color: backgroundColor }).catch(() => {});
-  void StatusBar.setStyle({ style: isLight ? Style.Light : Style.Dark }).catch(() => {});
+  void StatusBar.setBackgroundColor({ color: opts.statusBarColor }).catch(() => {});
+  void StatusBar.setStyle({
+    style: opts.isLightStatus ? Style.Light : Style.Dark,
+  }).catch(() => {});
 
   if (NativeMedia) {
-    void NativeMedia.setSystemBarAppearance({ backgroundColor, isLight }).catch(() => {});
+    void NativeMedia.setSystemBarAppearance({
+      statusBarColor: opts.statusBarColor,
+      isLightStatus: opts.isLightStatus,
+      navBarColor: opts.navBarColor,
+      isLightNav: opts.isLightNav,
+      backgroundColor: opts.statusBarColor,
+      isLight: opts.isLightStatus,
+    }).catch(() => {});
   }
 }

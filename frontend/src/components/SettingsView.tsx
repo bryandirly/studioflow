@@ -442,7 +442,7 @@ export function SettingsView({
 
   const appVersionLabel = desktopInfo?.version
     ? `StudioFlow v${desktopInfo.version}`
-    : "StudioFlow v1.0.8";
+    : "StudioFlow v1.0.9";
 
   const updateSubtext = (() => {
     if (!desktopInfo?.isDesktop) {
