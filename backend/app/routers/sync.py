@@ -107,6 +107,18 @@ def post_regenerate_sync_token(request: Request) -> dict:
     }
 
 
+@router.get("/ping")
+def get_sync_ping() -> dict:
+    """Fast lightweight LAN/tunnel reachability check (no library secrets exposed)."""
+    cfg = get_or_create_sync_config()
+    return {
+        "ok": True,
+        "app": "StudioFlow",
+        "version": APP_VERSION,
+        "server_name": str(cfg.get("server_name") or "StudioFlow Desktop"),
+    }
+
+
 @router.get("/info")
 def get_sync_info(
     request: Request,

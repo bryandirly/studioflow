@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 /**
- * StudioFlow v1.0.7 — Cloud Android Project Configurator.
+ * StudioFlow v1.0.8 — Cloud Android Project Configurator.
  * Executed automatically inside GitHub Actions after `npx cap add android`:
  *  - Sets versionName / versionCode from package.json
+ *  - Adds `androidx.media:media:1.7.0` for native MediaSessionCompat & MediaStyle notifications
  *  - Installs StudioFlow app launcher icons from electron/assets/icon.png
- *  - Enables LAN cleartext sync, `studioflow://pair` deep-link intent-filter,
- *    and Android Foreground Media Playback Service permissions
- *  - Generates native `MediaPlaybackService.java` + `StudioFlowMediaPlugin.java`
- *    and configures `MainActivity.java` with deterministic `WindowInsetsCompat`
- *    system-bar & cutout padding (Android 10–16 / HyperOS edge-to-edge safe)
- *    plus dynamic Dark/Light status & navigation bar appearance sync.
+ *  - Generates `res/xml/network_security_config.xml` + enables cleartext LAN sync,
+ *    `studioflow://pair` deep-link intent-filter, and Foreground Media Playback permissions
+ *  - Generates native `MediaPlaybackService.java` (Spotify-style lockscreen & shade media card
+ *    with album art, seek progress, and interactive Prev/Play-Pause/Next/Seek controls),
+ *    `StudioFlowMediaPlugin.java`, and `MainActivity.java` (deterministic WindowInsetsCompat
+ *    padding + dynamic cover-adaptive status/nav bar appearance + Android 13+ notification prompt).
  */
 
 import fs from "fs";
@@ -23,6 +24,7 @@ const repoRoot = path.resolve(__dirname, "..");
 const androidRoot = path.join(repoRoot, "frontend", "android");
 const appDir = path.join(androidRoot, "app");
 const resDir = path.join(appDir, "src", "main", "res");
+const xmlResDir = path.join(resDir, "xml");
 const javaPkgDir = path.join(appDir, "src", "main", "java", "com", "studioflow", "mobile");
 const manifestPath = path.join(appDir, "src", "main", "AndroidManifest.xml");
 const buildGradlePath = path.join(appDir, "build.gradle");
@@ -33,18 +35,26 @@ if (!fs.existsSync(manifestPath)) {
   process.exit(1);
 }
 
-// 1. Sync versionName / versionCode from root package.json
+// 1. Sync versionName / versionCode & add androidx.media:media dependency in app/build.gradle
 const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
-const versionName = String(rootPkg.version || "1.0.7").replace(/^v/i, "");
-const [maj = 1, min = 0, pat = 7] = versionName.split(".").map((n) => parseInt(n, 10) || 0);
+const versionName = String(rootPkg.version || "1.0.8").replace(/^v/i, "");
+const [maj = 1, min = 0, pat = 8] = versionName.split(".").map((n) => parseInt(n, 10) || 0);
 const versionCode = maj * 10000 + min * 100 + pat;
 
 if (fs.existsSync(buildGradlePath)) {
   let gradle = fs.readFileSync(buildGradlePath, "utf8");
   gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
   gradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${versionName}"`);
+  if (!gradle.includes("androidx.media:media:")) {
+    gradle = gradle.replace(
+      /dependencies\s*\{/,
+      `dependencies {\n    implementation "androidx.media:media:1.7.0"`
+    );
+  }
   fs.writeFileSync(buildGradlePath, gradle, "utf8");
-  console.log(`[StudioFlow Android] Set versionName=${versionName}, versionCode=${versionCode}`);
+  console.log(
+    `[StudioFlow Android] Set versionName=${versionName}, versionCode=${versionCode}, added androidx.media:media:1.7.0`
+  );
 }
 
 // 2. Copy/resize StudioFlow launcher icons cleanly
@@ -73,11 +83,26 @@ if (fs.existsSync(iconSrc)) {
   console.log("[StudioFlow Android] Installed StudioFlow launcher icons.");
 }
 
-// 3. Patch AndroidManifest.xml (permissions, cleartext LAN, deep-link, Foreground Media Service)
+// 3. Write res/xml/network_security_config.xml permitting LAN cleartext HTTP cleanly
+fs.mkdirSync(xmlResDir, { recursive: true });
+const networkSecurityXml = `<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
+`;
+fs.writeFileSync(path.join(xmlResDir, "network_security_config.xml"), networkSecurityXml, "utf8");
+console.log("[StudioFlow Android] Wrote res/xml/network_security_config.xml.");
+
+// 4. Patch AndroidManifest.xml (permissions, cleartext LAN, networkSecurityConfig, deep-link, MediaPlaybackService)
 let manifest = fs.readFileSync(manifestPath, "utf8");
 
 const requiredPermissions = [
   "android.permission.INTERNET",
+  "android.permission.ACCESS_NETWORK_STATE",
   "android.permission.WAKE_LOCK",
   "android.permission.FOREGROUND_SERVICE",
   "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
@@ -98,6 +123,13 @@ if (!manifest.includes("android:usesCleartextTraffic")) {
   manifest = manifest.replace(
     "<application",
     `<application\n        android:usesCleartextTraffic="true"`
+  );
+}
+
+if (!manifest.includes("android:networkSecurityConfig")) {
+  manifest = manifest.replace(
+    "<application",
+    `<application\n        android:networkSecurityConfig="@xml/network_security_config"`
   );
 }
 
@@ -125,9 +157,9 @@ if (!manifest.includes("MediaPlaybackService")) {
 }
 
 fs.writeFileSync(manifestPath, manifest, "utf8");
-console.log("[StudioFlow Android] Patched AndroidManifest.xml with deep-link & media service.");
+console.log("[StudioFlow Android] Patched AndroidManifest.xml with LAN security config, deep-link & MediaPlaybackService.");
 
-// 4. Write native MediaPlaybackService.java, StudioFlowMediaPlugin.java, and MainActivity.java
+// 5. Write native MediaPlaybackService.java, StudioFlowMediaPlugin.java, and MainActivity.java
 fs.mkdirSync(javaPkgDir, { recursive: true });
 
 const mediaServiceJava = `package com.studioflow.mobile;
@@ -139,14 +171,20 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.support.v4.media.MediaMetadataCompat;
+import android.support.v4.media.session.MediaSessionCompat;
+import android.support.v4.media.session.PlaybackStateCompat;
 import androidx.core.app.NotificationCompat;
+import java.io.File;
 
 public class MediaPlaybackService extends Service {
     public static final String CHANNEL_ID = "studioflow_media_playback";
-    public static final int NOTIFICATION_ID = 4106;
+    public static final int NOTIFICATION_ID = 4108;
     public static final String ACTION_UPDATE = "com.studioflow.mobile.ACTION_UPDATE";
     public static final String ACTION_PLAY = "com.studioflow.mobile.ACTION_PLAY";
     public static final String ACTION_PAUSE = "com.studioflow.mobile.ACTION_PAUSE";
@@ -154,15 +192,89 @@ public class MediaPlaybackService extends Service {
     public static final String ACTION_PREV = "com.studioflow.mobile.ACTION_PREV";
 
     private PowerManager.WakeLock wakeLock;
+    private MediaSessionCompat mediaSession;
+    private String cachedCoverPath = null;
+    private Bitmap cachedCoverBitmap = null;
 
     @Override
     public void onCreate() {
         super.onCreate();
         createChannel();
+
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         if (pm != null) {
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "StudioFlow::AudioPlayback");
             wakeLock.setReferenceCounted(false);
+        }
+
+        mediaSession = new MediaSessionCompat(this, "StudioFlowMediaSession");
+        mediaSession.setCallback(new MediaSessionCompat.Callback() {
+            @Override
+            public void onPlay() {
+                StudioFlowMediaPlugin.emitAction("play");
+            }
+
+            @Override
+            public void onPause() {
+                StudioFlowMediaPlugin.emitAction("pause");
+            }
+
+            @Override
+            public void onSkipToNext() {
+                StudioFlowMediaPlugin.emitAction("next");
+            }
+
+            @Override
+            public void onSkipToPrevious() {
+                StudioFlowMediaPlugin.emitAction("prev");
+            }
+
+            @Override
+            public void onSeekTo(long posMs) {
+                StudioFlowMediaPlugin.emitSeekAction(posMs / 1000.0);
+            }
+        });
+        mediaSession.setActive(true);
+    }
+
+    private Bitmap loadCoverBitmap(String rawPath) {
+        if (rawPath == null || rawPath.trim().isEmpty()) {
+            cachedCoverPath = null;
+            cachedCoverBitmap = null;
+            return null;
+        }
+        String cleanPath = rawPath.trim();
+        if (cleanPath.startsWith("file://")) {
+            cleanPath = cleanPath.substring("file://".length());
+        }
+        if (cleanPath.equals(cachedCoverPath) && cachedCoverBitmap != null && !cachedCoverBitmap.isRecycled()) {
+            return cachedCoverBitmap;
+        }
+        try {
+            File file = new File(cleanPath);
+            if (!file.exists() || !file.isFile()) {
+                return null;
+            }
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getAbsolutePath(), bounds);
+
+            int sampleSize = 1;
+            int maxDim = Math.max(bounds.outWidth, bounds.outHeight);
+            while (maxDim / sampleSize > 512) {
+                sampleSize *= 2;
+            }
+
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sampleSize;
+            Bitmap bmp = BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+            if (bmp != null) {
+                cachedCoverPath = cleanPath;
+                cachedCoverBitmap = bmp;
+            }
+            return bmp;
+        } catch (Exception ignored) {
+            return null;
         }
     }
 
@@ -188,9 +300,15 @@ public class MediaPlaybackService extends Service {
 
         String title = intent.getStringExtra("title");
         String artist = intent.getStringExtra("artist");
+        String album = intent.getStringExtra("album");
+        String coverPath = intent.getStringExtra("coverPath");
+        long durationMs = intent.getLongExtra("durationMs", 0L);
+        long positionMs = intent.getLongExtra("positionMs", 0L);
         boolean isPlaying = intent.getBooleanExtra("isPlaying", false);
+
         if (title == null || title.isEmpty()) title = "StudioFlow";
         if (artist == null) artist = "";
+        if (album == null) album = "StudioFlow";
 
         if (isPlaying) {
             if (wakeLock != null && !wakeLock.isHeld()) {
@@ -200,7 +318,43 @@ public class MediaPlaybackService extends Service {
             wakeLock.release();
         }
 
-        Notification notification = buildNotification(title, artist, isPlaying);
+        Bitmap coverBmp = loadCoverBitmap(coverPath);
+
+        if (mediaSession != null) {
+            MediaMetadataCompat.Builder metaBuilder = new MediaMetadataCompat.Builder()
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+                .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, album);
+            if (durationMs > 0) {
+                metaBuilder.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, durationMs);
+            }
+            if (coverBmp != null) {
+                metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, coverBmp);
+                metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, coverBmp);
+            }
+            mediaSession.setMetadata(metaBuilder.build());
+
+            long supportedActions =
+                PlaybackStateCompat.ACTION_PLAY |
+                PlaybackStateCompat.ACTION_PAUSE |
+                PlaybackStateCompat.ACTION_PLAY_PAUSE |
+                PlaybackStateCompat.ACTION_SKIP_TO_NEXT |
+                PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS |
+                PlaybackStateCompat.ACTION_SEEK_TO;
+
+            PlaybackStateCompat playbackState = new PlaybackStateCompat.Builder()
+                .setActions(supportedActions)
+                .setState(
+                    isPlaying ? PlaybackStateCompat.STATE_PLAYING : PlaybackStateCompat.STATE_PAUSED,
+                    Math.max(0L, positionMs),
+                    isPlaying ? 1.0f : 0.0f
+                )
+                .build();
+            mediaSession.setPlaybackState(playbackState);
+            mediaSession.setActive(true);
+        }
+
+        Notification notification = buildNotification(title, artist, album, coverBmp, isPlaying);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
@@ -213,7 +367,13 @@ public class MediaPlaybackService extends Service {
         return START_STICKY;
     }
 
-    private Notification buildNotification(String title, String artist, boolean isPlaying) {
+    private Notification buildNotification(
+        String title,
+        String artist,
+        String album,
+        Bitmap coverBmp,
+        boolean isPlaying
+    ) {
         Intent openIntent = new Intent(this, MainActivity.class);
         openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
@@ -232,13 +392,15 @@ public class MediaPlaybackService extends Service {
             this, 3, new Intent(this, MediaPlaybackService.class).setAction(ACTION_NEXT), piFlags
         );
 
-        return new NotificationCompat.Builder(this, CHANNEL_ID)
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(artist)
+            .setSubText(album)
             .setContentIntent(contentPi)
             .setOngoing(isPlaying)
             .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .addAction(android.R.drawable.ic_media_previous, "Previous", prevPi)
             .addAction(
@@ -246,8 +408,21 @@ public class MediaPlaybackService extends Service {
                 isPlaying ? "Pause" : "Play",
                 togglePi
             )
-            .addAction(android.R.drawable.ic_media_next, "Next", nextPi)
-            .build();
+            .addAction(android.R.drawable.ic_media_next, "Next", nextPi);
+
+        if (coverBmp != null) {
+            builder.setLargeIcon(coverBmp);
+        }
+
+        if (mediaSession != null) {
+            builder.setStyle(
+                new androidx.media.app.NotificationCompat.MediaStyle()
+                    .setMediaSession(mediaSession.getSessionToken())
+                    .setShowActionsInCompactView(0, 1, 2)
+            );
+        }
+
+        return builder.build();
     }
 
     private void createChannel() {
@@ -257,8 +432,9 @@ public class MediaPlaybackService extends Service {
                 "StudioFlow Playback",
                 NotificationManager.IMPORTANCE_LOW
             );
-            channel.setDescription("Offline music playback controls");
+            channel.setDescription("Offline music playback & lockscreen controls");
             channel.setShowBadge(false);
+            channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
             NotificationManager nm = getSystemService(NotificationManager.class);
             if (nm != null) {
                 nm.createNotificationChannel(channel);
@@ -268,6 +444,11 @@ public class MediaPlaybackService extends Service {
 
     @Override
     public void onDestroy() {
+        if (mediaSession != null) {
+            mediaSession.setActive(false);
+            mediaSession.release();
+            mediaSession = null;
+        }
         if (wakeLock != null && wakeLock.isHeld()) {
             wakeLock.release();
         }
@@ -312,11 +493,25 @@ public class StudioFlowMediaPlugin extends Plugin {
         }
     }
 
-    @PluginMethod
-    public void updateNowPlaying(PluginCall call) {
+    public static void emitSeekAction(double positionSec) {
+        if (activeInstance != null) {
+            JSObject data = new JSObject();
+            data.put("action", "seekTo");
+            data.put("positionSec", positionSec);
+            activeInstance.notifyListeners("mediaAction", data);
+        }
+    }
+
+    private void dispatchUpdateMetadata(PluginCall call) {
         String title = call.getString("title", "StudioFlow");
         String artist = call.getString("artist", "");
-        boolean isPlaying = call.getBoolean("isPlaying", false);
+        String album = call.getString("album", "StudioFlow");
+        String coverPath = call.getString("coverPath", "");
+        Double durationVal = call.getDouble("durationMs", 0.0);
+        Double positionVal = call.getDouble("positionMs", 0.0);
+        long durationMs = durationVal != null ? Math.max(0L, durationVal.longValue()) : 0L;
+        long positionMs = positionVal != null ? Math.max(0L, positionVal.longValue()) : 0L;
+        boolean isPlaying = Boolean.TRUE.equals(call.getBoolean("isPlaying", false));
         audioActivelyPlaying = isPlaying;
 
         Context ctx = getContext();
@@ -324,6 +519,10 @@ public class StudioFlowMediaPlugin extends Plugin {
         intent.setAction(MediaPlaybackService.ACTION_UPDATE);
         intent.putExtra("title", title);
         intent.putExtra("artist", artist);
+        intent.putExtra("album", album);
+        intent.putExtra("coverPath", coverPath);
+        intent.putExtra("durationMs", durationMs);
+        intent.putExtra("positionMs", positionMs);
         intent.putExtra("isPlaying", isPlaying);
 
         try {
@@ -338,13 +537,28 @@ public class StudioFlowMediaPlugin extends Plugin {
     }
 
     @PluginMethod
-    public void stopService(PluginCall call) {
+    public void startOrUpdateMetadata(PluginCall call) {
+        dispatchUpdateMetadata(call);
+    }
+
+    @PluginMethod
+    public void updateNowPlaying(PluginCall call) {
+        dispatchUpdateMetadata(call);
+    }
+
+    @PluginMethod
+    public void clearNotification(PluginCall call) {
         audioActivelyPlaying = false;
         try {
             getContext().stopService(new Intent(getContext(), MediaPlaybackService.class));
         } catch (Exception ignored) {
         }
         call.resolve();
+    }
+
+    @PluginMethod
+    public void stopService(PluginCall call) {
+        clearNotification(call);
     }
 
     @PluginMethod
@@ -366,11 +580,16 @@ public class StudioFlowMediaPlugin extends Plugin {
 
 const mainActivityJava = `package com.studioflow.mobile;
 
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -379,12 +598,33 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private static final int REQ_POST_NOTIFICATIONS = 4108;
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(StudioFlowMediaPlugin.class);
         super.onCreate(savedInstanceState);
         setupSafeSystemBarInsets();
         applySystemBarAppearance("#121212", false);
+        requestNotificationPermissionIfNeeded();
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                try {
+                    ActivityCompat.requestPermissions(
+                        this,
+                        new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                        REQ_POST_NOTIFICATIONS
+                    );
+                } catch (Exception ignored) {
+                }
+            }
+        }
     }
 
     private void setupSafeSystemBarInsets() {
@@ -467,4 +707,4 @@ public class MainActivity extends BridgeActivity {
 fs.writeFileSync(path.join(javaPkgDir, "MediaPlaybackService.java"), mediaServiceJava, "utf8");
 fs.writeFileSync(path.join(javaPkgDir, "StudioFlowMediaPlugin.java"), mediaPluginJava, "utf8");
 fs.writeFileSync(path.join(javaPkgDir, "MainActivity.java"), mainActivityJava, "utf8");
-console.log("[StudioFlow Android] Wrote MediaPlaybackService, StudioFlowMediaPlugin & MainActivity.");
+console.log("[StudioFlow Android] Wrote MediaSessionCompat MediaPlaybackService, StudioFlowMediaPlugin & MainActivity.");

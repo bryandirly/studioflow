@@ -13,6 +13,7 @@ StudioFlow v1.0.6 — Laptop-to-Phone Zero-Compression Offline Sync Service.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import hmac
 import json
 import logging
@@ -33,7 +34,7 @@ from app.services.lyrics import row_to_track_lyrics
 
 logger = logging.getLogger("studioflow.sync")
 
-APP_VERSION = "1.0.7"
+APP_VERSION = "1.0.8"
 MOBILE_COVER_MAX_DIM = 320
 MOBILE_COVER_JPEG_QUALITY = 82
 
@@ -207,10 +208,24 @@ def _safe_json_loads(raw: Optional[str], default: Any) -> Any:
         return default
 
 
+def _short_hash(payload: Any) -> str:
+    """Deterministic 12-hex SHA-1 fingerprint for granular client-side sync diffing."""
+    canonical = json.dumps(
+        payload,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha1(canonical.encode("utf-8")).hexdigest()[:12]
+
+
 def build_sync_manifest(since: Optional[str] = None) -> dict[str, Any]:
     """
-    Build the delta sync manifest for StudioFlow Mobile.
-    Strictly excludes AI models, temp caches, waveform peaks, sheets, and 6-stem WAVs.
+    Build the lightweight hash-annotated sync manifest for StudioFlow Mobile.
+    Includes complete read-only chord analyses (beats, downbeats, chords, keys, normal+detailed),
+    synced/syllable lyrics + romanization, and deterministic per-track revision hashes while
+    STRICTLY excluding AI models, temp caches, waveform peaks, sheets, and 6-stem WAVs.
     """
     cfg = get_or_create_sync_config()
     server_time = _utc_now_iso()
@@ -233,8 +248,8 @@ def build_sync_manifest(since: Optional[str] = None) -> dict[str, Any]:
             """
             SELECT
                 track_id, mode, bpm, time_signature, estimated_key,
-                key_segments_json, chords_json, chord_engine,
-                analysis_status, analyzed_at
+                key_segments_json, beats_json, downbeats_json, chords_json,
+                chord_engine, analysis_status, analyzed_at
             FROM track_chord_analyses
             WHERE analysis_status = 'completed'
             """
@@ -264,16 +279,36 @@ def build_sync_manifest(since: Optional[str] = None) -> dict[str, Any]:
     # Index lyrics by track_id
     lyrics_by_track: dict[str, dict[str, Any]] = {}
     lyrics_updated_by_track: dict[str, Optional[str]] = {}
+    lyrics_hash_by_track: dict[str, Optional[str]] = {}
     for lrow in lyrics_rows:
         tid = str(lrow["track_id"])
         try:
             parsed_lyrics = row_to_track_lyrics(lrow)
-            lyrics_by_track[tid] = parsed_lyrics.model_dump()
+            dumped = parsed_lyrics.model_dump()
+            lyrics_by_track[tid] = dumped
             lyrics_updated_by_track[tid] = str(lrow["updated_at"] or "")
+            has_content = bool(
+                (dumped.get("lines") and len(dumped["lines"]) > 0)
+                or (dumped.get("synced_lyrics") or "").strip()
+                or (dumped.get("plain_lyrics") or "").strip()
+            )
+            lyrics_hash_by_track[tid] = (
+                _short_hash(
+                    {
+                        "synced_lyrics": dumped.get("synced_lyrics"),
+                        "plain_lyrics": dumped.get("plain_lyrics"),
+                        "lines": dumped.get("lines"),
+                        "lyrics_offset_ms": dumped.get("lyrics_offset_ms"),
+                        "detected_language": dumped.get("detected_language"),
+                    }
+                )
+                if has_content
+                else None
+            )
         except Exception as exc:
             logger.debug("Skipping malformed lyrics row for %s: %s", tid, exc)
 
-    # Index completed chord analyses by track_id -> { normal, detailed }
+    # Index completed chord analyses by track_id -> { normal, detailed } (including full beats & downbeats)
     analyses_by_track: dict[str, dict[str, Any]] = {}
     analysis_updated_by_track: dict[str, Optional[str]] = {}
     for arow in analyses_rows:
@@ -283,12 +318,16 @@ def build_sync_manifest(since: Optional[str] = None) -> dict[str, Any]:
         if not isinstance(chords, list) or len(chords) == 0:
             continue
         key_segs = _safe_json_loads(arow["key_segments_json"], [])
+        beats = _safe_json_loads(arow["beats_json"], [])
+        downbeats = _safe_json_loads(arow["downbeats_json"], [])
         analyses_by_track.setdefault(tid, {})[mode] = {
             "mode": mode,
             "bpm": arow["bpm"],
             "time_signature": arow["time_signature"],
             "estimated_key": arow["estimated_key"],
             "key_segments": key_segs if isinstance(key_segs, list) else [],
+            "beats": beats if isinstance(beats, list) else [],
+            "downbeats": downbeats if isinstance(downbeats, list) else [],
             "chords": chords,
             "chord_engine": arow["chord_engine"],
             "analyzed_at": arow["analyzed_at"],
@@ -323,12 +362,16 @@ def build_sync_manifest(since: Optional[str] = None) -> dict[str, Any]:
         total_audio_bytes += audio_size
 
         has_cover = False
+        cover_mtime_ns = 0
         if trow["cover_path"]:
             try:
                 cp = resolve_storage_path(str(trow["cover_path"]))
-                has_cover = cp.exists() and cp.is_file()
+                if cp.exists() and cp.is_file():
+                    has_cover = True
+                    cover_mtime_ns = int(cp.stat().st_mtime_ns)
             except Exception:
                 has_cover = False
+                cover_mtime_ns = 0
 
         # Compute effective `updated_at` across track, likes, lyrics, and chord analyses
         candidates = [
@@ -347,6 +390,39 @@ def build_sync_manifest(since: Optional[str] = None) -> dict[str, Any]:
 
         ext = audio_path.suffix.lower() or ".mp3"
         mime = AUDIO_MIME_TYPES.get(ext, "application/octet-stream")
+        active_chord_mode = str(trow["active_chord_mode"] or "normal")
+        track_analyses = analyses_by_track.get(tid, {})
+
+        chords_hash = (
+            _short_hash(
+                {
+                    "active_chord_mode": active_chord_mode,
+                    "analyses": {
+                        m: {
+                            "bpm": a.get("bpm"),
+                            "time_signature": a.get("time_signature"),
+                            "estimated_key": a.get("estimated_key"),
+                            "key_segments": a.get("key_segments"),
+                            "chords": a.get("chords"),
+                            "chord_engine": a.get("chord_engine"),
+                        }
+                        for m, a in sorted(track_analyses.items())
+                    },
+                }
+            )
+            if track_analyses
+            else None
+        )
+        metadata_hash = _short_hash(
+            {
+                "title": str(trow["title"]),
+                "artist": str(trow["artist"] or "Unknown Artist"),
+                "album": str(trow["album"] or "Unknown Album"),
+                "genre": trow["genre"],
+                "has_cover": has_cover,
+                "cover_mtime_ns": cover_mtime_ns,
+            }
+        )
 
         tracks_payload.append(
             {
@@ -361,27 +437,37 @@ def build_sync_manifest(since: Optional[str] = None) -> dict[str, Any]:
                 "detected_language": trow["detected_language"],
                 "is_liked": bool(trow["is_liked"]),
                 "genre": trow["genre"],
-                "active_chord_mode": str(trow["active_chord_mode"] or "normal"),
+                "active_chord_mode": active_chord_mode,
                 "created_at": str(trow["created_at"]),
                 "updated_at": effective_iso,
                 "audio_ext": ext,
                 "audio_mime": mime,
                 "audio_size_bytes": audio_size,
+                "audio_size": audio_size,
                 "has_cover": has_cover,
+                "lyrics_hash": lyrics_hash_by_track.get(tid),
+                "chords_hash": chords_hash,
+                "metadata_hash": metadata_hash,
                 "lyrics": lyrics_by_track.get(tid),
-                "analyses": analyses_by_track.get(tid, {}),
+                "analyses": track_analyses,
             }
         )
 
     playlists_payload: list[dict[str, Any]] = []
     for prow in playlist_rows:
         pid = str(prow["id"])
+        ordered_ids = playlist_track_ids.get(pid, [])
+        pl_name = str(prow["name"])
+        pl_desc = str(prow["description"] or "")
         playlists_payload.append(
             {
                 "id": pid,
-                "name": str(prow["name"]),
-                "description": str(prow["description"] or ""),
-                "track_ids": playlist_track_ids.get(pid, []),
+                "name": pl_name,
+                "description": pl_desc,
+                "track_ids": ordered_ids,
+                "playlist_hash": _short_hash(
+                    {"name": pl_name, "description": pl_desc, "track_ids": ordered_ids}
+                ),
                 "created_at": str(prow["created_at"]),
                 "updated_at": str(prow["updated_at"] or prow["created_at"]),
             }

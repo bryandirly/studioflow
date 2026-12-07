@@ -385,6 +385,30 @@ export async function resolveMobileCoverUrl(
 }
 
 /**
+ * Resolve native on-device filesystem path for a cached cover JPEG so Android's
+ * MediaPlaybackService (`BitmapFactory.decodeFile`) renders album art on the lockscreen.
+ */
+export async function resolveNativeCoverFilePath(
+  track: MobileTrack
+): Promise<string | null> {
+  if (!isNativeMobile() || !track.has_cover || !track.local_cover_path) {
+    return null;
+  }
+  try {
+    const uriRes = await Filesystem.getUri({
+      path: `${NATIVE_COVERS_DIR}/${track.id}.jpg`,
+      directory: Directory.Data,
+    });
+    if (uriRes.uri) {
+      return decodeURIComponent(uriRes.uri.replace(/^file:\/\//i, ""));
+    }
+  } catch {
+    // Non-blocking fallback
+  }
+  return null;
+}
+
+/**
  * Delete a single downloaded audio file on the phone ONLY (never affects laptop).
  */
 export async function deleteLocalTrackAudio(track: MobileTrack): Promise<void> {

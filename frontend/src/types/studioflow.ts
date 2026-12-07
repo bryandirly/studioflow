@@ -457,6 +457,14 @@ export interface SelectLibraryFolderResult {
   error?: string;
 }
 
+export interface LanIpCandidate {
+  name: string;
+  address: string;
+  label?: string;
+  isWifi?: boolean;
+  isEthernet?: boolean;
+}
+
 export interface DesktopSyncStatus {
   active: boolean;
   mode: "lan" | "tunnel";
@@ -470,6 +478,7 @@ export interface DesktopSyncStatus {
   downloadProgress?: number;
   lanUrl?: string | null;
   lanIp?: string | null;
+  lanCandidates?: LanIpCandidate[];
   tunnelUrl?: string | null;
   activeBaseUrl?: string | null;
   syncPort?: number | null;
@@ -511,7 +520,10 @@ export interface StudioFlowDesktopBridge {
   getSurfaceTexture?: () => Promise<string | null>;
   saveSurfaceTexture?: (texture: string) => Promise<boolean>;
   getSyncStatus?: () => Promise<DesktopSyncStatus>;
-  startSync?: (opts?: { mode?: "lan" | "tunnel" }) => Promise<DesktopSyncStatus>;
+  startSync?: (opts?: {
+    mode?: "lan" | "tunnel";
+    preferredLanIp?: string | null;
+  }) => Promise<DesktopSyncStatus>;
   stopSync?: () => Promise<DesktopSyncStatus>;
   onSyncStatus?: (listener: (status: DesktopSyncStatus) => void) => () => void;
 }

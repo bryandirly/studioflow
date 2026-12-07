@@ -7,11 +7,42 @@ const os = require("os");
 const path = require("path");
 
 const SYNC_ALLOWED_PATH_RE =
-  /^(\/connect$|\/api\/sync\/(info|manifest|tracks\/[^/]+\/(audio|cover))$)/;
+  /^(\/connect$|\/api\/sync\/(ping|info|manifest|tracks\/[^/]+\/(audio|cover))$)/;
 const TRY_CLOUDFLARE_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i;
+
+const VIRTUAL_ADAPTER_PATTERNS = [
+  "vethernet",
+  "wsl",
+  "hyper-v",
+  "vmware",
+  "virtualbox",
+  "vbox",
+  "virtual",
+  "docker",
+  "loopback",
+  "zerotier",
+  "tailscale",
+  "bluetooth",
+  "hamachi",
+  "radmin",
+  "wireguard",
+  "nord",
+  "proton",
+  "openvpn",
+  "teredo",
+  "isatap",
+  "pseudo",
+  "npcap",
+  "tap-",
+  "tun",
+  "utun",
+  "awdl",
+  "llw",
+];
 
 function isPrivateLanIpv4(addr) {
   if (!addr || typeof addr !== "string") return false;
+  if (addr.startsWith("169.254.")) return false; // Exclude APIPA link-local
   if (addr.startsWith("192.168.")) return true;
   if (addr.startsWith("10.")) return true;
   const m = addr.match(/^172\.(\d+)\./);
@@ -22,46 +53,77 @@ function isPrivateLanIpv4(addr) {
   return false;
 }
 
-function detectLanIpAddresses() {
-  const ifaces = os.networkInterfaces();
-  const candidates = [];
+function isVirtualAdapterName(name) {
+  const lowName = String(name || "").toLowerCase();
+  return VIRTUAL_ADAPTER_PATTERNS.some((pat) => lowName.includes(pat));
+}
+
+function detectLanIpAddresses(interfacesOverride = null) {
+  const ifaces = interfacesOverride || os.networkInterfaces();
+  const physicalCandidates = [];
+  const fallbackCandidates = [];
+
   for (const [name, entries] of Object.entries(ifaces)) {
     if (!Array.isArray(entries)) continue;
     const lowName = name.toLowerCase();
-    const isVirtual =
-      lowName.includes("vethernet") ||
-      lowName.includes("wsl") ||
-      lowName.includes("docker") ||
-      lowName.includes("virtual") ||
-      lowName.includes("vmware") ||
-      lowName.includes("vbox") ||
-      lowName.includes("loopback") ||
-      lowName.includes("tailscale") ||
-      lowName.includes("zerotier");
-    const isWifiOrEth =
+    const isVirtual = isVirtualAdapterName(lowName);
+    const isWifi =
       lowName.includes("wi-fi") ||
       lowName.includes("wifi") ||
       lowName.includes("wlan") ||
-      lowName.includes("ethernet") ||
-      lowName.startsWith("en") ||
-      lowName.startsWith("eth");
+      lowName.includes("wireless") ||
+      /^wl[a-z0-9]*/.test(lowName);
+    const isEthernet =
+      !isWifi &&
+      (lowName.includes("ethernet") ||
+        lowName.startsWith("en") ||
+        lowName.startsWith("eth"));
 
     for (const entry of entries) {
       if (!entry || entry.internal) continue;
       if (entry.family !== "IPv4" && entry.family !== 4) continue;
       if (!isPrivateLanIpv4(entry.address)) continue;
+
       let score = 10;
-      if (isWifiOrEth) score += 20;
-      if (entry.address.startsWith("192.168.")) score += 10;
-      if (isVirtual) score -= 25;
-      candidates.push({ name, address: entry.address, score });
+      if (isWifi) score += 40;
+      else if (isEthernet) score += 25;
+
+      if (entry.address.startsWith("192.168.")) score += 15;
+      else if (entry.address.startsWith("10.")) score += 10;
+      else score += 5;
+
+      const candidate = {
+        name,
+        address: entry.address,
+        label: `${name} (${entry.address})`,
+        isWifi,
+        isEthernet,
+        isVirtual,
+        score,
+      };
+
+      if (isVirtual) {
+        fallbackCandidates.push({ ...candidate, score: score - 50 });
+      } else {
+        physicalCandidates.push(candidate);
+      }
     }
   }
-  candidates.sort((a, b) => b.score - a.score);
-  return candidates;
+
+  const chosen =
+    physicalCandidates.length > 0 ? physicalCandidates : fallbackCandidates;
+  chosen.sort((a, b) => b.score - a.score || a.address.localeCompare(b.address));
+
+  // Deduplicate by IPv4 address keeping highest priority adapter
+  const seen = new Set();
+  return chosen.filter((c) => {
+    if (seen.has(c.address)) return false;
+    seen.add(c.address);
+    return true;
+  });
 }
 
-function findAvailablePort(preferredPort = 8765) {
+function findAvailablePort(preferredPort = 8788) {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
     srv.unref();
@@ -111,7 +173,7 @@ function downloadFileWithRedirects(url, destPath, onProgress, redirectsLeft = 6)
       url,
       {
         headers: {
-          "User-Agent": "StudioFlow-Desktop/1.0.6",
+          "User-Agent": "StudioFlow-Desktop/1.0.8",
         },
       },
       (res) => {
@@ -213,6 +275,7 @@ class SyncManager {
       downloadProgress: 0,
       lanUrl: null,
       lanIp: null,
+      lanCandidates: [],
       tunnelUrl: null,
       activeBaseUrl: null,
       syncPort: null,
@@ -241,28 +304,36 @@ class SyncManager {
       return this.syncPort;
     }
 
-    const port = await findAvailablePort(8765);
+    const port = await findAvailablePort(8788);
     await new Promise((resolve, reject) => {
       const server = http.createServer((req, res) => {
+        const origin = req.headers.origin || "*";
+        const corsHeaders = {
+          "Access-Control-Allow-Origin": origin,
+          "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+          "Access-Control-Allow-Headers":
+            "Authorization, Range, Content-Type, X-StudioFlow-Device, If-None-Match",
+          "Access-Control-Expose-Headers":
+            "Content-Length, Content-Range, Accept-Ranges, ETag",
+          "Access-Control-Max-Age": "86400",
+        };
+
         try {
           const parsedUrl = new URL(req.url || "/", `http://127.0.0.1:${port}`);
           const pathname = parsedUrl.pathname || "/";
 
           // Allow CORS preflight cleanly for Capacitor / browser fetch
           if (req.method === "OPTIONS") {
-            const origin = req.headers.origin || "*";
-            res.writeHead(204, {
-              "Access-Control-Allow-Origin": origin,
-              "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-              "Access-Control-Allow-Headers": "Authorization, Range, Content-Type, X-StudioFlow-Device",
-              "Access-Control-Max-Age": "86400",
-            });
+            res.writeHead(204, corsHeaders);
             res.end();
             return;
           }
 
           if (!SYNC_ALLOWED_PATH_RE.test(pathname)) {
-            res.writeHead(403, { "Content-Type": "application/json" });
+            res.writeHead(403, {
+              ...corsHeaders,
+              "Content-Type": "application/json",
+            });
             res.end(
               JSON.stringify({
                 detail: "Only StudioFlow mobile sync endpoints are exposed on this port.",
@@ -289,14 +360,27 @@ class SyncManager {
               headers: proxyHeaders,
             },
             (upstreamRes) => {
-              res.writeHead(upstreamRes.statusCode || 502, upstreamRes.headers);
+              const mergedHeaders = {
+                ...upstreamRes.headers,
+                "access-control-allow-origin": origin,
+                "access-control-expose-headers":
+                  "Content-Length, Content-Range, Accept-Ranges, ETag",
+              };
+              res.writeHead(upstreamRes.statusCode || 502, mergedHeaders);
               upstreamRes.pipe(res);
             }
           );
 
+          req.on("aborted", () => {
+            upstreamReq.destroy();
+          });
+
           upstreamReq.on("error", () => {
             if (!res.headersSent) {
-              res.writeHead(502, { "Content-Type": "application/json" });
+              res.writeHead(502, {
+                ...corsHeaders,
+                "Content-Type": "application/json",
+              });
             }
             res.end(JSON.stringify({ detail: "StudioFlow local engine unavailable." }));
           });
@@ -304,7 +388,10 @@ class SyncManager {
           req.pipe(upstreamReq);
         } catch {
           if (!res.headersSent) {
-            res.writeHead(500, { "Content-Type": "application/json" });
+            res.writeHead(500, {
+              ...corsHeaders,
+              "Content-Type": "application/json",
+            });
           }
           res.end(JSON.stringify({ detail: "Sync proxy request error." }));
         }
@@ -470,7 +557,7 @@ class SyncManager {
     });
   }
 
-  async start({ mode = "lan" } = {}) {
+  async start({ mode = "lan", preferredLanIp = null } = {}) {
     const cleanMode = mode === "tunnel" ? "tunnel" : "lan";
     this._emit({
       mode: cleanMode,
@@ -481,8 +568,21 @@ class SyncManager {
     try {
       const syncPort = await this._ensureProxyStarted();
       const lanCandidates = detectLanIpAddresses();
-      const bestIp = lanCandidates.length > 0 ? lanCandidates[0].address : "127.0.0.1";
+      const matchedPreferred =
+        preferredLanIp &&
+        lanCandidates.find((c) => c.address === String(preferredLanIp).trim());
+      const bestCandidate = matchedPreferred || lanCandidates[0] || null;
+      const bestIp = bestCandidate ? bestCandidate.address : "127.0.0.1";
       const lanUrl = `http://${bestIp}:${syncPort}`;
+      const serializedCandidates = lanCandidates.map(
+        ({ name, address, label, isWifi, isEthernet }) => ({
+          name,
+          address,
+          label,
+          isWifi,
+          isEthernet,
+        })
+      );
 
       if (cleanMode === "lan") {
         await this._stopTunnelProcess();
@@ -492,6 +592,7 @@ class SyncManager {
           status: "active",
           lanIp: bestIp,
           lanUrl,
+          lanCandidates: serializedCandidates,
           tunnelUrl: null,
           activeBaseUrl: lanUrl,
           syncPort,
@@ -507,6 +608,7 @@ class SyncManager {
         status: "active",
         lanIp: bestIp,
         lanUrl,
+        lanCandidates: serializedCandidates,
         tunnelUrl,
         activeBaseUrl: tunnelUrl,
         syncPort,

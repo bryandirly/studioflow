@@ -13,6 +13,9 @@ const config: CapacitorConfig = {
     backgroundColor: "#121212",
   },
   plugins: {
+    CapacitorHttp: {
+      enabled: true,
+    },
     SystemBars: {
       insetsHandling: "disable",
       style: "DARK",

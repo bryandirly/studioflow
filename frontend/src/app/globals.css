@@ -528,3 +528,41 @@
 .mb-eq-bar-3 {
   animation: mb-eq-3 0.94s ease-in-out infinite;
 }
+
+/* StudioFlow Mobile — GPU-composited transitions (transform + opacity only) */
+@keyframes sf-mobile-tab-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes sf-mobile-push-in {
+  from {
+    opacity: 0;
+    transform: translate3d(28px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.sf-mobile-tab-enter {
+  animation: sf-mobile-tab-in 195ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sf-mobile-push-enter {
+  animation: sf-mobile-push-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sf-mobile-tab-enter,
+  .sf-mobile-push-enter {
+    animation: none !important;
+  }
+}

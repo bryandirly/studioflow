@@ -4,12 +4,16 @@ import React, { useState } from "react";
 import {
   ArrowLeft,
   Check,
+  CheckCircle2,
+  Download,
   HardDrive,
   ImageOff,
   Info,
   Laptop,
+  Loader2,
   Monitor,
   Moon,
+  RefreshCw,
   Sun,
   Trash2,
   Unlink,
@@ -21,13 +25,17 @@ import type {
   PairingConfig,
 } from "@/lib/mobile/types";
 import { getDownloadedStorageBytes } from "@/lib/mobile/storage";
+import type { MobileUpdateCheckResult } from "@/lib/mobile/updateChecker";
 
-export const MOBILE_APP_VERSION = "1.0.7";
+export const MOBILE_APP_VERSION = "1.0.8";
 
 interface MobileSettingsViewProps {
   pairing: PairingConfig | null;
   connectionStatus: "connected" | "offline" | "unpaired";
   library: MobileLibraryState;
+  updateResult: MobileUpdateCheckResult | null;
+  checkingUpdate: boolean;
+  onCheckForUpdate: () => Promise<void>;
   onBack: () => void;
   onOpenSync: () => void;
   onUnpair: () => Promise<void>;
@@ -90,6 +98,9 @@ export function MobileSettingsView({
   pairing,
   connectionStatus,
   library,
+  updateResult,
+  checkingUpdate,
+  onCheckForUpdate,
   onBack,
   onOpenSync,
   onUnpair,
@@ -129,7 +140,7 @@ export function MobileSettingsView({
   return (
     <div
       data-mobile-settings="true"
-      className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      className="sf-mobile-push-enter flex min-h-0 flex-1 flex-col overflow-hidden"
     >
       {/* Clean Mobile Settings Header */}
       <header className="flex shrink-0 items-center gap-3 px-4 pb-2 pt-3">
@@ -167,7 +178,7 @@ export function MobileSettingsView({
                   data-mobile-theme={opt.id}
                   aria-pressed={selected}
                   onClick={() => setThemeMode(opt.id)}
-                  className={`flex min-h-[72px] flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center transition-colors ${
+                  className={`flex min-h-[72px] flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center transition-colors active:scale-95 ${
                     selected
                       ? "border-[var(--pill-primary-bg)] bg-[var(--pill-primary-bg)] text-[var(--pill-primary-fg)]"
                       : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)]"
@@ -201,7 +212,7 @@ export function MobileSettingsView({
                     data-mobile-texture={tex.id}
                     aria-pressed={selected}
                     onClick={() => setSurfaceTexture(tex.id)}
-                    className={`flex items-center gap-2.5 rounded-xl border p-2 text-left transition-colors ${
+                    className={`flex items-center gap-2.5 rounded-xl border p-2 text-left transition-colors active:scale-[0.98] ${
                       selected
                         ? "border-[var(--pill-primary-bg)] bg-[var(--bg-elevated)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-panel)]"
@@ -231,7 +242,7 @@ export function MobileSettingsView({
         {/* 2. PC Connection */}
         <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4">
           <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
+            <div className="flex min-w-0 items-center gap-3">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-primary)]">
                 <Laptop className="h-5 w-5" />
               </div>
@@ -284,7 +295,7 @@ export function MobileSettingsView({
         {/* 3. Phone Storage */}
         <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4">
           <div className="flex items-start justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
+            <div className="flex min-w-0 items-center gap-3">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-primary)]">
                 <HardDrive className="h-5 w-5" />
               </div>
@@ -344,7 +355,7 @@ export function MobileSettingsView({
                     <span>Remove All Offline Audio on Phone</span>
                   </button>
 
-                  <div className="max-h-60 space-y-1.5 overflow-y-auto">
+                  <div className="no-scrollbar max-h-60 space-y-1.5 overflow-y-auto">
                     {downloadedTracks.map((t) => (
                       <div
                         key={t.id}
@@ -378,20 +389,83 @@ export function MobileSettingsView({
           )}
         </section>
 
-        {/* 4. App Info */}
-        <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-primary)]">
-              <Info className="h-5 w-5" />
+        {/* 4. Updates & App Info (Direct GitHub Releases APK Check) */}
+        <section
+          data-mobile-updates-card="true"
+          className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-elevated)] text-[var(--text-primary)]">
+                <Info className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-extrabold text-[var(--text-primary)]">
+                  Updates
+                </h2>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  StudioFlow Mobile v{MOBILE_APP_VERSION}
+                </p>
+              </div>
             </div>
-            <div>
-              <p className="text-sm font-extrabold text-[var(--text-primary)]">
-                StudioFlow Mobile v{MOBILE_APP_VERSION}
-              </p>
-              <p className="text-xs text-[var(--text-secondary)]">
-                Offline companion player · Original lossless &amp; HQ audio
-              </p>
+          </div>
+
+          {updateResult && (
+            <div className="mt-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-2.5 text-xs">
+              {updateResult.status === "available" ? (
+                <div className="space-y-1.5">
+                  <p className="font-extrabold text-[var(--accent-text)]">
+                    Update available: v{updateResult.latestVersion}
+                  </p>
+                  {updateResult.changelogSummary && (
+                    <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                      {updateResult.changelogSummary}
+                    </p>
+                  )}
+                </div>
+              ) : updateResult.status === "up-to-date" ? (
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--accent-text)]">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>You&apos;re up to date (v{MOBILE_APP_VERSION})</span>
+                </span>
+              ) : (
+                <span className="text-[var(--text-secondary)]">
+                  {updateResult.errorMessage || "Unable to check for updates right now."}
+                </span>
+              )}
             </div>
+          )}
+
+          <div className="mt-3 flex flex-col gap-2">
+            {updateResult?.status === "available" && updateResult.apkDownloadUrl && (
+              <a
+                href={updateResult.apkDownloadUrl}
+                target="_blank"
+                rel="noreferrer"
+                data-mobile-download-apk="true"
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full bg-[var(--accent-color)] px-4 text-xs font-extrabold text-[var(--accent-foreground)] shadow-sm active:scale-[0.99]"
+              >
+                <Download className="h-4 w-4" />
+                <span>Download Update (APK)</span>
+              </a>
+            )}
+
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              data-mobile-check-updates="true"
+              onClick={() => void onCheckForUpdate()}
+              className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-4 text-xs font-bold text-[var(--text-primary)] active:scale-[0.99] disabled:opacity-50"
+            >
+              {checkingUpdate ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {checkingUpdate ? "Checking GitHub Releases..." : "Check for Updates"}
+              </span>
+            </button>
           </div>
         </section>
       </div>

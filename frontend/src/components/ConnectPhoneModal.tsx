@@ -212,6 +212,21 @@ export function ConnectPhoneModal({ open, onClose }: ConnectPhoneModalProps) {
     }
   };
 
+  const handleSelectLanIp = async (nextIp: string) => {
+    const bridge = window.studioflowDesktop;
+    if (!bridge?.startSync) return;
+    setBusyModeSwitch(true);
+    try {
+      const res = await bridge.startSync({
+        mode: "lan",
+        preferredLanIp: nextIp,
+      });
+      setSyncStatus(res);
+    } finally {
+      setBusyModeSwitch(false);
+    }
+  };
+
   const handleToggleSyncServer = async () => {
     const bridge = window.studioflowDesktop;
     if (!bridge?.stopSync || !bridge?.startSync) return;
@@ -455,6 +470,35 @@ export function ConnectPhoneModal({ open, onClose }: ConnectPhoneModalProps) {
                 <div className="truncate rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-secondary)]">
                   {activeHostUrl}
                 </div>
+              )}
+
+              {syncMode === "lan" &&
+                syncStatus.lanCandidates &&
+                syncStatus.lanCandidates.length > 1 && (
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
+                      Wi-Fi / LAN Adapter
+                    </span>
+                    <select
+                      value={syncStatus.lanIp || syncStatus.lanCandidates[0].address}
+                      disabled={busyModeSwitch}
+                      onChange={(e) => void handleSelectLanIp(e.target.value)}
+                      aria-label="Select LAN network adapter"
+                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] outline-none"
+                    >
+                      {syncStatus.lanCandidates.map((cand) => (
+                        <option key={cand.address} value={cand.address}>
+                          {cand.label || `${cand.name} (${cand.address})`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+              {syncMode === "lan" && (
+                <p className="text-[11px] leading-snug text-[var(--text-subdued)]">
+                  Phone &amp; PC must be on the same Wi-Fi (allow StudioFlow through Windows Defender Firewall on Private networks, or switch to Over Internet).
+                </p>
               )}
             </div>
           </div>

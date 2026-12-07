@@ -36,7 +36,11 @@ import type {
 } from "@/lib/mobile/types";
 import type { RepeatMode } from "@/types/studioflow";
 import { splitArtistNames } from "@/lib/artistParser";
-import { extractArtworkPalette } from "@/lib/color";
+import {
+  ArtworkPalette,
+  DEFAULT_ARTWORK_PALETTE,
+  extractArtworkPalette,
+} from "@/lib/color";
 import {
   clearMobileCoverCache,
   deleteLocalTrackAudio,
@@ -44,6 +48,7 @@ import {
   loadMobileLibrary,
   loadPairingConfig,
   resolveMobileCoverUrl,
+  resolveNativeCoverFilePath,
   resolvePlayableAudioUrl,
   saveMobileLibrary,
   savePairingConfig,
@@ -56,13 +61,22 @@ import {
 } from "@/lib/mobile/syncClient";
 import {
   bindMobileMediaControls,
+  blendSurfaceWithAccent,
   stopMobileMediaService,
   syncMobileMediaMetadata,
   syncMobileSystemBars,
 } from "@/lib/mobile/mediaBridge";
+import { MobilePitchEngine } from "@/lib/mobile/pitchEngine";
+import {
+  checkForMobileUpdate,
+  type MobileUpdateCheckResult,
+} from "@/lib/mobile/updateChecker";
 import { MobileNowPlayingSheet } from "@/components/mobile/MobileNowPlayingSheet";
 import { MobileSyncTab } from "@/components/mobile/MobileSyncTab";
-import { MobileSettingsView } from "@/components/mobile/MobileSettingsView";
+import {
+  MOBILE_APP_VERSION,
+  MobileSettingsView,
+} from "@/components/mobile/MobileSettingsView";
 
 type MobileNavTab = "library" | "playlists" | "sync";
 type LibraryFilterChip = "all" | "liked" | "artists" | "genres";
@@ -147,6 +161,7 @@ export function MobileApp() {
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(
     null
   );
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   const [pairing, setPairing] = useState<PairingConfig | null>(null);
   const [library, setLibrary] = useState<MobileLibraryState>({
@@ -166,13 +181,20 @@ export function MobileApp() {
   const [syncProgress, setSyncProgress] = useState<SyncProgressState>(
     INITIAL_SYNC_PROGRESS
   );
+  const [lastSyncSummary, setLastSyncSummary] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [desktopReachable, setDesktopReachable] = useState<boolean>(false);
   const syncAbortRef = useRef<AbortController | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Audio playback state
+  // Mobile In-App Update state
+  const [updateResult, setUpdateResult] =
+    useState<MobileUpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  // Audio playback & live real-time Transpose state
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const pitchEngineRef = useRef<MobilePitchEngine | null>(null);
   const [queue, setQueue] = useState<MobileTrack[]>([]);
   const [queueIndex, setQueueIndex] = useState<number>(-1);
   const [playingContextLabel, setPlayingContextLabel] =
@@ -182,27 +204,164 @@ export function MobileApp() {
   const [duration, setDuration] = useState(0);
   const [shuffle, setShuffle] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>("off");
+  const [transposeSemitones, setTransposeSemitones] = useState(0);
+  const [pitchBypassed, setPitchBypassed] = useState(true);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
-  const [miniTintRgb, setMiniTintRgb] = useState<string | null>(null);
 
-  // Mini-player swipe left/right skip tracking
-  const miniSwipeStartX = useRef<number | null>(null);
+  // Cover-adaptive palette for top ambient glow, active accents & Android StatusBar
+  const [activePalette, setActivePalette] = useState<ArtworkPalette>(
+    DEFAULT_ARTWORK_PALETTE
+  );
+
+  // Axis-locked Mini-Player gestures (vertical swipe-up expand vs horizontal swipe skip)
+  const miniTouchStartRef = useRef<{
+    x: number;
+    y: number;
+    t: number;
+    axis: "x" | "y" | null;
+  } | null>(null);
+  const [miniDragUpY, setMiniDragUpY] = useState(0);
+  const [miniDragX, setMiniDragX] = useState(0);
 
   const currentTrack =
     queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
+  const currentCoverUrl = currentTrack
+    ? coverUrls[currentTrack.id] ?? null
+    : null;
 
   const notify = useCallback((msg: string) => {
     setToastMsg(msg);
     window.setTimeout(() => {
       setToastMsg((cur) => (cur === msg ? null : cur));
-    }, 3000);
+    }, 3200);
   }, []);
 
-  // Keep native Android status bar, navigation bar, and browser theme-color in sync with Light/Dark mode
+  // Initialize lazy WSOLA pitch engine handle (AudioContext is NOT created while 0 st!)
   useEffect(() => {
-    syncMobileSystemBars(resolvedTheme);
-  }, [resolvedTheme]);
+    const engine = new MobilePitchEngine();
+    pitchEngineRef.current = engine;
+    if (audioRef.current) {
+      engine.attachAudioElement(audioRef.current);
+    }
+    return () => {
+      engine.dispose();
+      pitchEngineRef.current = null;
+    };
+  }, []);
+
+  // Reset transpose cleanly to 0 st whenever switching tracks
+  const currentTrackId = currentTrack?.id ?? null;
+  useEffect(() => {
+    setTransposeSemitones(0);
+    if (pitchEngineRef.current) {
+      void pitchEngineRef.current.setSemitones(0).then((st) => {
+        setPitchBypassed(st.bypassed);
+      });
+    } else {
+      setPitchBypassed(true);
+    }
+  }, [currentTrackId]);
+
+  const handleChangeTranspose = useCallback(async (nextSemitones: number) => {
+    const clamped = Math.max(-12, Math.min(12, Math.round(nextSemitones)));
+    setTransposeSemitones(clamped);
+    const engine = pitchEngineRef.current;
+    if (!engine) return;
+    if (audioRef.current) {
+      engine.attachAudioElement(audioRef.current);
+    }
+    const st = await engine.setSemitones(clamped);
+    setPitchBypassed(st.bypassed);
+  }, []);
+
+  // Extract WCAG-clamped cover-adaptive palette whenever playing track cover changes
+  useEffect(() => {
+    let active = true;
+    if (!currentTrack || !currentCoverUrl) {
+      setActivePalette(DEFAULT_ARTWORK_PALETTE);
+      return;
+    }
+    void extractArtworkPalette(currentCoverUrl).then((palette) => {
+      if (active && palette) {
+        setActivePalette(palette);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentTrack, currentCoverUrl]);
+
+  const activeAccent = isLight
+    ? activePalette.accentLight
+    : activePalette.accentDark;
+
+  const showTopAmbientGlow = Boolean(
+    currentTrack &&
+      !activePalette.isDefault &&
+      !settingsOpen &&
+      activeTab !== "sync"
+  );
+
+  // Sync Android StatusBar + NavigationBar color seamlessly with the active screen's top edge
+  useEffect(() => {
+    const baseHex = isLight ? "#EFECE6" : "#121212";
+    let topBlendAlpha = 0;
+
+    if (currentTrack && !activePalette.isDefault) {
+      if (sheetOpen) {
+        topBlendAlpha = isLight ? 0.24 : 0.44;
+      } else if (!settingsOpen && activeTab !== "sync") {
+        topBlendAlpha = isLight ? 0.20 : 0.36;
+      }
+    }
+
+    const { hex, isLightSurface } = blendSurfaceWithAccent(
+      baseHex,
+      topBlendAlpha > 0 ? activeAccent.rgb : null,
+      topBlendAlpha
+    );
+    syncMobileSystemBars({
+      backgroundColor: hex,
+      isLight: isLightSurface,
+    });
+  }, [
+    isLight,
+    currentTrack,
+    activePalette.isDefault,
+    activeAccent.rgb,
+    sheetOpen,
+    settingsOpen,
+    activeTab,
+  ]);
+
+  // Silent non-blocking update check once on launch (for subtle badge dot on Settings gear)
+  const handleCheckForUpdate = useCallback(async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await checkForMobileUpdate(MOBILE_APP_VERSION);
+      setUpdateResult(res);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    let active = true;
+    const tid = window.setTimeout(() => {
+      void checkForMobileUpdate(MOBILE_APP_VERSION).then((res) => {
+        if (active && res.status !== "error") {
+          setUpdateResult(res);
+        }
+      });
+    }, 2500);
+    return () => {
+      active = false;
+      window.clearTimeout(tid);
+    };
+  }, []);
 
   // Focus search input when expanded
   useEffect(() => {
@@ -244,24 +403,6 @@ export function MobileApp() {
       active = false;
     };
   }, [library.tracks, pairing]);
-
-  // Cover-adaptive tint for the floating mini-player
-  const currentCoverUrl = currentTrack ? coverUrls[currentTrack.id] ?? null : null;
-  useEffect(() => {
-    let active = true;
-    if (!currentCoverUrl) {
-      setMiniTintRgb(null);
-      return;
-    }
-    void extractArtworkPalette(currentCoverUrl).then((palette) => {
-      if (!active || !palette) return;
-      const token = isLight ? palette.accentLight : palette.accentDark;
-      setMiniTintRgb(token?.rgb ?? null);
-    });
-    return () => {
-      active = false;
-    };
-  }, [currentCoverUrl, isLight]);
 
   const handleCheckDeltaFor = useCallback(
     async (cfg: PairingConfig, lib: MobileLibraryState) => {
@@ -336,7 +477,7 @@ export function MobileApp() {
     };
   }, [handlePair]);
 
-  // Auto-check delta when switching to Sync tab while paired
+  // Auto-check itemized changes when opening Sync tab while paired
   useEffect(() => {
     if (
       activeTab === "sync" &&
@@ -344,7 +485,8 @@ export function MobileApp() {
       pairing &&
       !deltaPreview &&
       !checkingDelta &&
-      !syncProgress.running
+      !syncProgress.running &&
+      !lastSyncSummary
     ) {
       void handleCheckDeltaFor(pairing, library);
     }
@@ -355,6 +497,7 @@ export function MobileApp() {
     deltaPreview,
     checkingDelta,
     syncProgress.running,
+    lastSyncSummary,
     handleCheckDeltaFor,
     library,
   ]);
@@ -363,6 +506,7 @@ export function MobileApp() {
     await savePairingConfig(null);
     setPairing(null);
     setDeltaPreview(null);
+    setLastSyncSummary(null);
     setSyncError(null);
     setDesktopReachable(false);
     notify("Unpaired from PC.");
@@ -380,7 +524,7 @@ export function MobileApp() {
     const controller = new AbortController();
     syncAbortRef.current = controller;
     try {
-      const updated = await executeDeltaSync(
+      const { library: updated, summary } = await executeDeltaSync(
         pairing,
         library,
         preview,
@@ -389,8 +533,9 @@ export function MobileApp() {
       );
       setLibrary(updated);
       setDeltaPreview(null);
+      setLastSyncSummary(summary);
       setDesktopReachable(true);
-      notify(`Synced ${updated.tracks.length} songs offline.`);
+      notify(summary);
     } catch (err) {
       if ((err as Error)?.name === "AbortError") {
         setSyncProgress(INITIAL_SYNC_PROGRESS);
@@ -488,6 +633,98 @@ export function MobileApp() {
   );
 
   // ---------------------------------------------------------------------------
+  // Centralized Native Android System Back Stack (`@capacitor/app` `backButton`)
+  // Priority: QR Scanner -> Queue Sheet -> Now Playing -> Search -> Sub-screens -> Library -> Minimize
+  // ---------------------------------------------------------------------------
+  const navStateRef = useRef({
+    scannerOpen,
+    queueOpen,
+    sheetOpen,
+    searchOpen,
+    settingsOpen,
+    selectedPlaylistId,
+    selectedArtist,
+    selectedGenre,
+    activeTab,
+  });
+  navStateRef.current = {
+    scannerOpen,
+    queueOpen,
+    sheetOpen,
+    searchOpen,
+    settingsOpen,
+    selectedPlaylistId,
+    selectedArtist,
+    selectedGenre,
+    activeTab,
+  };
+
+  const handleSystemBack = useCallback((): string => {
+    const s = navStateRef.current;
+    if (s.scannerOpen) {
+      setScannerOpen(false);
+      return "closed-scanner";
+    }
+    if (s.queueOpen) {
+      setQueueOpen(false);
+      return "closed-queue";
+    }
+    if (s.sheetOpen) {
+      setSheetOpen(false);
+      return "collapsed-now-playing";
+    }
+    if (s.searchOpen) {
+      setSearchOpen(false);
+      setSearchQuery("");
+      return "closed-search";
+    }
+    if (s.settingsOpen) {
+      setSettingsOpen(false);
+      return "popped-settings";
+    }
+    if (s.selectedPlaylistId) {
+      setSelectedPlaylistId(null);
+      return "popped-playlist";
+    }
+    if (s.selectedArtist) {
+      setSelectedArtist(null);
+      return "popped-artist";
+    }
+    if (s.selectedGenre) {
+      setSelectedGenre(null);
+      return "popped-genre";
+    }
+    if (s.activeTab !== "library") {
+      setActiveTab("library");
+      return "returned-library";
+    }
+    if (isNativeMobile()) {
+      void CapacitorApp.minimizeApp().catch(() => {});
+    }
+    return "minimized-app";
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      (
+        window as unknown as { __studioflowMobileHandleBack?: () => string }
+      ).__studioflowMobileHandleBack = handleSystemBack;
+    }
+
+    if (!isNativeMobile()) return;
+    let sub: { remove: () => Promise<void> } | null = null;
+    void CapacitorApp.addListener("backButton", () => {
+      handleSystemBack();
+    }).then((h) => {
+      sub = h;
+    });
+
+    return () => {
+      void sub?.remove().catch(() => {});
+    };
+  }, [handleSystemBack]);
+
+  // ---------------------------------------------------------------------------
   // Offline Audio Playback Engine
   // ---------------------------------------------------------------------------
   const loadAndPlayTrack = useCallback(
@@ -504,6 +741,7 @@ export function MobileApp() {
       setCurrentTime(0);
       setDuration(track.duration_sec || 0);
       try {
+        await pitchEngineRef.current?.resumeIfNeeded();
         await audio.play();
         setIsPlaying(true);
       } catch {
@@ -537,6 +775,7 @@ export function MobileApp() {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
     if (audio.paused) {
+      void pitchEngineRef.current?.resumeIfNeeded();
       void audio.play().then(() => setIsPlaying(true)).catch(() => {});
     } else {
       audio.pause();
@@ -581,22 +820,41 @@ export function MobileApp() {
     void loadAndPlayTrack(queue[prevIdx]);
   }, [queue, queueIndex, loadAndPlayTrack]);
 
-  const handleSeek = useCallback((sec: number) => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    audio.currentTime = Math.max(0, sec);
-    setCurrentTime(audio.currentTime);
-  }, []);
+  const handleSeek = useCallback(
+    (sec: number) => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      const target = Math.max(0, sec);
+      audio.currentTime = target;
+      setCurrentTime(target);
+      if (currentTrack) {
+        void resolveNativeCoverFilePath(currentTrack).then((nativeCoverPath) => {
+          syncMobileMediaMetadata({
+            title: currentTrack.title,
+            artist: currentTrack.artist,
+            album: currentTrack.album,
+            artworkUrl: coverUrls[currentTrack.id] ?? null,
+            nativeCoverPath,
+            durationSec: duration || currentTrack.duration_sec,
+            positionSec: target,
+            isPlaying,
+          });
+        });
+      }
+    },
+    [currentTrack, coverUrls, duration, isPlaying]
+  );
 
   const getPreciseTime = useCallback(() => {
     return audioRef.current?.currentTime ?? currentTime;
   }, [currentTime]);
 
-  // Wire Android MediaSession + Foreground Playback Service
+  // Wire Native Android MediaSessionCompat + Web MediaSession controls
   useEffect(() => {
     return bindMobileMediaControls({
       onPlay: () => {
         if (audioRef.current && audioRef.current.paused) {
+          void pitchEngineRef.current?.resumeIfNeeded();
           void audioRef.current
             .play()
             .then(() => setIsPlaying(true))
@@ -620,14 +878,26 @@ export function MobileApp() {
       stopMobileMediaService();
       return;
     }
-    syncMobileMediaMetadata({
-      title: currentTrack.title,
-      artist: currentTrack.artist,
-      album: currentTrack.album,
-      artworkUrl: coverUrls[currentTrack.id] ?? null,
-      isPlaying,
+    let active = true;
+    void resolveNativeCoverFilePath(currentTrack).then((nativeCoverPath) => {
+      if (!active) return;
+      syncMobileMediaMetadata({
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        album: currentTrack.album,
+        artworkUrl: coverUrls[currentTrack.id] ?? null,
+        nativeCoverPath,
+        durationSec: duration || currentTrack.duration_sec,
+        positionSec: audioRef.current?.currentTime ?? currentTime,
+        isPlaying,
+      });
     });
-  }, [currentTrack, coverUrls, isPlaying]);
+    return () => {
+      active = false;
+    };
+    // Sync metadata & lockscreen progress whenever track, cover, duration, or play/pause changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTrack, coverUrls, duration, isPlaying]);
 
   // ---------------------------------------------------------------------------
   // Library Filtering, Artists Grouping, Genres Grouping, Playlists
@@ -736,7 +1006,6 @@ export function MobileApp() {
   const miniProgressPct =
     duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
 
-  // Determine clean header title & back navigation
   const hasDetailBack =
     (activeTab === "library" && (selectedArtist || selectedGenre)) ||
     (activeTab === "playlists" && selectedPlaylist);
@@ -763,6 +1032,71 @@ export function MobileApp() {
     }
   };
 
+  // Axis-locked Mini-Player touch gesture handlers (Swipe-Up Expand + Swipe-Left/Right Skip)
+  const handleMiniTouchStart = (e: React.TouchEvent) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    miniTouchStartRef.current = {
+      x: touch.clientX,
+      y: touch.clientY,
+      t: performance.now(),
+      axis: null,
+    };
+  };
+
+  const handleMiniTouchMove = (e: React.TouchEvent) => {
+    const start = miniTouchStartRef.current;
+    const touch = e.touches[0];
+    if (!start || !touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+
+    if (!start.axis && Math.hypot(dx, dy) > 8) {
+      start.axis = Math.abs(dy) > Math.abs(dx) ? "y" : "x";
+    }
+
+    if (start.axis === "y" && dy < 0) {
+      setMiniDragUpY(Math.max(-360, dy));
+      setMiniDragX(0);
+    } else if (start.axis === "x") {
+      setMiniDragX(Math.max(-90, Math.min(90, dx * 0.6)));
+      setMiniDragUpY(0);
+    }
+  };
+
+  const handleMiniTouchEnd = (e: React.TouchEvent) => {
+    const start = miniTouchStartRef.current;
+    miniTouchStartRef.current = null;
+    if (!start) return;
+
+    const touch = e.changedTouches[0];
+    const dx = touch ? touch.clientX - start.x : 0;
+    const dy = touch ? touch.clientY - start.y : 0;
+    const dt = Math.max(1, performance.now() - start.t);
+
+    if (start.axis === "y") {
+      const upDist = -dy;
+      const upVel = upDist / dt;
+      setMiniDragUpY(0);
+      if (upDist > 55 || (upDist > 24 && upVel > 0.42)) {
+        setSheetOpen(true);
+      }
+      return;
+    }
+
+    if (start.axis === "x") {
+      setMiniDragX(0);
+      if (Math.abs(dx) > 55) {
+        if (dx < 0) handleNext();
+        else handlePrev();
+      }
+      return;
+    }
+
+    setMiniDragUpY(0);
+    setMiniDragX(0);
+  };
+
   const renderTrackRow = (
     track: MobileTrack,
     idx: number,
@@ -775,9 +1109,10 @@ export function MobileApp() {
       <button
         key={track.id}
         type="button"
+        data-mobile-track-active={isCurrent ? "true" : undefined}
         onClick={() => playFromList(list, idx, contextName)}
-        className={`flex min-h-[60px] w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors active:bg-[var(--bg-hover)] ${
-          isCurrent ? "bg-[var(--bg-elevated)]" : "hover:bg-[var(--bg-hover)]"
+        className={`flex min-h-[60px] w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left transition-colors active:scale-[0.99] active:bg-[var(--bg-hover)] ${
+          isCurrent ? "bg-[var(--accent-soft)]" : "hover:bg-[var(--bg-hover)]"
         }`}
       >
         <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-[var(--bg-elevated)]">
@@ -793,49 +1128,94 @@ export function MobileApp() {
         <div className="min-w-0 flex-1">
           <p
             className={`truncate text-[15px] font-bold leading-snug ${
-              isCurrent ? "text-emerald-500" : "text-[var(--text-primary)]"
+              isCurrent
+                ? "text-[var(--accent-text)]"
+                : "text-[var(--text-primary)]"
             }`}
           >
             {track.title}
           </p>
           <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
             {track.is_downloaded && (
-              <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-500" />
+              <CheckCircle2
+                className={`h-3 w-3 shrink-0 ${
+                  isCurrent
+                    ? "text-[var(--accent-text)]"
+                    : "text-[var(--text-subdued)]"
+                }`}
+              />
             )}
             <span className="truncate">{track.artist}</span>
           </div>
         </div>
         {track.is_liked && (
-          <Heart className="h-4 w-4 shrink-0 fill-emerald-500 text-emerald-500" />
+          <Heart className="h-4 w-4 shrink-0 fill-[var(--accent-color)] text-[var(--accent-color)]" />
         )}
       </button>
     );
   };
 
-  // Cover-adaptive floating mini-player styling
-  const miniPlayerStyle: React.CSSProperties = miniTintRgb
-    ? isLight
-      ? {
-          backgroundColor: "#EFECE6",
-          backgroundImage: `linear-gradient(135deg, rgba(${miniTintRgb}, 0.16) 0%, rgba(245, 243, 238, 0.96) 100%)`,
-        }
-      : {
-          backgroundColor: "#1F1F1F",
-          backgroundImage: `linear-gradient(135deg, rgba(${miniTintRgb}, 0.34) 0%, rgba(28, 28, 32, 0.96) 100%)`,
-        }
-    : {};
+  // Cover-adaptive floating mini-player surface
+  const miniPlayerStyle: React.CSSProperties = {
+    ...(currentTrack && !activePalette.isDefault
+      ? isLight
+        ? {
+            backgroundColor: "#EFECE6",
+            backgroundImage: `linear-gradient(135deg, rgba(${activeAccent.rgb}, 0.16) 0%, rgba(245, 243, 238, 0.96) 100%)`,
+          }
+        : {
+            backgroundColor: "#1F1F1F",
+            backgroundImage: `linear-gradient(135deg, rgba(${activeAccent.rgb}, 0.34) 0%, rgba(28, 28, 32, 0.96) 100%)`,
+          }
+      : {}),
+    transform:
+      miniDragX !== 0
+        ? `translate3d(${miniDragX}px, 0, 0)`
+        : miniDragUpY < 0
+          ? `translate3d(0, ${Math.max(-24, miniDragUpY * 0.25)}px, 0)`
+          : "translate3d(0, 0, 0)",
+    transition:
+      miniDragX !== 0 || miniDragUpY < 0
+        ? "none"
+        : "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+  };
+
+  // Cover-adaptive CSS vars + top ambient gradient wash for Library & Playlists
+  const rootStyle: React.CSSProperties = {
+    paddingTop: "env(safe-area-inset-top)",
+    ["--accent-rgb" as string]: activeAccent.rgb,
+    ["--accent-color" as string]: activeAccent.color,
+    ["--accent-hover" as string]: activeAccent.hover,
+    ["--accent-deep" as string]: activeAccent.deep,
+    ["--accent-soft" as string]: activeAccent.soft,
+    ["--accent-border" as string]: activeAccent.border,
+    ["--accent-ring" as string]: activeAccent.ring,
+    ["--accent-text" as string]: activeAccent.text,
+    ["--accent-text-soft" as string]: activeAccent.textSoft,
+    ["--accent-foreground" as string]: activeAccent.foreground,
+    backgroundImage: showTopAmbientGlow
+      ? isLight
+        ? `linear-gradient(180deg, rgba(${activeAccent.rgb}, 0.20) 0px, rgba(${activeAccent.rgb}, 0.07) 145px, transparent 275px)`
+        : `linear-gradient(180deg, rgba(${activeAccent.rgb}, 0.36) 0px, rgba(${activeAccent.rgb}, 0.14) 145px, transparent 275px)`
+      : undefined,
+    transition: "background 350ms ease, background-color 220ms ease",
+  };
+
+  const hasUpdateDot = updateResult?.status === "available";
 
   return (
     <div
       data-studioflow-mobile="true"
+      data-mobile-ambient-glow={showTopAmbientGlow ? "true" : "false"}
+      data-mobile-transpose={transposeSemitones}
+      data-mobile-pitch-bypassed={pitchBypassed ? "true" : "false"}
       className="marble-panel flex h-[100dvh] w-full max-w-full flex-col overflow-hidden bg-[var(--bg-panel)] text-[var(--text-primary)] select-none"
-      style={{
-        paddingTop: "env(safe-area-inset-top)",
-      }}
+      style={rootStyle}
     >
-      {/* Hidden native HTML5 Audio element */}
+      {/* Hidden native HTML5 Audio element (crossOrigin anonymous enables offline WSOLA AudioWorklet when transposed) */}
       <audio
         ref={audioRef}
+        crossOrigin="anonymous"
         preload="auto"
         onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
         onLoadedMetadata={(e) => {
@@ -857,430 +1237,145 @@ export function MobileApp() {
         </div>
       )}
 
-      {/* Mobile-Only Settings Screen */}
-      {settingsOpen ? (
-        <MobileSettingsView
-          pairing={pairing}
-          connectionStatus={connectionStatus}
-          library={library}
-          onBack={() => setSettingsOpen(false)}
-          onOpenSync={() => {
-            setSettingsOpen(false);
-            setActiveTab("sync");
-          }}
-          onUnpair={handleUnpair}
-          onDeleteTrackAudio={handleDeleteTrackAudio}
-          onClearAllAudio={handleClearAllAudio}
-          onClearCoverCache={handleClearCoverCache}
-        />
-      ) : (
-        <>
-          {/* Clean Mobile Top Header (Title + Search Toggle / Settings Gear ONLY) */}
-          <header
-            data-mobile-header="true"
-            className="flex shrink-0 items-center justify-between gap-2 px-4 pb-2 pt-3"
-          >
-            <div className="flex min-w-0 flex-1 items-center gap-2.5">
-              {hasDetailBack && (
-                <button
-                  type="button"
-                  onClick={handleHeaderBack}
-                  aria-label="Go back"
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] active:scale-95"
-                >
-                  <ArrowLeft className="h-5 w-5" />
-                </button>
-              )}
-              <h1 className="truncate text-[22px] font-extrabold tracking-[-0.025em] text-[var(--text-primary)]">
-                {headerTitle}
-              </h1>
-            </div>
+      {/* Underlying App Shell (gently recedes while Full-Screen Now Playing is open) */}
+      <div
+        className="flex min-h-0 flex-1 flex-col overflow-hidden will-change-transform"
+        style={{
+          transform: sheetOpen ? "scale(0.97)" : "scale(1)",
+          opacity: sheetOpen ? 0.72 : 1,
+          transition:
+            "transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 260ms ease",
+        }}
+      >
+        {/* Mobile-Only Settings Screen */}
+        {settingsOpen ? (
+          <MobileSettingsView
+            pairing={pairing}
+            connectionStatus={connectionStatus}
+            library={library}
+            updateResult={updateResult}
+            checkingUpdate={checkingUpdate}
+            onCheckForUpdate={handleCheckForUpdate}
+            onBack={() => setSettingsOpen(false)}
+            onOpenSync={() => {
+              setSettingsOpen(false);
+              setActiveTab("sync");
+            }}
+            onUnpair={handleUnpair}
+            onDeleteTrackAudio={handleDeleteTrackAudio}
+            onClearAllAudio={handleClearAllAudio}
+            onClearCoverCache={handleClearCoverCache}
+          />
+        ) : (
+          <>
+            {/* Clean Mobile Top Header (Title + Search Toggle / Settings Gear ONLY) */}
+            <header
+              data-mobile-header="true"
+              className="flex shrink-0 items-center justify-between gap-2 px-4 pb-2 pt-3"
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                {hasDetailBack && (
+                  <button
+                    type="button"
+                    onClick={handleHeaderBack}
+                    aria-label="Go back"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--bg-elevated)]/85 text-[var(--text-primary)] active:scale-95"
+                  >
+                    <ArrowLeft className="h-5 w-5" />
+                  </button>
+                )}
+                <h1 className="truncate text-[22px] font-extrabold tracking-[-0.025em] text-[var(--text-primary)]">
+                  {headerTitle}
+                </h1>
+              </div>
 
-            <div className="flex shrink-0 items-center gap-1.5">
-              {activeTab === "library" && !hasDetailBack && (
+              <div className="flex shrink-0 items-center gap-1.5">
+                {activeTab === "library" && !hasDetailBack && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchOpen((prev) => {
+                        if (prev) setSearchQuery("");
+                        return !prev;
+                      });
+                    }}
+                    aria-label="Toggle search"
+                    data-mobile-search-toggle="true"
+                    className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors active:scale-95 ${
+                      searchOpen
+                        ? "bg-[var(--pill-primary-bg)] text-[var(--pill-primary-fg)]"
+                        : "bg-[var(--bg-elevated)]/85 text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {searchOpen ? (
+                      <X className="h-4.5 w-4.5" />
+                    ) : (
+                      <Search className="h-4.5 w-4.5" />
+                    )}
+                  </button>
+                )}
+
                 <button
                   type="button"
-                  onClick={() => {
-                    setSearchOpen((prev) => {
-                      if (prev) setSearchQuery("");
-                      return !prev;
-                    });
-                  }}
-                  aria-label="Toggle search"
-                  data-mobile-search-toggle="true"
-                  className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors active:scale-95 ${
-                    searchOpen
-                      ? "bg-[var(--pill-primary-bg)] text-[var(--pill-primary-fg)]"
-                      : "bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                  }`}
+                  onClick={() => setSettingsOpen(true)}
+                  aria-label="Open Settings"
+                  data-mobile-settings-btn="true"
+                  className="relative flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-elevated)]/85 text-[var(--text-primary)] active:scale-95"
                 >
-                  {searchOpen ? (
-                    <X className="h-4.5 w-4.5" />
-                  ) : (
-                    <Search className="h-4.5 w-4.5" />
+                  <Settings className="h-4.5 w-4.5" />
+                  {hasUpdateDot && (
+                    <span
+                      data-mobile-update-dot="true"
+                      className="absolute right-2 top-2 h-2 w-2 rounded-full bg-[var(--accent-color)] ring-2 ring-[var(--bg-panel)]"
+                    />
                   )}
                 </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setSettingsOpen(true)}
-                aria-label="Open Settings"
-                data-mobile-settings-btn="true"
-                className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] active:scale-95"
-              >
-                <Settings className="h-4.5 w-4.5" />
-              </button>
-            </div>
-          </header>
-
-          {/* Main Scrollable Content Area */}
-          <main className="no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-            {/* TAB 1: LIBRARY */}
-            {activeTab === "library" && (
-              <div className="space-y-3 px-4 pb-6 pt-1">
-                {selectedArtistGroup ? (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-3">
-                      <p className="text-xs font-semibold text-[var(--text-secondary)]">
-                        {selectedArtistGroup.tracks.length}{" "}
-                        {selectedArtistGroup.tracks.length === 1
-                          ? "song"
-                          : "songs"}
-                      </p>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShuffle(true);
-                            const idx = Math.floor(
-                              Math.random() * selectedArtistGroup.tracks.length
-                            );
-                            playFromList(
-                              selectedArtistGroup.tracks,
-                              idx,
-                              selectedArtistGroup.name
-                            );
-                          }}
-                          aria-label="Shuffle artist"
-                          className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                        >
-                          <Shuffle className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            playFromList(
-                              selectedArtistGroup.tracks,
-                              0,
-                              selectedArtistGroup.name
-                            )
-                          }
-                          className="flex h-10 items-center gap-1.5 rounded-full bg-[var(--pill-primary-bg)] px-4 text-xs font-bold text-[var(--pill-primary-fg)]"
-                        >
-                          <Play className="h-3.5 w-3.5 fill-current" />
-                          <span>Play</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      {selectedArtistGroup.tracks.map((track, idx) =>
-                        renderTrackRow(
-                          track,
-                          idx,
-                          selectedArtistGroup.tracks,
-                          selectedArtistGroup.name
-                        )
-                      )}
-                    </div>
-                  </div>
-                ) : selectedGenreGroup ? (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-3">
-                      <p className="text-xs font-semibold text-[var(--text-secondary)]">
-                        {selectedGenreGroup.tracks.length}{" "}
-                        {selectedGenreGroup.tracks.length === 1
-                          ? "song"
-                          : "songs"}
-                      </p>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShuffle(true);
-                            const idx = Math.floor(
-                              Math.random() * selectedGenreGroup.tracks.length
-                            );
-                            playFromList(
-                              selectedGenreGroup.tracks,
-                              idx,
-                              selectedGenreGroup.name
-                            );
-                          }}
-                          aria-label="Shuffle genre"
-                          className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)]"
-                        >
-                          <Shuffle className="h-4 w-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            playFromList(
-                              selectedGenreGroup.tracks,
-                              0,
-                              selectedGenreGroup.name
-                            )
-                          }
-                          className="flex h-10 items-center gap-1.5 rounded-full bg-[var(--pill-primary-bg)] px-4 text-xs font-bold text-[var(--pill-primary-fg)]"
-                        >
-                          <Play className="h-3.5 w-3.5 fill-current" />
-                          <span>Play</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="space-y-1">
-                      {selectedGenreGroup.tracks.map((track, idx) =>
-                        renderTrackRow(
-                          track,
-                          idx,
-                          selectedGenreGroup.tracks,
-                          selectedGenreGroup.name
-                        )
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <>
-                    {/* Search Bar (collapsible via header Search button) */}
-                    {searchOpen && (
-                      <div className="flex min-h-[44px] items-center gap-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5">
-                        <Search className="h-4 w-4 shrink-0 text-[var(--text-subdued)]" />
-                        <input
-                          ref={searchInputRef}
-                          type="text"
-                          value={searchQuery}
-                          onChange={(e) => setSearchQuery(e.target.value)}
-                          placeholder="Search songs, artists, genres..."
-                          aria-label="Search mobile library"
-                          className="w-full min-w-0 bg-transparent text-sm text-[var(--text-primary)] placeholder-[var(--text-subdued)] outline-none"
-                        />
-                        {searchQuery && (
-                          <button
-                            type="button"
-                            onClick={() => setSearchQuery("")}
-                            aria-label="Clear search"
-                            className="p-1 text-[var(--text-secondary)]"
-                          >
-                            <X className="h-4 w-4" />
-                          </button>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Quick Filter Chips: All | Liked | Artists | Genres */}
-                    <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
-                      {(
-                        [
-                          { id: "all", label: "All" },
-                          { id: "liked", label: "Liked" },
-                          { id: "artists", label: "Artists" },
-                          { id: "genres", label: "Genres" },
-                        ] as Array<{ id: LibraryFilterChip; label: string }>
-                      ).map((chip) => (
-                        <button
-                          key={chip.id}
-                          type="button"
-                          data-mobile-filter={chip.id}
-                          aria-pressed={filterChip === chip.id}
-                          onClick={() => {
-                            setFilterChip(chip.id);
-                            setSelectedArtist(null);
-                            setSelectedGenre(null);
-                          }}
-                          className={`min-h-[36px] shrink-0 rounded-full px-4 text-xs font-bold transition-colors ${
-                            filterChip === chip.id
-                              ? "bg-[var(--pill-primary-bg)] text-[var(--pill-primary-fg)]"
-                              : "bg-[var(--bg-elevated)] text-[var(--text-secondary)]"
-                          }`}
-                        >
-                          {chip.label}
-                        </button>
-                      ))}
-                    </div>
-
-                    {/* Empty Library CTA */}
-                    {library.tracks.length === 0 ? (
-                      <div className="mt-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 text-center">
-                        <Disc3 className="mx-auto mb-3 h-10 w-10 text-[var(--text-subdued)]" />
-                        <p className="text-base font-extrabold text-[var(--text-primary)]">
-                          Your offline library is empty
-                        </p>
-                        <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-                          Pair with StudioFlow Desktop to sync your original-quality songs, synced lyrics, and chords for offline playback.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => setActiveTab("sync")}
-                          className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[var(--pill-primary-bg)] px-5 text-xs font-bold text-[var(--pill-primary-fg)]"
-                        >
-                          <CloudDownload className="h-4 w-4" />
-                          <span>Connect to PC</span>
-                        </button>
-                      </div>
-                    ) : filterChip === "artists" ? (
-                      artistGroups.length === 0 ? (
-                        <p className="py-10 text-center text-xs text-[var(--text-secondary)]">
-                          No matching artists.
-                        </p>
-                      ) : (
-                        <div className="space-y-1">
-                          {artistGroups.map((group) => (
-                            <button
-                              key={group.name}
-                              type="button"
-                              onClick={() => setSelectedArtist(group.name)}
-                              className="flex min-h-[60px] w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left active:bg-[var(--bg-hover)]"
-                            >
-                              <div className="h-12 w-12 shrink-0 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
-                                {group.coverUrl ? (
-                                  // eslint-disable-next-line @next/next/no-img-element
-                                  <img
-                                    src={group.coverUrl}
-                                    alt=""
-                                    className="h-full w-full object-cover"
-                                  />
-                                ) : (
-                                  <div className="flex h-full w-full items-center justify-center text-xs font-extrabold text-[var(--text-secondary)]">
-                                    {getInitials(group.name)}
-                                  </div>
-                                )}
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate text-[15px] font-bold text-[var(--text-primary)]">
-                                  {group.name}
-                                </p>
-                                <p className="text-xs text-[var(--text-secondary)]">
-                                  {group.tracks.length}{" "}
-                                  {group.tracks.length === 1 ? "song" : "songs"}
-                                </p>
-                              </div>
-                              <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-subdued)]" />
-                            </button>
-                          ))}
-                        </div>
-                      )
-                    ) : filterChip === "genres" ? (
-                      genreGroups.length === 0 ? (
-                        <p className="py-10 text-center text-xs text-[var(--text-secondary)]">
-                          No matching genres.
-                        </p>
-                      ) : (
-                        <div className="grid grid-cols-2 gap-2.5">
-                          {genreGroups.map((group) => (
-                            <button
-                              key={group.name}
-                              type="button"
-                              onClick={() => setSelectedGenre(group.name)}
-                              className="flex flex-col justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4 text-left active:scale-[0.98]"
-                            >
-                              <Tag className="mb-3 h-4.5 w-4.5 text-[var(--text-secondary)]" />
-                              <div>
-                                <p className="truncate text-sm font-extrabold text-[var(--text-primary)]">
-                                  {group.name}
-                                </p>
-                                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                                  {group.tracks.length}{" "}
-                                  {group.tracks.length === 1 ? "song" : "songs"}
-                                </p>
-                              </div>
-                            </button>
-                          ))}
-                        </div>
-                      )
-                    ) : (
-                      /* All or Liked Track List */
-                      (() => {
-                        const activeList =
-                          filterChip === "liked"
-                            ? likedTracks
-                            : searchFilteredTracks;
-                        const ctxName =
-                          filterChip === "liked" ? "Liked Songs" : "Library";
-                        if (activeList.length === 0) {
-                          return (
-                            <div className="mt-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 text-center">
-                              <p className="text-sm font-bold text-[var(--text-primary)]">
-                                {filterChip === "liked"
-                                  ? "No liked songs yet"
-                                  : "No matching tracks"}
-                              </p>
-                              <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                                {filterChip === "liked"
-                                  ? "Tap the heart inside Now Playing or like songs on StudioFlow PC."
-                                  : "Try a different search query."}
-                              </p>
-                            </div>
-                          );
-                        }
-                        return (
-                          <div className="space-y-1">
-                            {activeList.map((track, idx) =>
-                              renderTrackRow(track, idx, activeList, ctxName)
-                            )}
-                          </div>
-                        );
-                      })()
-                    )}
-                  </>
-                )}
               </div>
-            )}
+            </header>
 
-            {/* TAB 2: PLAYLISTS */}
-            {activeTab === "playlists" && (
-              <div className="px-4 pb-6 pt-1">
-                {selectedPlaylist ? (
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5">
-                      <div className="flex min-w-0 items-center gap-3">
-                        <PlaylistMosaicThumb
-                          covers={selectedPlaylist.track_ids
-                            .map((id) => coverUrls[id])
-                            .filter((u): u is string => Boolean(u))}
-                          sizeClass="h-14 w-14 shrink-0"
-                        />
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-extrabold text-[var(--text-primary)]">
-                            {selectedPlaylist.name}
-                          </p>
-                          <p className="text-xs text-[var(--text-secondary)]">
-                            {selectedPlaylistTracks.length}{" "}
-                            {selectedPlaylistTracks.length === 1
-                              ? "song"
-                              : "songs"}
-                          </p>
-                        </div>
-                      </div>
-
-                      {selectedPlaylistTracks.length > 0 && (
-                        <div className="flex shrink-0 items-center gap-2">
+            {/* Main Scrollable Content Area */}
+            <main className="no-scrollbar min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+              {/* TAB 1: LIBRARY */}
+              {activeTab === "library" && (
+                <div
+                  key={
+                    selectedArtist
+                      ? `artist-${selectedArtist}`
+                      : selectedGenre
+                        ? `genre-${selectedGenre}`
+                        : "tab-library"
+                  }
+                  className={`space-y-3 px-4 pb-6 pt-1 ${
+                    selectedArtist || selectedGenre
+                      ? "sf-mobile-push-enter"
+                      : "sf-mobile-tab-enter"
+                  }`}
+                >
+                  {selectedArtistGroup ? (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-3">
+                        <p className="text-xs font-semibold text-[var(--text-secondary)]">
+                          {selectedArtistGroup.tracks.length}{" "}
+                          {selectedArtistGroup.tracks.length === 1
+                            ? "song"
+                            : "songs"}
+                        </p>
+                        <div className="flex items-center gap-2">
                           <button
                             type="button"
                             onClick={() => {
                               setShuffle(true);
-                              const startIdx = Math.floor(
-                                Math.random() * selectedPlaylistTracks.length
+                              const idx = Math.floor(
+                                Math.random() * selectedArtistGroup.tracks.length
                               );
                               playFromList(
-                                selectedPlaylistTracks,
-                                startIdx,
-                                selectedPlaylist.name
+                                selectedArtistGroup.tracks,
+                                idx,
+                                selectedArtistGroup.name
                               );
                             }}
-                            aria-label="Shuffle playlist"
-                            className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)]"
+                            aria-label="Shuffle artist"
+                            className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] active:scale-95"
                           >
                             <Shuffle className="h-4 w-4" />
                           </button>
@@ -1288,226 +1383,557 @@ export function MobileApp() {
                             type="button"
                             onClick={() =>
                               playFromList(
-                                selectedPlaylistTracks,
+                                selectedArtistGroup.tracks,
                                 0,
-                                selectedPlaylist.name
+                                selectedArtistGroup.name
                               )
                             }
-                            className="flex h-10 items-center gap-1.5 rounded-full bg-[var(--pill-primary-bg)] px-4 text-xs font-bold text-[var(--pill-primary-fg)]"
+                            className="flex h-10 items-center gap-1.5 rounded-full bg-[var(--pill-primary-bg)] px-4 text-xs font-bold text-[var(--pill-primary-fg)] active:scale-95"
                           >
                             <Play className="h-3.5 w-3.5 fill-current" />
                             <span>Play</span>
                           </button>
                         </div>
-                      )}
-                    </div>
-
-                    <div className="space-y-1">
-                      {selectedPlaylistTracks.map((track, idx) =>
-                        renderTrackRow(
-                          track,
-                          idx,
-                          selectedPlaylistTracks,
-                          selectedPlaylist.name
-                        )
-                      )}
-                    </div>
-                  </div>
-                ) : library.playlists.length === 0 ? (
-                  <div className="mt-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 text-center">
-                    <ListMusic className="mx-auto mb-3 h-10 w-10 text-[var(--text-subdued)]" />
-                    <p className="text-base font-extrabold text-[var(--text-primary)]">
-                      No playlists synced yet
-                    </p>
-                    <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
-                      Playlists created on StudioFlow Desktop sync automatically in their exact order.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 gap-3">
-                    {library.playlists.map((pl) => {
-                      const plCovers = pl.track_ids
-                        .map((id) => coverUrls[id])
-                        .filter((u): u is string => Boolean(u));
-                      return (
-                        <button
-                          key={pl.id}
-                          type="button"
-                          onClick={() => setSelectedPlaylistId(pl.id)}
-                          className="flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3 text-left active:scale-[0.98]"
-                        >
-                          <PlaylistMosaicThumb covers={plCovers} />
-                          <p className="mt-2.5 truncate text-sm font-extrabold text-[var(--text-primary)]">
-                            {pl.name}
-                          </p>
-                          <p className="text-xs text-[var(--text-secondary)]">
-                            {pl.track_ids.length}{" "}
-                            {pl.track_ids.length === 1 ? "song" : "songs"}
-                          </p>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* TAB 3: SYNC */}
-            {activeTab === "sync" && (
-              <MobileSyncTab
-                pairing={pairing}
-                connectionStatus={connectionStatus}
-                library={library}
-                deltaPreview={deltaPreview}
-                checkingDelta={checkingDelta}
-                syncProgress={syncProgress}
-                syncError={syncError}
-                onPair={handlePair}
-                onUnpair={handleUnpair}
-                onCheckDelta={async () => {
-                  if (pairing) await handleCheckDeltaFor(pairing, library);
-                }}
-                onStartSync={handleStartSync}
-                onCancelSync={handleCancelSync}
-                onOpenSettings={() => setSettingsOpen(true)}
-              />
-            )}
-          </main>
-
-          {/* Spotify-Style Cover-Adaptive Floating Mini-Player */}
-          {currentTrack && (
-            <div
-              data-mobile-mini-player="true"
-              onClick={() => setSheetOpen(true)}
-              onTouchStart={(e) => {
-                miniSwipeStartX.current = e.touches[0]?.clientX ?? null;
-              }}
-              onTouchEnd={(e) => {
-                if (miniSwipeStartX.current === null) return;
-                const dx =
-                  (e.changedTouches[0]?.clientX ?? 0) - miniSwipeStartX.current;
-                miniSwipeStartX.current = null;
-                if (Math.abs(dx) > 55) {
-                  if (dx < 0) handleNext();
-                  else handlePrev();
-                }
-              }}
-              style={miniPlayerStyle}
-              className="mx-2.5 mb-2 shrink-0 cursor-pointer overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-xl"
-            >
-              <div className="flex items-center gap-3 px-3 py-2">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSheetOpen(true);
-                  }}
-                  className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                >
-                  <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-[var(--bg-elevated)]">
-                    {coverUrls[currentTrack.id] ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={coverUrls[currentTrack.id]}
-                        alt=""
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center">
-                        <Disc3 className="h-5 w-5 text-[var(--text-subdued)]" />
                       </div>
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-extrabold text-[var(--text-primary)]">
-                      {currentTrack.title}
-                    </p>
-                    <p className="truncate text-[11px] text-[var(--text-secondary)]">
-                      {currentTrack.artist}
-                    </p>
-                  </div>
-                </button>
 
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleTogglePlay();
-                  }}
-                  aria-label={isPlaying ? "Pause" : "Play"}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--text-primary)] active:scale-90"
-                >
-                  {isPlaying ? (
-                    <Pause className="h-5 w-5 fill-current" />
+                      <div className="space-y-1">
+                        {selectedArtistGroup.tracks.map((track, idx) =>
+                          renderTrackRow(
+                            track,
+                            idx,
+                            selectedArtistGroup.tracks,
+                            selectedArtistGroup.name
+                          )
+                        )}
+                      </div>
+                    </div>
+                  ) : selectedGenreGroup ? (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] px-4 py-3">
+                        <p className="text-xs font-semibold text-[var(--text-secondary)]">
+                          {selectedGenreGroup.tracks.length}{" "}
+                          {selectedGenreGroup.tracks.length === 1
+                            ? "song"
+                            : "songs"}
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShuffle(true);
+                              const idx = Math.floor(
+                                Math.random() * selectedGenreGroup.tracks.length
+                              );
+                              playFromList(
+                                selectedGenreGroup.tracks,
+                                idx,
+                                selectedGenreGroup.name
+                              );
+                            }}
+                            aria-label="Shuffle genre"
+                            className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] active:scale-95"
+                          >
+                            <Shuffle className="h-4 w-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              playFromList(
+                                selectedGenreGroup.tracks,
+                                0,
+                                selectedGenreGroup.name
+                              )
+                            }
+                            className="flex h-10 items-center gap-1.5 rounded-full bg-[var(--pill-primary-bg)] px-4 text-xs font-bold text-[var(--pill-primary-fg)] active:scale-95"
+                          >
+                            <Play className="h-3.5 w-3.5 fill-current" />
+                            <span>Play</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        {selectedGenreGroup.tracks.map((track, idx) =>
+                          renderTrackRow(
+                            track,
+                            idx,
+                            selectedGenreGroup.tracks,
+                            selectedGenreGroup.name
+                          )
+                        )}
+                      </div>
+                    </div>
                   ) : (
-                    <Play className="ml-0.5 h-5 w-5 fill-current" />
-                  )}
-                </button>
-              </div>
-              <div className="h-[2px] w-full bg-[var(--border-subtle)]">
-                <div
-                  className="h-full bg-[var(--text-primary)] transition-all duration-150"
-                  style={{ width: `${miniProgressPct}%` }}
-                />
-              </div>
-            </div>
-          )}
+                    <>
+                      {/* Collapsible Offline Search Bar */}
+                      {searchOpen && (
+                        <div className="flex min-h-[44px] items-center gap-2.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] px-3.5">
+                          <Search className="h-4 w-4 shrink-0 text-[var(--text-subdued)]" />
+                          <input
+                            ref={searchInputRef}
+                            type="text"
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            placeholder="Search songs, artists, genres..."
+                            aria-label="Search mobile library"
+                            className="w-full min-w-0 bg-transparent text-sm text-[var(--text-primary)] placeholder-[var(--text-subdued)] outline-none"
+                          />
+                          {searchQuery && (
+                            <button
+                              type="button"
+                              onClick={() => setSearchQuery("")}
+                              aria-label="Clear search"
+                              className="p-1 text-[var(--text-secondary)]"
+                            >
+                              <X className="h-4 w-4" />
+                            </button>
+                          )}
+                        </div>
+                      )}
 
-          {/* Spotify-Style 3-Tab Bottom Navigation Bar */}
-          <nav
-            aria-label="Mobile Navigation"
-            data-mobile-bottom-nav="true"
-            className="grid shrink-0 grid-cols-3 border-t border-[var(--border-subtle)] bg-[var(--bg-glass-strong)] backdrop-blur-lg"
-            style={{
-              paddingBottom: "max(8px, env(safe-area-inset-bottom))",
-            }}
-          >
-            {(
-              [
-                { id: "library", label: "Library", icon: Library },
-                { id: "playlists", label: "Playlists", icon: ListMusic },
-                { id: "sync", label: "Sync", icon: CloudDownload },
-              ] as Array<{ id: MobileNavTab; label: string; icon: typeof Library }>
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  data-mobile-nav={tab.id}
-                  aria-current={active ? "page" : undefined}
-                  onClick={() => {
-                    setActiveTab(tab.id);
-                    if (tab.id !== "playlists") setSelectedPlaylistId(null);
-                    if (tab.id !== "library") {
-                      setSelectedArtist(null);
-                      setSelectedGenre(null);
-                    }
-                  }}
-                  className={`flex min-h-[56px] flex-col items-center justify-center gap-1 transition-colors ${
-                    active
-                      ? "text-[var(--text-primary)]"
-                      : "text-[var(--text-subdued)]"
+                      {/* Quick Filter Chips: All | Liked | Artists | Genres */}
+                      <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
+                        {(
+                          [
+                            { id: "all", label: "All" },
+                            { id: "liked", label: "Liked" },
+                            { id: "artists", label: "Artists" },
+                            { id: "genres", label: "Genres" },
+                          ] as Array<{ id: LibraryFilterChip; label: string }>
+                        ).map((chip) => (
+                          <button
+                            key={chip.id}
+                            type="button"
+                            data-mobile-filter={chip.id}
+                            aria-pressed={filterChip === chip.id}
+                            onClick={() => {
+                              setFilterChip(chip.id);
+                              setSelectedArtist(null);
+                              setSelectedGenre(null);
+                            }}
+                            className={`min-h-[36px] shrink-0 rounded-full px-4 text-xs font-bold transition-all active:scale-95 ${
+                              filterChip === chip.id
+                                ? "bg-[var(--pill-primary-bg)] text-[var(--pill-primary-fg)]"
+                                : "bg-[var(--bg-elevated)]/85 text-[var(--text-secondary)]"
+                            }`}
+                          >
+                            {chip.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Empty Library CTA */}
+                      {library.tracks.length === 0 ? (
+                        <div className="mt-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 text-center">
+                          <Disc3 className="mx-auto mb-3 h-10 w-10 text-[var(--text-subdued)]" />
+                          <p className="text-base font-extrabold text-[var(--text-primary)]">
+                            Your offline library is empty
+                          </p>
+                          <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                            Pair with StudioFlow Desktop to sync your original-quality songs, synced lyrics, and chords for offline playback.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab("sync")}
+                            className="mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[var(--pill-primary-bg)] px-5 text-xs font-bold text-[var(--pill-primary-fg)] active:scale-95"
+                          >
+                            <CloudDownload className="h-4 w-4" />
+                            <span>Connect to PC</span>
+                          </button>
+                        </div>
+                      ) : filterChip === "artists" ? (
+                        artistGroups.length === 0 ? (
+                          <p className="py-10 text-center text-xs text-[var(--text-secondary)]">
+                            No matching artists.
+                          </p>
+                        ) : (
+                          <div className="space-y-1">
+                            {artistGroups.map((group) => (
+                              <button
+                                key={group.name}
+                                type="button"
+                                onClick={() => setSelectedArtist(group.name)}
+                                className="flex min-h-[60px] w-full items-center gap-3 rounded-xl px-2 py-1.5 text-left active:bg-[var(--bg-hover)]"
+                              >
+                                <div className="h-12 w-12 shrink-0 overflow-hidden rounded-full bg-[var(--bg-elevated)]">
+                                  {group.coverUrl ? (
+                                    // eslint-disable-next-line @next/next/no-img-element
+                                    <img
+                                      src={group.coverUrl}
+                                      alt=""
+                                      className="h-full w-full object-cover"
+                                    />
+                                  ) : (
+                                    <div className="flex h-full w-full items-center justify-center text-xs font-extrabold text-[var(--text-secondary)]">
+                                      {getInitials(group.name)}
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-[15px] font-bold text-[var(--text-primary)]">
+                                    {group.name}
+                                  </p>
+                                  <p className="text-xs text-[var(--text-secondary)]">
+                                    {group.tracks.length}{" "}
+                                    {group.tracks.length === 1
+                                      ? "song"
+                                      : "songs"}
+                                  </p>
+                                </div>
+                                <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-subdued)]" />
+                              </button>
+                            ))}
+                          </div>
+                        )
+                      ) : filterChip === "genres" ? (
+                        genreGroups.length === 0 ? (
+                          <p className="py-10 text-center text-xs text-[var(--text-secondary)]">
+                            No matching genres.
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-2 gap-2.5">
+                            {genreGroups.map((group) => (
+                              <button
+                                key={group.name}
+                                type="button"
+                                onClick={() => setSelectedGenre(group.name)}
+                                className="flex flex-col justify-between rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4 text-left active:scale-[0.98]"
+                              >
+                                <Tag className="mb-3 h-4.5 w-4.5 text-[var(--text-secondary)]" />
+                                <div>
+                                  <p className="truncate text-sm font-extrabold text-[var(--text-primary)]">
+                                    {group.name}
+                                  </p>
+                                  <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                                    {group.tracks.length}{" "}
+                                    {group.tracks.length === 1
+                                      ? "song"
+                                      : "songs"}
+                                  </p>
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        )
+                      ) : (
+                        (() => {
+                          const activeList =
+                            filterChip === "liked"
+                              ? likedTracks
+                              : searchFilteredTracks;
+                          const ctxName =
+                            filterChip === "liked" ? "Liked Songs" : "Library";
+                          if (activeList.length === 0) {
+                            return (
+                              <div className="mt-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 text-center">
+                                <p className="text-sm font-bold text-[var(--text-primary)]">
+                                  {filterChip === "liked"
+                                    ? "No liked songs yet"
+                                    : "No matching tracks"}
+                                </p>
+                                <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                                  {filterChip === "liked"
+                                    ? "Tap the heart inside Now Playing or like songs on StudioFlow PC."
+                                    : "Try a different search query."}
+                                </p>
+                              </div>
+                            );
+                          }
+                          return (
+                            <div className="space-y-1">
+                              {activeList.map((track, idx) =>
+                                renderTrackRow(track, idx, activeList, ctxName)
+                              )}
+                            </div>
+                          );
+                        })()
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 2: PLAYLISTS */}
+              {activeTab === "playlists" && (
+                <div
+                  key={
+                    selectedPlaylist
+                      ? `pl-${selectedPlaylist.id}`
+                      : "tab-playlists"
+                  }
+                  className={`px-4 pb-6 pt-1 ${
+                    selectedPlaylist
+                      ? "sf-mobile-push-enter"
+                      : "sf-mobile-tab-enter"
                   }`}
                 >
-                  <Icon className="h-5 w-5" />
-                  <span className="text-[11px] font-bold">{tab.label}</span>
-                </button>
-              );
-            })}
-          </nav>
-        </>
-      )}
+                  {selectedPlaylist ? (
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3.5">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <PlaylistMosaicThumb
+                            covers={selectedPlaylist.track_ids
+                              .map((id) => coverUrls[id])
+                              .filter((u): u is string => Boolean(u))}
+                            sizeClass="h-14 w-14 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-extrabold text-[var(--text-primary)]">
+                              {selectedPlaylist.name}
+                            </p>
+                            <p className="text-xs text-[var(--text-secondary)]">
+                              {selectedPlaylistTracks.length}{" "}
+                              {selectedPlaylistTracks.length === 1
+                                ? "song"
+                                : "songs"}
+                            </p>
+                          </div>
+                        </div>
 
-      {/* Full-Screen Now Playing Sheet */}
+                        {selectedPlaylistTracks.length > 0 && (
+                          <div className="flex shrink-0 items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShuffle(true);
+                                const startIdx = Math.floor(
+                                  Math.random() * selectedPlaylistTracks.length
+                                );
+                                playFromList(
+                                  selectedPlaylistTracks,
+                                  startIdx,
+                                  selectedPlaylist.name
+                                );
+                              }}
+                              aria-label="Shuffle playlist"
+                              className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-elevated)] text-[var(--text-primary)] active:scale-95"
+                            >
+                              <Shuffle className="h-4 w-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                playFromList(
+                                  selectedPlaylistTracks,
+                                  0,
+                                  selectedPlaylist.name
+                                )
+                              }
+                              className="flex h-10 items-center gap-1.5 rounded-full bg-[var(--pill-primary-bg)] px-4 text-xs font-bold text-[var(--pill-primary-fg)] active:scale-95"
+                            >
+                              <Play className="h-3.5 w-3.5 fill-current" />
+                              <span>Play</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="space-y-1">
+                        {selectedPlaylistTracks.map((track, idx) =>
+                          renderTrackRow(
+                            track,
+                            idx,
+                            selectedPlaylistTracks,
+                            selectedPlaylist.name
+                          )
+                        )}
+                      </div>
+                    </div>
+                  ) : library.playlists.length === 0 ? (
+                    <div className="mt-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 text-center">
+                      <ListMusic className="mx-auto mb-3 h-10 w-10 text-[var(--text-subdued)]" />
+                      <p className="text-base font-extrabold text-[var(--text-primary)]">
+                        No playlists synced yet
+                      </p>
+                      <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                        Playlists created on StudioFlow Desktop sync automatically in their exact order.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-3">
+                      {library.playlists.map((pl) => {
+                        const plCovers = pl.track_ids
+                          .map((id) => coverUrls[id])
+                          .filter((u): u is string => Boolean(u));
+                        return (
+                          <button
+                            key={pl.id}
+                            type="button"
+                            onClick={() => setSelectedPlaylistId(pl.id)}
+                            className="flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-3 text-left active:scale-[0.98]"
+                          >
+                            <PlaylistMosaicThumb covers={plCovers} />
+                            <p className="mt-2.5 truncate text-sm font-extrabold text-[var(--text-primary)]">
+                              {pl.name}
+                            </p>
+                            <p className="text-xs text-[var(--text-secondary)]">
+                              {pl.track_ids.length}{" "}
+                              {pl.track_ids.length === 1 ? "song" : "songs"}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 3: SYNC */}
+              {activeTab === "sync" && (
+                <MobileSyncTab
+                  pairing={pairing}
+                  connectionStatus={connectionStatus}
+                  library={library}
+                  deltaPreview={deltaPreview}
+                  checkingDelta={checkingDelta}
+                  syncProgress={syncProgress}
+                  lastSyncSummary={lastSyncSummary}
+                  syncError={syncError}
+                  scannerOpen={scannerOpen}
+                  onScannerOpenChange={setScannerOpen}
+                  onPair={handlePair}
+                  onUnpair={handleUnpair}
+                  onCheckDelta={async () => {
+                    if (pairing) {
+                      setLastSyncSummary(null);
+                      await handleCheckDeltaFor(pairing, library);
+                    }
+                  }}
+                  onStartSync={handleStartSync}
+                  onCancelSync={handleCancelSync}
+                  onOpenSettings={() => setSettingsOpen(true)}
+                />
+              )}
+            </main>
+
+            {/* Spotify-Style Cover-Adaptive Floating Mini-Player (Tap / Swipe-Up Expand + Swipe-L/R Skip) */}
+            {currentTrack && (
+              <div
+                data-mobile-mini-player="true"
+                onClick={() => setSheetOpen(true)}
+                onTouchStart={handleMiniTouchStart}
+                onTouchMove={handleMiniTouchMove}
+                onTouchEnd={handleMiniTouchEnd}
+                style={miniPlayerStyle}
+                className="mx-2.5 mb-2 shrink-0 cursor-pointer overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] shadow-xl will-change-transform"
+              >
+                <div className="flex items-center gap-3 px-3 py-2">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSheetOpen(true);
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                  >
+                    <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-[var(--bg-elevated)]">
+                      {coverUrls[currentTrack.id] ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={coverUrls[currentTrack.id]}
+                          alt=""
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center">
+                          <Disc3 className="h-5 w-5 text-[var(--text-subdued)]" />
+                        </div>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-extrabold text-[var(--text-primary)]">
+                        {currentTrack.title}
+                      </p>
+                      <p className="truncate text-[11px] text-[var(--text-secondary)]">
+                        {currentTrack.artist}
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleTogglePlay();
+                    }}
+                    aria-label={isPlaying ? "Pause" : "Play"}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[var(--text-primary)] active:scale-90"
+                  >
+                    {isPlaying ? (
+                      <Pause className="h-5 w-5 fill-current" />
+                    ) : (
+                      <Play className="ml-0.5 h-5 w-5 fill-current" />
+                    )}
+                  </button>
+                </div>
+                <div className="h-[2.5px] w-full bg-[var(--border-subtle)]">
+                  <div
+                    className="h-full bg-[var(--accent-color)] transition-all duration-150"
+                    style={{ width: `${miniProgressPct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Spotify-Style 3-Tab Bottom Navigation Bar */}
+            <nav
+              aria-label="Mobile Navigation"
+              data-mobile-bottom-nav="true"
+              className="grid shrink-0 grid-cols-3 border-t border-[var(--border-subtle)] bg-[var(--bg-glass-strong)] backdrop-blur-lg"
+              style={{
+                paddingBottom: "max(8px, env(safe-area-inset-bottom))",
+              }}
+            >
+              {(
+                [
+                  { id: "library", label: "Library", icon: Library },
+                  { id: "playlists", label: "Playlists", icon: ListMusic },
+                  { id: "sync", label: "Sync", icon: CloudDownload },
+                ] as Array<{ id: MobileNavTab; label: string; icon: typeof Library }>
+              ).map((tab) => {
+                const Icon = tab.icon;
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    data-mobile-nav={tab.id}
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => {
+                      setActiveTab(tab.id);
+                      if (tab.id !== "playlists") setSelectedPlaylistId(null);
+                      if (tab.id !== "library") {
+                        setSelectedArtist(null);
+                        setSelectedGenre(null);
+                      }
+                    }}
+                    className={`flex min-h-[56px] flex-col items-center justify-center gap-1 transition-all active:scale-95 ${
+                      active
+                        ? "text-[var(--text-primary)]"
+                        : "text-[var(--text-subdued)]"
+                    }`}
+                  >
+                    <Icon className="h-5 w-5" />
+                    <span className="text-[11px] font-bold">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </>
+        )}
+      </div>
+
+      {/* Full-Screen Now Playing Sheet (4 Modes + Live Transpose + Swipe-Up Reveal) */}
       {currentTrack && (
         <MobileNowPlayingSheet
           open={sheetOpen}
+          miniDragUpY={miniDragUpY}
           track={currentTrack}
           coverUrl={coverUrls[currentTrack.id] ?? null}
+          accentRgb={activeAccent.rgb}
           queue={queue}
           queueIndex={queueIndex}
+          queueOpen={queueOpen}
           coverUrls={coverUrls}
           contextLabel={playingContextLabel}
           isPlaying={isPlaying}
@@ -1515,8 +1941,13 @@ export function MobileApp() {
           duration={duration}
           shuffle={shuffle}
           repeatMode={repeatMode}
+          transposeSemitones={transposeSemitones}
           getPreciseTime={getPreciseTime}
-          onClose={() => setSheetOpen(false)}
+          onClose={() => {
+            setQueueOpen(false);
+            setSheetOpen(false);
+          }}
+          onSetQueueOpen={setQueueOpen}
           onTogglePlay={handleTogglePlay}
           onNext={handleNext}
           onPrev={handlePrev}
@@ -1529,6 +1960,7 @@ export function MobileApp() {
           }
           onToggleLike={handleToggleLike}
           onSelectQueueIndex={handleSelectQueueIndex}
+          onChangeTranspose={(next) => void handleChangeTranspose(next)}
         />
       )}
     </div>
