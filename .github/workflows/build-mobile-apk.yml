@@ -142,8 +142,8 @@ jobs:
             "${BUILD_TOOLS_DIR}/apksigner" verify --verbose --print-certs "${FINAL_APK}"
           fi
 
-          CERT_SHA256="$("${BUILD_TOOLS_DIR}/apksigner" verify --print-certs "${FINAL_APK}" | awk -F'SHA-256 digest: ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}')"
-          echo "Verified APK Signer #1 Certificate SHA-256: ${CERT_SHA256}"
+          CERT_SHA256="$("${BUILD_TOOLS_DIR}/apksigner" verify --print-certs "${FINAL_APK}" | awk -F'certificate SHA-256 digest: ' '/certificate SHA-256 digest:/ {print $2; exit}' | tr -d '[:space:]')"
+          echo "Verified APK Signer Certificate SHA-256: ${CERT_SHA256}"
           if [ -z "${CERT_SHA256}" ]; then
             echo "::error::Failed to verify APK certificate SHA-256 digest!"
             exit 1
