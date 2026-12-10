@@ -1,7 +1,7 @@
 {
   "name": "studioflow-desktop",
   "productName": "StudioFlow",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "private": true,
   "description": "StudioFlow — Offline Musician Audio Player & AI Analysis Suite",
   "author": "Bryan Dirly",

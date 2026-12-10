@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -62,6 +62,7 @@ interface TrackRowProps {
   onPlay: () => void;
   onPlayNext: () => void;
   onAddQueue: () => void;
+  onContextMenu: (e: React.MouseEvent) => void;
   onTogglePlMenu: () => void;
   onClosePlMenu: () => void;
   onToggleMoreMenu: () => void;
@@ -94,6 +95,7 @@ const TrackRow = React.memo(function TrackRow({
   onPlay,
   onPlayNext,
   onAddQueue,
+  onContextMenu,
   onTogglePlMenu,
   onClosePlMenu,
   onToggleMoreMenu,
@@ -124,6 +126,7 @@ const TrackRow = React.memo(function TrackRow({
   return (
     <div
       onDoubleClick={onPlay}
+      onContextMenu={onContextMenu}
       className={`group relative grid ${gridClass} items-center gap-3 rounded-xl px-2.5 py-2 transition-colors ${
         isCurrent
           ? "bg-[var(--bg-hover)]/80"
@@ -619,6 +622,27 @@ export function TrackList({
     null
   );
   const [moreMenuTrackId, setMoreMenuTrackId] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    track: Track;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setContextMenu(null);
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [contextMenu]);
 
   // Title gets dominant width (3.8fr) vs tightened Album (minmax(90px, 1fr)), compact # & Duration,
   // and hover actions float cleanly on the right without wasting resting horizontal width.
@@ -665,6 +689,20 @@ export function TrackList({
             onPlay={() => playTrack(track, tracks, contextLabel)}
             onPlayNext={() => playNextInQueue(track)}
             onAddQueue={() => addToQueue(track)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setPlaylistMenuTrackId(null);
+              setMoreMenuTrackId(null);
+              const maxW =
+                typeof window !== "undefined" ? window.innerWidth - 210 : e.clientX;
+              const maxH =
+                typeof window !== "undefined" ? window.innerHeight - 190 : e.clientY;
+              setContextMenu({
+                track,
+                x: Math.max(8, Math.min(e.clientX, maxW)),
+                y: Math.max(8, Math.min(e.clientY, maxH)),
+              });
+            }}
             onTogglePlMenu={() =>
               setPlaylistMenuTrackId((prev) =>
                 prev === track.id ? null : track.id
@@ -688,6 +726,78 @@ export function TrackList({
           />
         ))}
       </div>
+
+      {/* Right-Click Track Context Menu */}
+      {contextMenu && (
+        <div
+          data-desktop-track-context-menu="true"
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-[90] w-48 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-1.5 shadow-2xl"
+        >
+          <p className="truncate px-2.5 py-1 text-[11px] font-bold text-[var(--text-secondary)]">
+            {contextMenu.track.title}
+          </p>
+          <button
+            type="button"
+            data-desktop-context-action="play-next"
+            onClick={() => {
+              const target = contextMenu.track;
+              setContextMenu(null);
+              playNextInQueue(target);
+            }}
+            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <ListStart className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+            Play Next
+          </button>
+          <button
+            type="button"
+            data-desktop-context-action="add-to-queue"
+            onClick={() => {
+              const target = contextMenu.track;
+              setContextMenu(null);
+              addToQueue(target);
+            }}
+            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <ListPlus className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+            Add to Queue
+          </button>
+          {onToggleLike && (
+            <button
+              type="button"
+              onClick={() => {
+                const target = contextMenu.track;
+                setContextMenu(null);
+                onToggleLike(target.id);
+              }}
+              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Heart
+                className={`h-3.5 w-3.5 ${
+                  contextMenu.track.is_liked
+                    ? "fill-rose-500 text-rose-500"
+                    : "text-[var(--text-secondary)]"
+                }`}
+              />
+              {contextMenu.track.is_liked ? "Remove Like" : "Like Song"}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              const target = contextMenu.track;
+              setContextMenu(null);
+              onEditTrack(target);
+            }}
+            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <Pencil className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+            Edit metadata
+          </button>
+        </div>
+      )}
     </div>
   );
 }

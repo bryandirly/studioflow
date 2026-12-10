@@ -46,7 +46,7 @@ _INSTRUMENTAL_BRACKET_RE = re.compile(
     re.IGNORECASE,
 )
 _INSTRUMENTAL_NOTE_RE = re.compile(
-    r"^\s*[♪♫]+\s*("
+    r"^\s*[♪♫🎵🎶]+\s*("
     r"intro(?:\s*\d+)?|"
     r"outro(?:\s*\d+)?|"
     r"instrumen(?:tal)?(?:\s*\d+)?|"
@@ -58,6 +58,7 @@ _INSTRUMENTAL_NOTE_RE = re.compile(
     r")\s*$",
     re.IGNORECASE,
 )
+_BARE_MUSIC_NOTE_RE = re.compile(r"^\s*[♪♫🎵🎶\s\.\-–—~]+\s*$")
 
 # Non-sung section headers (excluded from Whisper matching)
 _SECTION_HEADER_BRACKET_RE = re.compile(
@@ -202,6 +203,9 @@ def classify_marker_line(text: str) -> tuple[Literal["lyric", "instrumental", "s
     m_inst = _INSTRUMENTAL_BRACKET_RE.match(trimmed) or _INSTRUMENTAL_NOTE_RE.match(trimmed)
     if m_inst:
         return "instrumental", _normalize_instrumental_label(m_inst.group(1))
+
+    if any(ch in trimmed for ch in ("♪", "♫", "🎵", "🎶")) and _BARE_MUSIC_NOTE_RE.match(trimmed):
+        return "instrumental", "Instrumental"
 
     m_sec = _SECTION_HEADER_BRACKET_RE.match(trimmed)
     if m_sec:

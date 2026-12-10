@@ -367,6 +367,14 @@ function registerIpcHandlers() {
   ipcMain.handle("studioflow:install-update", async () => {
     if (!updater) return;
     isQuitting = true;
+    if (staticServer) {
+      try {
+        staticServer.close();
+      } catch {
+        // Ignore
+      }
+      staticServer = null;
+    }
     if (syncManager) {
       await syncManager.stop();
     }
@@ -600,7 +608,9 @@ async function shutdownCleanly() {
 app.on("before-quit", (event) => {
   if (!isQuitting) {
     event.preventDefault();
-    void shutdownCleanly().finally(() => app.exit(0));
+    // Use app.quit() (not app.exit(0)) once cleaned up so electron-updater's
+    // autoInstallOnAppQuit hook runs cleanly on will-quit/quit when an update is staged.
+    void shutdownCleanly().finally(() => app.quit());
   }
 });
 

@@ -42,8 +42,8 @@ if (!fs.existsSync(manifestPath)) {
 
 // 1. Sync deterministic monotonic versionCode / versionName, release signingConfig, & androidx.media dependency
 const rootPkg = JSON.parse(fs.readFileSync(path.join(repoRoot, "package.json"), "utf8"));
-const versionName = String(rootPkg.version || "1.0.10").replace(/^v/i, "");
-const [maj = 1, min = 0, pat = 10] = versionName.split(".").map((n) => parseInt(n, 10) || 0);
+const versionName = String(rootPkg.version || "1.0.11").replace(/^v/i, "");
+const [maj = 1, min = 0, pat = 11] = versionName.split(".").map((n) => parseInt(n, 10) || 0);
 const versionCode = maj * 10000 + min * 100 + pat;
 
 if (fs.existsSync(buildGradlePath)) {

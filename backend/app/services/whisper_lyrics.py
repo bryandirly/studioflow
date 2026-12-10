@@ -102,9 +102,11 @@ def _is_valid_lyric_segment(text: str, seg: Any) -> bool:
     if avg_logprob < -1.6:
         return False
 
-    lowered = cleaned.lower().strip(" .!?,♪♫[]()")
+    lowered = cleaned.lower().strip(" .!?,♪♫[]()\"'…")
     hallucinations = {
         "thank you",
+        "thank you very much",
+        "thank you so much",
         "thank you for watching",
         "thanks for watching",
         "please subscribe",
@@ -115,9 +117,25 @@ def _is_valid_lyric_segment(text: str, seg: Any) -> bool:
         "you",
         "subtitles by",
         "amara.org",
+        "terima kasih kerana menonton",
+        "terima kasih telah menonton",
+        "terima kasih sudah menonton",
     }
-    if lowered in hallucinations and (no_speech > 0.30 or avg_logprob < -0.6):
+    if lowered in hallucinations and (no_speech > 0.25 or avg_logprob < -0.55):
         return False
+    for bp in (
+        "thank you for watching",
+        "thanks for watching",
+        "terima kasih kerana menonton",
+        "terima kasih telah menonton",
+        "hit that like button",
+        "유료 광고를 포함하고",
+        "시청해주셔서 감사합니다",
+        "시청해 주셔서 감사합니다",
+        "ご視聴ありがとう",
+    ):
+        if bp in lowered:
+            return False
 
     return True
 
@@ -452,6 +470,18 @@ def transcribe_and_align_audio(
             whisper_segments, whisper_words, detected_lang = _run_transcribe(fb_model)
         else:
             raise
+
+    from app.services.studio_syllable import filter_hallucinated_whisper_outputs
+
+    whisper_segments, whisper_words = filter_hallucinated_whisper_outputs(
+        whisper_segments,
+        whisper_words,
+        contour=None,
+        vocal_segments=vocal_segments,
+        duration_sec=eff_duration,
+        is_isolated_vocal=is_isolated,
+        initial_prompt=initial_prompt,
+    )
 
     check_job_canceled(job_id)
     if not whisper_segments and not (has_reference and strict_reference):

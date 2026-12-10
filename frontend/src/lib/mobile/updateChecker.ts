@@ -1,6 +1,6 @@
 import { Capacitor, CapacitorHttp, registerPlugin } from "@capacitor/core";
 
-export const MOBILE_APP_VERSION = "1.0.10";
+export const MOBILE_APP_VERSION = "1.0.11";
 export const MOBILE_NATIVE_VERSION = 2;
 
 export const GITHUB_UPDATE_MANIFEST_URL =
@@ -132,11 +132,14 @@ async function fetchJsonClean<T>(
     if (status < 200 || status >= 300) {
       return { ok: false, status, data: null };
     }
-    const parsed =
-      typeof resp.data === "string"
-        ? (JSON.parse(resp.data) as T)
-        : (resp.data as T);
-    return { ok: true, status, data: parsed };
+    if (typeof resp.data === "string") {
+      const trimmed = resp.data.trim();
+      if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
+        return { ok: false, status, data: null };
+      }
+      return { ok: true, status, data: JSON.parse(trimmed) as T };
+    }
+    return { ok: true, status, data: (resp.data ?? null) as T | null };
   }
 
   const controller = new AbortController();

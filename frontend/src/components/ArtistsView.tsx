@@ -1,7 +1,7 @@
 "use client";
 
-import React from "react";
-import { Play, Users } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { ListPlus, ListStart, MoreVertical, Play, Users } from "lucide-react";
 import type { ArtistSummary } from "@/types/studioflow";
 import { resolveApiUrl } from "@/lib/api";
 import { formatTime } from "@/lib/format";
@@ -13,6 +13,8 @@ interface ArtistsViewProps {
   searchQuery: string;
   onSelectArtist: (artist: ArtistSummary) => void;
   onPlayArtist: (artist: ArtistSummary) => void;
+  onPlayNextArtist?: (artist: ArtistSummary) => void;
+  onAddArtistToQueue?: (artist: ArtistSummary) => void;
 }
 
 export function getArtistInitials(name: string): string {
@@ -31,7 +33,24 @@ export function ArtistsView({
   searchQuery,
   onSelectArtist,
   onPlayArtist,
+  onPlayNextArtist,
+  onAddArtistToQueue,
 }: ArtistsViewProps) {
+  const [menuKey, setMenuKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!menuKey) return;
+    const close = () => setMenuKey(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuKey(null);
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuKey]);
   const filtered = searchQuery.trim()
     ? artists.filter((a) =>
         a.name.toLowerCase().includes(searchQuery.trim().toLowerCase())
@@ -93,6 +112,68 @@ export function ArtistsView({
                 }}
                 className="group relative flex cursor-pointer flex-col items-center rounded-2xl border border-[var(--border-panel)] bg-[var(--bg-glass)] p-4 text-center backdrop-blur-md transition-all hover:border-[var(--accent-ring)] hover:bg-[var(--bg-hover)]/80"
               >
+                {(onPlayNextArtist || onAddArtistToQueue) && (
+                  <div
+                    className="absolute right-2.5 top-2.5 z-20"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <button
+                      type="button"
+                      data-desktop-artist-menu-btn={artist.name}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMenuKey((prev) =>
+                          prev === artist.key ? null : artist.key
+                        );
+                      }}
+                      aria-label={`More actions for ${artist.name}`}
+                      className={`flex h-7 w-7 items-center justify-center rounded-full bg-[var(--bg-elevated)]/90 text-[var(--text-secondary)] transition-opacity hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)] ${
+                        menuKey === artist.key
+                          ? "opacity-100"
+                          : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                      }`}
+                    >
+                      <MoreVertical className="h-3.5 w-3.5" />
+                    </button>
+
+                    {menuKey === artist.key && (
+                      <div
+                        data-desktop-artist-menu={artist.name}
+                        className="absolute right-0 top-8 z-30 w-44 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-1.5 text-left shadow-2xl"
+                      >
+                        {onPlayNextArtist && (
+                          <button
+                            type="button"
+                            data-desktop-menu-action="play-next"
+                            onClick={() => {
+                              setMenuKey(null);
+                              onPlayNextArtist(artist);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                          >
+                            <ListStart className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                            Play Next
+                          </button>
+                        )}
+                        {onAddArtistToQueue && (
+                          <button
+                            type="button"
+                            data-desktop-menu-action="add-to-queue"
+                            onClick={() => {
+                              setMenuKey(null);
+                              onAddArtistToQueue(artist);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                          >
+                            <ListPlus className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                            Add to Queue
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="relative mb-3.5 aspect-square w-full max-w-[148px]">
                   <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full border border-[var(--border-subtle)] bg-[var(--bg-card)] shadow-[0_12px_28px_rgba(0,0,0,0.22)]">
                     {cover ? (

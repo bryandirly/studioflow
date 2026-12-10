@@ -244,6 +244,8 @@ interface PlayerCoreContextValue {
   ) => void;
   playNextInQueue: (track: Track) => void;
   addToQueue: (track: Track) => void;
+  playNextTracks: (tracks: Track[], sourceLabel?: string) => void;
+  addToQueueTracks: (tracks: Track[], sourceLabel?: string) => void;
   playFromUserQueue: (index: number) => void;
   removeFromUserQueue: (index: number) => void;
   reorderUserQueue: (fromIndex: number, toIndex: number) => void;
@@ -1124,44 +1126,98 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
     [activateTrack, isPlaying]
   );
 
-  const playNextInQueue = useCallback(
-    (track: Track) => {
+  const playNextTracks = useCallback(
+    (tracks: Track[], sourceLabel?: string) => {
+      const clean = tracks.filter(Boolean);
+      if (clean.length === 0) {
+        showToast("No songs available to queue.", "info");
+        return;
+      }
       if (!currentTrackRef.current) {
-        contextQueueRef.current = [track];
+        naturalContextQueueRef.current = [...clean];
+        contextQueueRef.current = [...clean];
         contextIndexRef.current = 0;
-        setContextQueue([track]);
+        setContextQueue([...clean]);
         setContextIndex(0);
-        activateTrack(track, false);
+        if (sourceLabel && sourceLabel.trim()) {
+          setContextSourceLabel(sourceLabel.trim());
+        }
+        activateTrack(clean[0], false);
+        showToast(
+          clean.length === 1
+            ? `Playing "${clean[0].title}".`
+            : `Playing ${clean.length} songs${sourceLabel ? ` from ${sourceLabel}` : ""}.`,
+          "info"
+        );
         return;
       }
       setUserQueue((prev) => {
-        const next = [track, ...prev];
+        const next = [...clean, ...prev];
         userQueueRef.current = next;
         return next;
       });
-      showToast(`"${track.title}" will play next.`, "info");
+      showToast(
+        clean.length === 1
+          ? `Playing next: "${clean[0].title}".`
+          : `Playing next: ${clean.length} songs${sourceLabel ? ` from ${sourceLabel}` : ""}.`,
+        "info"
+      );
     },
     [activateTrack, showToast]
   );
 
-  const addToQueue = useCallback(
-    (track: Track) => {
+  const addToQueueTracks = useCallback(
+    (tracks: Track[], sourceLabel?: string) => {
+      const clean = tracks.filter(Boolean);
+      if (clean.length === 0) {
+        showToast("No songs available to queue.", "info");
+        return;
+      }
       if (!currentTrackRef.current) {
-        contextQueueRef.current = [track];
+        naturalContextQueueRef.current = [...clean];
+        contextQueueRef.current = [...clean];
         contextIndexRef.current = 0;
-        setContextQueue([track]);
+        setContextQueue([...clean]);
         setContextIndex(0);
-        activateTrack(track, false);
+        if (sourceLabel && sourceLabel.trim()) {
+          setContextSourceLabel(sourceLabel.trim());
+        }
+        activateTrack(clean[0], false);
+        showToast(
+          clean.length === 1
+            ? `Playing "${clean[0].title}".`
+            : `Playing ${clean.length} songs${sourceLabel ? ` from ${sourceLabel}` : ""}.`,
+          "info"
+        );
         return;
       }
       setUserQueue((prev) => {
-        const next = [...prev, track];
+        const next = [...prev, ...clean];
         userQueueRef.current = next;
         return next;
       });
-      showToast(`Added "${track.title}" to queue.`, "info");
+      showToast(
+        clean.length === 1
+          ? `Added "${clean[0].title}" to queue.`
+          : `Added ${clean.length} songs${sourceLabel ? ` from ${sourceLabel}` : ""} to queue.`,
+        "info"
+      );
     },
     [activateTrack, showToast]
+  );
+
+  const playNextInQueue = useCallback(
+    (track: Track) => {
+      playNextTracks([track]);
+    },
+    [playNextTracks]
+  );
+
+  const addToQueue = useCallback(
+    (track: Track) => {
+      addToQueueTracks([track]);
+    },
+    [addToQueueTracks]
   );
 
   const playFromUserQueue = useCallback(
@@ -2204,6 +2260,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       playTrack,
       playNextInQueue,
       addToQueue,
+      playNextTracks,
+      addToQueueTracks,
       playFromUserQueue,
       removeFromUserQueue,
       reorderUserQueue,
@@ -2312,6 +2370,8 @@ export function PlayerProvider({ children }: { children: React.ReactNode }) {
       playTrack,
       playNextInQueue,
       addToQueue,
+      playNextTracks,
+      addToQueueTracks,
       playFromUserQueue,
       removeFromUserQueue,
       reorderUserQueue,

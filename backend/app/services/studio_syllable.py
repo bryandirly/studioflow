@@ -510,7 +510,7 @@ def _snap_start_out_of_silence(
     contour: dict[str, Any],
     *,
     is_isolated_vocal: bool = True,
-    max_shift_sec: float = 0.85,
+    max_shift_sec: float = 1.80,
 ) -> float:
     """
     Zero Premature Highlighting ("No Rushing"):
@@ -526,9 +526,15 @@ def _snap_start_out_of_silence(
         return start_t
 
     i0 = _time_to_frame(start_t, hop_sec, n_frames)
-    # Already clearly singing at start_t -> keep exact anchor
     onset_rms_thresh = 0.13 if is_isolated_vocal else 0.22
-    if float(rms[i0]) >= onset_rms_thresh and (float(voiced[i0]) >= 0.16 or float(rms[i0]) >= onset_rms_thresh + 0.10):
+
+    def _active(idx: int) -> bool:
+        return float(rms[idx]) >= onset_rms_thresh and (
+            float(voiced[idx]) >= 0.15 or float(rms[idx]) >= onset_rms_thresh + 0.10
+        )
+
+    # Already clearly singing at start_t (confirm next frame too so a single 16ms click doesn't fool us)
+    if _active(i0) and (i0 + 1 >= n_frames or _active(i0 + 1) or float(rms[i0]) >= onset_rms_thresh + 0.14):
         return start_t
 
     # Scan forward inside [start_t, min(end_t - 0.15, start_t + max_shift_sec)] for real vocal entry
@@ -541,10 +547,86 @@ def _snap_start_out_of_silence(
         if float(rms[idx]) >= onset_rms_thresh and (
             float(voiced[idx]) >= 0.15 or float(onset[idx]) >= 0.22 or float(rms[idx]) >= onset_rms_thresh + 0.10
         ):
-            # Step back 1 frame (16ms) for crisp consonant attack without rushing
-            snapped_idx = max(i0, idx - 1)
-            return round(snapped_idx * hop_sec, 3)
+            # Confirm vocal stays active on next frame (avoid snapping onto an isolated micro-transient)
+            if idx + 1 <= i1 and float(rms[idx + 1]) < onset_rms_thresh * 0.85 and float(voiced[idx + 1]) < 0.12:
+                continue
+            return round(idx * hop_sec, 3)
 
+    return start_t
+
+
+def _snap_delayed_phrase_start_to_onset(
+    start_t: float,
+    prev_sung_end: float,
+    contour: dict[str, Any],
+    *,
+    is_first_sung: bool = False,
+    is_isolated_vocal: bool = True,
+    max_back_sec: float = 1.25,
+) -> float:
+    """
+    Eliminate delayed phrase highlighting after intros, interludes, or breath pauses:
+    `stable-ts` DTW frequently anchors a phrase on its first strong vowel peak (0.35s–1.15s
+    after the singer actually started singing). When a clear pause precedes `start_t`
+    (`gap >= 0.35s` or first sung line) AND vocals are already continuously ringing at `start_t`,
+    walk backward frame-by-frame strictly through UNBROKEN active vocal frames to the true
+    vocal onset (never stepping into silence and never stealing a previous line's held note).
+    """
+    gap_before = start_t if is_first_sung else (start_t - prev_sung_end)
+    if gap_before < 0.35:
+        return start_t
+
+    rms = contour["rms_norm"]
+    voiced = contour["voiced_prob"]
+    onset = contour["onset_env"]
+    hop_sec = float(contour["hop_sec"])
+    n_frames = len(rms)
+    if n_frames < 4:
+        return start_t
+
+    onset_rms_thresh = 0.13 if is_isolated_vocal else 0.22
+
+    def _active(idx: int) -> bool:
+        return float(rms[idx]) >= onset_rms_thresh and (
+            float(voiced[idx]) >= 0.15 or float(rms[idx]) >= onset_rms_thresh + 0.10
+        )
+
+    i0 = _time_to_frame(start_t, hop_sec, n_frames)
+    if not _active(i0):
+        return start_t
+
+    floor_t = 0.0 if is_first_sung else (prev_sung_end + 0.08)
+    limit_t = max(floor_t, start_t - max_back_sec)
+    i_lo = _time_to_frame(limit_t, hop_sec, n_frames)
+    if i0 <= i_lo:
+        return start_t
+
+    k = i0
+    while k > i_lo and _active(k - 1):
+        k -= 1
+
+    # If we hit prev_sung_end + 0.08 while STILL continuously voiced (previous phrase bled right
+    # through into this phrase without a breath gap), locate a clean onset valley instead of
+    # blindly stealing the tail of the previous phrase.
+    if not is_first_sung and k == i_lo and i_lo > 0 and _active(i_lo - 1):
+        if i0 - i_lo < 4:
+            return start_t
+        best_valley = i0
+        best_score = -1.0
+        for idx in range(i_lo + 2, i0):
+            # Prefer a local RMS dip right before a vocal onset spike
+            dip = max(0.0, float(rms[idx + 1]) - float(rms[idx])) + 0.55 * float(onset[idx])
+            if dip > best_score and float(rms[idx]) <= float(rms[i0]) * 0.85:
+                best_score = dip
+                best_valley = idx
+        if best_score < 0.16:
+            return start_t
+        k = best_valley
+
+    snapped = round(k * hop_sec, 3)
+    # Only pull backward if meaningful (>= 48ms) and never past floor_t
+    if start_t - snapped >= 0.048 and snapped >= floor_t - 1e-4:
+        return max(round(floor_t, 3), snapped)
     return start_t
 
 
@@ -559,7 +641,7 @@ def _extend_sustained_vocal_tail(
     """
     Preserve sustained held notes / vibrato: if the singer is still continuously voiced
     right at `end_t`, extend `end_t` smoothly until the vocal note actually decays
-    (never crossing a silence dip >= 0.22s and never overlapping the next line).
+    (never crossing a silence dip >= 0.20s and never overlapping the next line).
     """
     rms = contour["rms_norm"]
     voiced = contour["voiced_prob"]
@@ -568,17 +650,24 @@ def _extend_sustained_vocal_tail(
     if n_frames < 4 or max_allowed_end <= end_t + 0.06:
         return end_t
 
-    sustain_rms = 0.11 if is_isolated_vocal else 0.20
-    sustain_voiced = 0.24
+    sustain_rms = 0.12 if is_isolated_vocal else 0.21
+    sustain_voiced = 0.15
     i_start = _time_to_frame(end_t, hop_sec, n_frames)
-    cap_t = min(max_allowed_end, end_t + 4.0)
+    cap_t = min(max_allowed_end, end_t + 4.5)
     i_cap = _time_to_frame(cap_t, hop_sec, n_frames)
 
     if i_cap <= i_start:
         return end_t
 
-    # Only extend if vocals are actively ringing at end_t
-    if not (float(rms[i_start]) >= sustain_rms and float(voiced[i_start]) >= sustain_voiced):
+    def _is_singing(idx: int) -> bool:
+        return float(rms[idx]) >= sustain_rms and (
+            float(voiced[idx]) >= sustain_voiced or float(rms[idx]) >= sustain_rms + 0.11
+        )
+
+    # Check a ±2-frame window around i_start so a brief vibrato trough never aborts extension
+    entry_lo = max(0, i_start - 2)
+    entry_hi = min(n_frames - 1, i_start + 2)
+    if not any(_is_singing(k) for k in range(entry_lo, entry_hi + 1)):
         return end_t
 
     last_voiced = i_start
@@ -586,10 +675,7 @@ def _extend_sustained_vocal_tail(
     max_micro_dip_frames = max(3, int(round(0.20 / hop_sec)))
 
     for idx in range(i_start + 1, i_cap + 1):
-        still_singing = float(rms[idx]) >= sustain_rms and (
-            float(voiced[idx]) >= sustain_voiced or float(rms[idx]) >= sustain_rms + 0.12
-        )
-        if still_singing:
+        if _is_singing(idx):
             last_voiced = idx
             silent_run = 0
         else:
@@ -599,6 +685,259 @@ def _extend_sustained_vocal_tail(
 
     extended = round(min(max_allowed_end, (last_voiced + 1) * hop_sec), 3)
     return max(end_t, extended)
+
+
+def _trim_silent_tail(
+    start_t: float,
+    end_t: float,
+    contour: dict[str, Any],
+    *,
+    is_isolated_vocal: bool = True,
+) -> float:
+    """
+    Prevent a lyric line's end_time from lingering > 0.35s inside trailing dead silence
+    after the singer has clearly finished the phrase.
+    """
+    rms = contour["rms_norm"]
+    voiced = contour["voiced_prob"]
+    hop_sec = float(contour["hop_sec"])
+    n_frames = len(rms)
+    if n_frames < 4 or (end_t - start_t) < 0.75:
+        return end_t
+
+    rms_thresh = 0.11 if is_isolated_vocal else 0.20
+    i_lo = _time_to_frame(start_t, hop_sec, n_frames)
+    i_hi = _time_to_frame(end_t, hop_sec, n_frames)
+    if i_hi <= i_lo + 4:
+        return end_t
+
+    k = i_hi
+    while k > i_lo and not (float(rms[k]) >= rms_thresh and (float(voiced[k]) >= 0.14 or float(rms[k]) >= rms_thresh + 0.11)):
+        k -= 1
+
+    silent_tail_sec = (i_hi - k) * hop_sec
+    if silent_tail_sec > 0.35 and k > i_lo:
+        trimmed = round((k + 1) * hop_sec + 0.08, 3)
+        return max(round(start_t + 0.35, 3), min(end_t, trimmed))
+    return end_t
+
+
+# ---------------------------------------------------------------------------
+# Multilingual Hallucination & Silent-Region Whisper Output Filter (v1.0.11)
+# ---------------------------------------------------------------------------
+
+_UNCONDITIONAL_BOILERPLATE_SUBSTRINGS = (
+    "thank you for watching",
+    "thanks for watching",
+    "please subscribe",
+    "subscribe to my channel",
+    "hit that like button",
+    "like and subscribe",
+    "subtitles by",
+    "captioned by",
+    "amara.org",
+    "terima kasih kerana menonton",
+    "terima kasih telah menonton",
+    "terima kasih sudah menonton",
+    "jangan lupa subscribe",
+    "jangan lupa like",
+    "silakan subscribe",
+    "tekan tombol subscribe",
+    "시청해 주셔서 감사합니다",
+    "시청해주셔서 감사합니다",
+    "구독과 좋아요",
+    "유료 광고를 포함하고",
+    "이 영상은 유료 광고",
+    "자막 제공",
+    "번역 제공",
+    "ご視聴ありがとう",
+    "チャンネル登録",
+    "高評価お願い",
+    "感谢观看",
+    "谢谢观看",
+    "请订阅",
+    "点赞订阅",
+)
+
+_SOFT_OUTRO_HALLUCINATIONS = {
+    "thank you",
+    "thank you very much",
+    "thank you so much",
+    "thanks",
+    "music",
+    "applause",
+    "you",
+    "bye",
+    "bye bye",
+    "goodbye",
+}
+
+
+def _is_repetitive_spam_text(text: str) -> tuple[bool, int]:
+    """Detect degenerate Whisper token-loop hallucinations like '아 아 아 아 아 ...'."""
+    norm = normalize_lyric_text(text)
+    if not norm:
+        return False, 0
+    toks = norm.split()
+    if len(toks) < 6:
+        return False, len(toks)
+    counts: dict[str, int] = {}
+    for t in toks:
+        counts[t] = counts.get(t, 0) + 1
+    top_count = max(counts.values())
+    unique_count = len(counts)
+    ratio = top_count / len(toks)
+    is_spam = unique_count <= 2 and ratio >= 0.78
+    return is_spam, len(toks)
+
+
+def filter_hallucinated_whisper_outputs(
+    whisper_segments: list[tuple[float, float, str]],
+    whisper_words: list[tuple[float, float, str]],
+    *,
+    contour: Optional[dict[str, Any]] = None,
+    vocal_segments: Optional[list[tuple[float, float]]] = None,
+    duration_sec: float = 0.0,
+    is_isolated_vocal: bool = True,
+    initial_prompt: Optional[str] = None,
+) -> tuple[list[tuple[float, float, str]], list[tuple[float, float, str]]]:
+    """
+    Acoustic-gated Whisper hallucination filter shared across `Studio Syllable` and `Classic Sync`:
+      1. Drops multilingual YouTube/broadcast/subtitle outro boilerplate.
+      2. Drops degenerate repetitive token loops ('아 아 아 아 ...') in silence / intros / outros.
+      3. Drops physically impossible compressed-burst prompt leaks (>= 5 words in <= 0.85s).
+      4. Drops segments/words sitting strictly in dead vocal silence (verified against the
+         isolated vocal contour or Silero VAD envelope).
+    """
+    if not whisper_segments and not whisper_words:
+        return whisper_segments, whisper_words
+
+    rms = contour["rms_norm"] if contour is not None else None
+    voiced = contour["voiced_prob"] if contour is not None else None
+    hop_sec = float(contour["hop_sec"]) if contour is not None else 0.0
+    n_frames = len(rms) if rms is not None else 0
+    prompt_norm = normalize_lyric_text(initial_prompt or "")
+    prompt_tokens = set(prompt_norm.split()) if prompt_norm else set()
+
+    def _window_stats(st: float, en: float) -> tuple[float, float, float, float]:
+        """Return (max_rms, mean_rms, max_voiced, active_frac) across [st, en]."""
+        if rms is not None and voiced is not None and n_frames > 0 and hop_sec > 0:
+            i0 = _time_to_frame(st, hop_sec, n_frames)
+            i1 = _time_to_frame(max(st + hop_sec, en), hop_sec, n_frames)
+            sl_r = rms[i0 : i1 + 1]
+            sl_v = voiced[i0 : i1 + 1]
+            if len(sl_r) == 0:
+                return 0.0, 0.0, 0.0, 0.0
+            r_thresh = 0.13 if is_isolated_vocal else 0.22
+            active = ((sl_r >= r_thresh) & ((sl_v >= 0.15) | (sl_r >= r_thresh + 0.10)))
+            return (
+                float(sl_r.max()),
+                float(sl_r.mean()),
+                float(sl_v.max()),
+                float(active.mean()),
+            )
+        if vocal_segments:
+            span = max(0.05, en - st)
+            cov = 0.0
+            for vs, ve in vocal_segments:
+                if ve <= st - 0.15:
+                    continue
+                if vs >= en + 0.15:
+                    break
+                cov += max(0.0, min(en, ve) - max(st, vs))
+            frac = min(1.0, cov / span)
+            return frac, frac, frac, frac
+        return 1.0, 1.0, 1.0, 1.0
+
+    kept_segs: list[tuple[float, float, str]] = []
+    dropped_windows: list[tuple[float, float]] = []
+    non_boilerplate_fallback: list[tuple[float, float, str]] = []
+
+    for st, en, txt in whisper_segments:
+        raw_clean = (txt or "").strip()
+        low = raw_clean.lower()
+        low_stripped = low.strip(" .!?,♪♫[]()\"'…")
+
+        # 1. Unconditional multilingual YouTube / subtitle boilerplate
+        if any(bp in low for bp in _UNCONDITIONAL_BOILERPLATE_SUBSTRINGS):
+            dropped_windows.append((st, en))
+            continue
+
+        max_r, mean_r, max_v, act_f = _window_stats(st, en)
+
+        # 2. Soft outro hallucinations ('Thank you very much', 'You', etc.) in silence or outro tail
+        near_end = duration_sec > 30.0 and st >= duration_sec - 25.0
+        if low_stripped in _SOFT_OUTRO_HALLUCINATIONS and (act_f < 0.28 or max_r < 0.18 or near_end):
+            dropped_windows.append((st, en))
+            continue
+
+        # 3. Repetitive spam loop ('아 아 아 아 아 ...')
+        is_spam, tok_cnt = _is_repetitive_spam_text(raw_clean)
+        if is_spam and (tok_cnt >= 10 or act_f < 0.35 or max_r < 0.20):
+            dropped_windows.append((st, en))
+            continue
+
+        # 4. Compressed-burst prompt-leak hallucination (>= 5 words jammed into <= 0.85s, > 7.5 wps)
+        seg_dur = max(0.01, en - st)
+        seg_toks = normalize_lyric_text(raw_clean).split()
+        wps = len(seg_toks) / seg_dur
+        prompt_overlap = (
+            sum(1 for t in seg_toks if t in prompt_tokens) / max(1, len(seg_toks))
+            if prompt_tokens and seg_toks
+            else 0.0
+        )
+        if len(seg_toks) >= 5 and seg_dur <= 0.90 and wps >= 7.0 and (mean_r < 0.24 or act_f < 0.30 or prompt_overlap >= 0.55):
+            dropped_windows.append((st, en))
+            continue
+        if len(seg_toks) >= 3 and seg_dur <= 0.30 and wps >= 12.0 and (mean_r < 0.22 or prompt_overlap >= 0.65):
+            dropped_windows.append((st, en))
+            continue
+
+        non_boilerplate_fallback.append((st, en, txt))
+
+        # 5. Acoustic dead-silence gate (isolated vocal stem or VAD)
+        if contour is not None and is_isolated_vocal:
+            in_dead_silence = (
+                max_r < 0.12
+                or (mean_r < 0.055 and act_f < 0.10)
+                or (max_r < 0.16 and max_v < 0.14 and act_f < 0.12)
+            )
+            if in_dead_silence:
+                dropped_windows.append((st, en))
+                continue
+        elif contour is None and vocal_segments and is_isolated_vocal:
+            if act_f < 0.05:
+                dropped_windows.append((st, en))
+                continue
+
+        kept_segs.append((st, en, txt))
+
+    # Safety fallback: never wipe out all non-boilerplate segments on ultra-quiet / unusual tracks
+    if not kept_segs and non_boilerplate_fallback:
+        kept_segs = non_boilerplate_fallback
+        dropped_windows = []
+
+    def _in_dropped_window(ws: float, we: float) -> bool:
+        mid = 0.5 * (ws + we)
+        for ds, de in dropped_windows:
+            if ds - 0.05 <= mid <= de + 0.05:
+                return True
+        return False
+
+    kept_words: list[tuple[float, float, str]] = []
+    for ws, we, wt in whisper_words:
+        if _in_dropped_window(ws, we):
+            continue
+        if contour is not None and is_isolated_vocal:
+            max_r, mean_r, max_v, act_f = _window_stats(ws, we)
+            if max_r < 0.11 and max_v < 0.12 and act_f < 0.05:
+                continue
+        kept_words.append((ws, we, wt))
+
+    if not kept_words and whisper_words and kept_segs:
+        kept_words = [w for w in whisper_words if not _in_dropped_window(w[0], w[1])]
+
+    return kept_segs, kept_words
 
 
 # ---------------------------------------------------------------------------
@@ -1049,18 +1388,21 @@ def refine_line_syllables(
     resolved_words[0] = (safe_start, max(safe_start + 0.05, resolved_words[0][1]))
     resolved_words[-1] = (min(safe_end - 0.05, resolved_words[-1][0]), safe_end)
 
-    # Guard against any squeezed word window (< 0.065s per syllable) when the line has ample time budget
+    # Guard against any squeezed word window (< 0.045s per syllable) when the line has time budget
     total_line_syls = max(1, sum(len(s) for s in word_syllables))
     line_span_sec = max(0.12, safe_end - safe_start)
-    if line_span_sec / total_line_syls >= 0.14:
+    avg_line_syl = line_span_sec / total_line_syls
+    if avg_line_syl >= 0.052:
+        min_per_syl_check = min(0.062, avg_line_syl * 0.65)
         squeezed = any(
             (resolved_words[w_i][1] - resolved_words[w_i][0])
-            < max(0.075, 0.062 * len(word_syllables[w_i]))
+            < max(0.045, min_per_syl_check * len(word_syllables[w_i]))
             for w_i in range(n_words)
         )
         if squeezed:
             # Re-distribute cleanly across the line window using onset peaks + phonetic weights
             total_w_all = max(0.01, sum(word_weights))
+            min_per_syl_alloc = min(0.065, avg_line_syl * 0.72)
             cur_t = safe_start
             for w_i in range(n_words):
                 frac = word_weights[w_i] / total_w_all
@@ -1068,8 +1410,8 @@ def refine_line_syllables(
                     next_t = safe_end
                 else:
                     exp_t = cur_t + line_span_sec * frac
-                    rem_min = sum(0.065 * len(word_syllables[j]) for j in range(w_i + 1, n_words))
-                    min_b = cur_t + 0.065 * len(word_syllables[w_i])
+                    rem_min = sum(min_per_syl_alloc * len(word_syllables[j]) for j in range(w_i + 1, n_words))
+                    min_b = cur_t + min_per_syl_alloc * len(word_syllables[w_i])
                     max_b = max(min_b, safe_end - rem_min)
                     if max_b > min_b + 0.03:
                         half = min(0.18, (max_b - min_b) * 0.35)
@@ -1155,7 +1497,7 @@ def refine_line_syllables(
                 }
             )
 
-    # Final invariant enforcement: exact endpoints & monotonic order
+    # Final invariant enforcement: exact endpoints, monotonic order & zero collapsed syllables
     if syllables_out:
         syllables_out[0]["start"] = safe_start
         syllables_out[-1]["end"] = safe_end
@@ -1164,6 +1506,37 @@ def refine_line_syllables(
                 syllables_out[k]["start"] = syllables_out[k - 1]["end"]
             if syllables_out[k]["end"] < syllables_out[k]["start"]:
                 syllables_out[k]["end"] = syllables_out[k]["start"]
+
+        # Rebalance smoothly if any multi-char syllable collapsed below 38ms despite adequate line span
+        n_all_syls = len(syllables_out)
+        if n_all_syls >= 2 and (safe_end - safe_start) >= 0.042 * n_all_syls:
+            has_collapsed = any(
+                (sy["end"] - sy["start"]) < 0.038 and len(str(sy["text"]).strip()) >= 2
+                for sy in syllables_out
+            )
+            if has_collapsed:
+                durs = [max(0.042, float(sy["end"]) - float(sy["start"])) for sy in syllables_out]
+                tot_d = sum(durs)
+                scale = (safe_end - safe_start) / tot_d if tot_d > 0 else 1.0
+                if scale < 1.0:
+                    # Shrink only syllables above floor so every syllable stays >= 0.040s
+                    floor_s = 0.040
+                    excess_needed = tot_d - (safe_end - safe_start)
+                    surplus = [max(0.0, d - floor_s) for d in durs]
+                    tot_surplus = sum(surplus)
+                    if tot_surplus > 1e-6:
+                        durs = [
+                            d - excess_needed * (sp / tot_surplus)
+                            for d, sp in zip(durs, surplus)
+                        ]
+                else:
+                    durs = [d * scale for d in durs]
+                cur = safe_start
+                for k, sy in enumerate(syllables_out):
+                    sy["start"] = round(cur, 3)
+                    cur = safe_end if k == n_all_syls - 1 else min(safe_end, cur + durs[k])
+                    sy["end"] = round(max(sy["start"], cur), 3)
+                syllables_out[-1]["end"] = safe_end
 
     return syllables_out
 
@@ -1266,6 +1639,17 @@ def align_with_studio_syllable(
         if len(fb_words) > len(whisper_words) or len(fb_segs) > len(whisper_segments):
             whisper_segments, whisper_words, detected_lang = fb_segs, fb_words, fb_lang
 
+    # Acoustic-gated hallucination filter (drops silent-intro prompt leaks, YouTube outros, & spam loops)
+    whisper_segments, whisper_words = filter_hallucinated_whisper_outputs(
+        whisper_segments,
+        whisper_words,
+        contour=contour,
+        vocal_segments=singing_vocal_segments,
+        duration_sec=duration_sec,
+        is_isolated_vocal=is_isolated_vocal,
+        initial_prompt=initial_prompt,
+    )
+
     check_job_canceled(job_id)
     has_reference = bool(reference_lyrics and reference_lyrics.strip())
     if not whisper_segments and not (has_reference and strict_reference):
@@ -1306,34 +1690,54 @@ def align_with_studio_syllable(
             auto_insert_breaks=True,
         )
 
-    # Stage 2c + Stage 3: Zero-premature-start snapping, sustained-note preservation & per-syllable refinement
+    # Stage 2c + Stage 3: Bidirectional onset snapping, sustained-note tail preservation & per-syllable refinement
     _emit(93, f'Refining per-syllable karaoke timing for "{label_title}"...')
     n_segs = len(aligned_segments)
+    last_sung_end = 0.0
+    seen_sung = False
     for idx, seg in enumerate(aligned_segments):
         if seg.is_instrumental:
             seg.syllables = None
             continue
 
-        next_start = (
-            aligned_segments[idx + 1].start_time
-            if idx + 1 < n_segs
-            else (duration_sec if duration_sec > seg.end_time else seg.end_time + 2.0)
-        )
-        prev_end = aligned_segments[idx - 1].end_time if idx > 0 else 0.0
+        # Look ahead to the next SUNG segment (not just an adjacent auto-inserted `♪ Instrumental`
+        # or `♪ Outro` whose start_time was initially set equal to seg.end_time!) so sustained
+        # final notes before breaks/outros can extend naturally until vocal decay!
+        next_sung_start: Optional[float] = None
+        for nxt_i in range(idx + 1, n_segs):
+            if not aligned_segments[nxt_i].is_instrumental:
+                next_sung_start = aligned_segments[nxt_i].start_time
+                break
+        if next_sung_start is None:
+            next_sung_start = duration_sec if duration_sec > seg.end_time else seg.end_time + 2.0
 
-        # Snap start forward out of pre-breath silence (no premature rushing!)
+        prev_sung_end = last_sung_end if seen_sung else 0.0
+
+        # 1. Snap start forward out of pre-breath silence (zero premature rushing!)
         snapped_start = _snap_start_out_of_silence(
             seg.start_time,
             seg.end_time,
             contour,
             is_isolated_vocal=is_isolated_vocal,
-            max_shift_sec=0.80,
+            max_shift_sec=1.80,
         )
-        # Never move backward past previous segment or leave less than 0.15s line window
-        snapped_start = max(prev_end, min(seg.end_time - 0.15, snapped_start))
+        # 2. If vocals were already actively singing at snapped_start after a pause/intro/interlude,
+        #    pull back cleanly along strictly unbroken vocal frames to the true vocal onset!
+        if abs(snapped_start - seg.start_time) < 1e-4:
+            snapped_start = _snap_delayed_phrase_start_to_onset(
+                snapped_start,
+                prev_sung_end,
+                contour,
+                is_first_sung=(not seen_sung),
+                is_isolated_vocal=is_isolated_vocal,
+                max_back_sec=1.25,
+            )
 
-        # Preserve sustained vocal tails (belting/vibrato) without crossing into next line
-        max_end_allowed = max(seg.end_time, next_start - 0.05)
+        # Never cross backward past previous sung line or leave less than 0.15s line window
+        snapped_start = max(prev_sung_end, min(seg.end_time - 0.15, snapped_start))
+
+        # 3. Preserve sustained vocal tails (belting/vibrato) without overlapping next sung line
+        max_end_allowed = max(seg.end_time, next_sung_start - 0.05)
         snapped_end = _extend_sustained_vocal_tail(
             snapped_start,
             seg.end_time,
@@ -1341,10 +1745,19 @@ def align_with_studio_syllable(
             contour,
             is_isolated_vocal=is_isolated_vocal,
         )
+        # 4. Trim excessive trailing dead silence (> 0.35s) cleanly
+        snapped_end = _trim_silent_tail(
+            snapped_start,
+            snapped_end,
+            contour,
+            is_isolated_vocal=is_isolated_vocal,
+        )
         snapped_end = max(snapped_start + 0.15, snapped_end)
 
         seg.start_time = round(snapped_start, 3)
         seg.end_time = round(snapped_end, 3)
+        last_sung_end = seg.end_time
+        seen_sung = True
 
         # Keep adjacent instrumental break boundaries cleanly contiguous
         if idx > 0 and aligned_segments[idx - 1].is_instrumental:
@@ -1367,6 +1780,14 @@ def align_with_studio_syllable(
             seg.start_time = syls[0]["start"]
             seg.end_time = syls[-1]["end"]
             seg.syllables = syls
+            last_sung_end = seg.end_time
+
+    # Drop any instrumental break cue that shrank below 1.2s after sustained-tail extension
+    aligned_segments = [
+        seg
+        for seg in aligned_segments
+        if (not seg.is_instrumental) or (seg.end_time - seg.start_time >= 1.2)
+    ]
 
     return {
         "segments": aligned_segments,

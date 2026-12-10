@@ -10,6 +10,8 @@ import {
   Heart,
   Library,
   Link2,
+  ListPlus,
+  ListStart,
   Music2,
   Pause,
   Pencil,
@@ -206,6 +208,8 @@ export default function StudioFlowApp() {
     isSheetOpen,
     setIsSheetOpen,
     playTrack,
+    playNextTracks,
+    addToQueueTracks,
     togglePlay,
     toggleShuffle,
     toggleTrackLike,
@@ -852,6 +856,29 @@ export default function StudioFlowApp() {
     [playTrack, showToast]
   );
 
+  const handleQueueArtist = useCallback(
+    async (artist: ArtistSummary, mode: "next" | "end") => {
+      try {
+        const artistTracks = await api.listTracks({ artist: artist.name });
+        if (artistTracks.length === 0) {
+          showToast(`No tracks found for ${artist.name}.`, "info");
+          return;
+        }
+        if (mode === "next") {
+          playNextTracks(artistTracks, artist.name);
+        } else {
+          addToQueueTracks(artistTracks, artist.name);
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Failed to queue artist tracks.",
+          "error"
+        );
+      }
+    },
+    [playNextTracks, addToQueueTracks, showToast]
+  );
+
   const handlePlayPlaylist = useCallback(
     async (playlist: Playlist) => {
       try {
@@ -869,6 +896,29 @@ export default function StudioFlowApp() {
     [playTrack, showToast]
   );
 
+  const handleQueuePlaylist = useCallback(
+    async (playlist: Playlist, mode: "next" | "end") => {
+      try {
+        const detail = await api.getPlaylistDetail(playlist.id);
+        if (detail.tracks.length === 0) {
+          showToast(`Playlist "${playlist.name}" is empty.`, "info");
+          return;
+        }
+        if (mode === "next") {
+          playNextTracks(detail.tracks, detail.name);
+        } else {
+          addToQueueTracks(detail.tracks, detail.name);
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Failed to queue playlist.",
+          "error"
+        );
+      }
+    },
+    [playNextTracks, addToQueueTracks, showToast]
+  );
+
   const handlePlayGenre = useCallback(
     async (genreName: string) => {
       try {
@@ -884,6 +934,29 @@ export default function StudioFlowApp() {
       }
     },
     [playTrack, showToast]
+  );
+
+  const handleQueueGenre = useCallback(
+    async (genreName: string, mode: "next" | "end") => {
+      try {
+        const genreTracks = await api.listTracks({ genre: genreName });
+        if (genreTracks.length === 0) {
+          showToast(`No tracks found in ${genreName}.`, "info");
+          return;
+        }
+        if (mode === "next") {
+          playNextTracks(genreTracks, genreName);
+        } else {
+          addToQueueTracks(genreTracks, genreName);
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Failed to queue genre.",
+          "error"
+        );
+      }
+    },
+    [playNextTracks, addToQueueTracks, showToast]
   );
 
   const handleAutoClassifyGenres = useCallback(
@@ -1786,6 +1859,12 @@ export default function StudioFlowApp() {
                   });
                 }}
                 onPlayArtist={(artist) => void handlePlayArtist(artist)}
+                onPlayNextArtist={(artist) =>
+                  void handleQueueArtist(artist, "next")
+                }
+                onAddArtistToQueue={(artist) =>
+                  void handleQueueArtist(artist, "end")
+                }
               />
             </div>
           ) : activeView.type === "playlists" ? (
@@ -1798,6 +1877,12 @@ export default function StudioFlowApp() {
                   setActiveView({ type: "playlist", playlistId });
                 }}
                 onPlayPlaylist={(pl) => void handlePlayPlaylist(pl)}
+                onPlayNextPlaylist={(pl) =>
+                  void handleQueuePlaylist(pl, "next")
+                }
+                onAddPlaylistToQueue={(pl) =>
+                  void handleQueuePlaylist(pl, "end")
+                }
                 onCreatePlaylist={() => openCreatePlaylistModal()}
                 onEditPlaylist={openEditPlaylistModal}
                 onDeletePlaylist={(id) => void handleDeletePlaylist(id)}
@@ -1818,6 +1903,12 @@ export default function StudioFlowApp() {
                   setActiveView({ type: "genre", genreName });
                 }}
                 onPlayGenre={(genreName) => void handlePlayGenre(genreName)}
+                onPlayNextGenre={(genreName) =>
+                  void handleQueueGenre(genreName, "next")
+                }
+                onAddGenreToQueue={(genreName) =>
+                  void handleQueueGenre(genreName, "end")
+                }
                 onAutoClassify={(force) => void handleAutoClassifyGenres(force)}
                 onCreateGenre={handleCreateGenre}
                 onRenameGenre={handleRenameGenre}
@@ -2063,6 +2154,40 @@ export default function StudioFlowApp() {
                         >
                           <Shuffle className="h-3.5 w-3.5" />
                           <span>Shuffle</span>
+                        </button>
+                      </Tooltip>
+
+                      <Tooltip
+                        content={`Play all ${displayedTracks.length} songs next`}
+                      >
+                        <button
+                          type="button"
+                          disabled={displayedTracks.length === 0}
+                          data-desktop-hero-play-next="true"
+                          onClick={() =>
+                            playNextTracks(displayedTracks, currentViewTitle)
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glass)] px-4 py-2.5 text-xs font-semibold text-[var(--text-secondary)] backdrop-blur-md transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                        >
+                          <ListStart className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                          <span>Play Next</span>
+                        </button>
+                      </Tooltip>
+
+                      <Tooltip
+                        content={`Add all ${displayedTracks.length} songs to queue`}
+                      >
+                        <button
+                          type="button"
+                          disabled={displayedTracks.length === 0}
+                          data-desktop-hero-add-queue="true"
+                          onClick={() =>
+                            addToQueueTracks(displayedTracks, currentViewTitle)
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-glass)] px-4 py-2.5 text-xs font-semibold text-[var(--text-secondary)] backdrop-blur-md transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                        >
+                          <ListPlus className="h-3.5 w-3.5" />
+                          <span>Add to Queue</span>
                         </button>
                       </Tooltip>
 

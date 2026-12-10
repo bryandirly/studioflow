@@ -52,6 +52,8 @@ export class MobileAudioEngine {
   private stretchReady = false;
   private stretchLoadingPromise: Promise<boolean> | null = null;
   private stretchReqId = 0;
+  private stretchLatencyReqId: number | null = null;
+  private stretchLatencySec = 0.15; // Exact value updated from worklet `latency` RPC (blockMs 120 + intervalMs 30)
 
   private eqFilters: BiquadFilterNode[] = [];
   private preampGain: GainNode | null = null;
@@ -101,14 +103,37 @@ export class MobileAudioEngine {
     return this.initialized && !this.isDspNeeded();
   }
 
-  private sendStretchRpc(method: string, ...args: unknown[]): void {
-    if (!this.stretchNode) return;
+  getOutputLatencySec(): number {
+    if (!this.initialized || !this.audioCtx) return 0;
+    const eqActive = !isEqFlat(this.eqState);
+    const pitchActive =
+      this.semitones !== 0 && this.stretchReady && Boolean(this.stretchNode);
+    const dspActive = eqActive || pitchActive;
+    const baseLat =
+      typeof this.audioCtx.baseLatency === "number" &&
+      Number.isFinite(this.audioCtx.baseLatency)
+        ? Math.max(0, this.audioCtx.baseLatency)
+        : 0;
+    const outLat =
+      typeof this.audioCtx.outputLatency === "number" &&
+      Number.isFinite(this.audioCtx.outputLatency)
+        ? Math.max(0, this.audioCtx.outputLatency)
+        : 0;
+    const stretchLat = pitchActive ? Math.max(0, this.stretchLatencySec) : 0;
+    // DynamicsCompressorNode introduces ~6ms internal lookahead when active
+    const limiterLat = dspActive ? 0.006 : 0;
+    return Math.min(0.5, baseLat + outLat + stretchLat + limiterLat);
+  }
+
+  private sendStretchRpc(method: string, ...args: unknown[]): number {
+    if (!this.stretchNode) return -1;
     const id = this.stretchReqId++;
     try {
       this.stretchNode.port.postMessage([id, method, ...args]);
     } catch {
       // Ignore closed port during teardown
     }
+    return id;
   }
 
   private async ensureContextInitialized(): Promise<boolean> {
@@ -212,6 +237,18 @@ export class MobileAudioEngine {
             if (Array.isArray(data) && data[0] === "ready") {
               window.clearTimeout(timeoutId);
               resolve();
+              return;
+            }
+            if (
+              Array.isArray(data) &&
+              this.stretchLatencyReqId !== null &&
+              data[0] === this.stretchLatencyReqId &&
+              typeof data[1] === "number" &&
+              Number.isFinite(data[1]) &&
+              data[1] >= 0
+            ) {
+              this.stretchLatencySec = Math.min(0.4, data[1]);
+              this.stretchLatencyReqId = null;
             }
           };
         });
@@ -225,6 +262,7 @@ export class MobileAudioEngine {
           intervalMs: 30,
           splitComputation: true,
         });
+        this.stretchLatencyReqId = this.sendStretchRpc("latency");
         this.sendStretchRpc("schedule", {
           active: true,
           semitones: this.semitones,

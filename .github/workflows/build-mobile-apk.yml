@@ -126,8 +126,9 @@ jobs:
           FINAL_APK="dist-mobile/StudioFlow-Mobile.apk"
           cp "${RAW_APK}" "${FINAL_APK}"
 
-          # Verify Gradle-signed release APK signature; if unsigned for any reason, zipalign & sign explicitly
-          if ! "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "${FINAL_APK}"; then
+          # Verify Gradle-signed release APK signature & print permanent certificate SHA-256;
+          # if unsigned for any reason, zipalign & sign explicitly
+          if ! "${BUILD_TOOLS_DIR}/apksigner" verify --verbose --print-certs "${FINAL_APK}"; then
             ALIGNED_APK="dist-mobile/StudioFlow-Mobile-aligned.apk"
             "${BUILD_TOOLS_DIR}/zipalign" -v -p 4 "${RAW_APK}" "${ALIGNED_APK}"
             "${BUILD_TOOLS_DIR}/apksigner" sign \
@@ -138,8 +139,16 @@ jobs:
               --out "${FINAL_APK}" \
               "${ALIGNED_APK}"
             rm -f "${ALIGNED_APK}"
-            "${BUILD_TOOLS_DIR}/apksigner" verify --verbose "${FINAL_APK}"
+            "${BUILD_TOOLS_DIR}/apksigner" verify --verbose --print-certs "${FINAL_APK}"
           fi
+
+          CERT_SHA256="$("${BUILD_TOOLS_DIR}/apksigner" verify --print-certs "${FINAL_APK}" | awk -F'SHA-256 digest: ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}')"
+          echo "Verified APK Signer #1 Certificate SHA-256: ${CERT_SHA256}"
+          if [ -z "${CERT_SHA256}" ]; then
+            echo "::error::Failed to verify APK certificate SHA-256 digest!"
+            exit 1
+          fi
+          echo "APK_CERT_SHA256=${CERT_SHA256}" >> "$GITHUB_ENV"
 
           cp "${FINAL_APK}" "dist-mobile/StudioFlow-Mobile-${VERSION_TAG}.apk"
 
@@ -163,7 +172,7 @@ jobs:
             webZipSha256: process.env.WEB_ZIP_SHA256,
             apkUrl: `${baseDownload}/StudioFlow-Mobile.apk`,
             releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
-            releaseNotes: `StudioFlow Mobile v${ver} — includes instant OTA web updates, improved audio clarity & transpose, Equalizer presets, and queue reordering.`,
+            releaseNotes: `StudioFlow Mobile v${ver} — PC-style collection headers, full Play Next & Add to Queue freedom, tightened AI lyrics highlighting & DSP clock sync, and verified in-place OTA/APK updates.`,
           };
           fs.writeFileSync("dist-mobile/mobile-update.json", JSON.stringify(manifest, null, 2) + "\n", "utf8");
           console.log("Generated mobile-update.json:\n", JSON.stringify(manifest, null, 2));

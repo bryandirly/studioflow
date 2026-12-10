@@ -1,7 +1,16 @@
 "use client";
 
-import React, { useMemo } from "react";
-import { ListMusic, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  ListMusic,
+  ListPlus,
+  ListStart,
+  MoreVertical,
+  Pencil,
+  Play,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import type { Playlist } from "@/types/studioflow";
 import { formatTime } from "@/lib/format";
 import { PlaylistMosaicCover } from "@/components/PlaylistMosaicCover";
@@ -12,6 +21,8 @@ interface PlaylistsViewProps {
   searchQuery?: string;
   onSelectPlaylist: (playlistId: string) => void;
   onPlayPlaylist: (playlist: Playlist) => void;
+  onPlayNextPlaylist?: (playlist: Playlist) => void;
+  onAddPlaylistToQueue?: (playlist: Playlist) => void;
   onCreatePlaylist: () => void;
   onEditPlaylist: (playlist: Playlist) => void;
   onDeletePlaylist: (playlistId: string) => void;
@@ -22,10 +33,27 @@ export function PlaylistsView({
   searchQuery = "",
   onSelectPlaylist,
   onPlayPlaylist,
+  onPlayNextPlaylist,
+  onAddPlaylistToQueue,
   onCreatePlaylist,
   onEditPlaylist,
   onDeletePlaylist,
 }: PlaylistsViewProps) {
+  const [menuId, setMenuId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!menuId) return;
+    const close = () => setMenuId(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuId(null);
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuId]);
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return playlists;
@@ -139,33 +167,84 @@ export function PlaylistsView({
                   </p>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-                  <Tooltip content="Edit playlist">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onEditPlaylist(pl);
-                      }}
-                      aria-label={`Edit ${pl.name}`}
-                      className="rounded-full p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]"
+                <div
+                  className="relative flex shrink-0 items-center"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    data-desktop-playlist-menu-btn={pl.id}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMenuId((prev) => (prev === pl.id ? null : pl.id));
+                    }}
+                    aria-label={`More actions for ${pl.name}`}
+                    className={`rounded-full p-1 text-[var(--text-secondary)] transition-opacity hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] ${
+                      menuId === pl.id
+                        ? "opacity-100"
+                        : "opacity-60 group-hover:opacity-100"
+                    }`}
+                  >
+                    <MoreVertical className="h-3.5 w-3.5" />
+                  </button>
+
+                  {menuId === pl.id && (
+                    <div
+                      data-desktop-playlist-menu={pl.id}
+                      className="absolute bottom-8 right-0 z-30 w-44 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-1.5 text-left shadow-2xl"
                     >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                  </Tooltip>
-                  <Tooltip content="Delete playlist">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onDeletePlaylist(pl.id);
-                      }}
-                      aria-label={`Delete ${pl.name}`}
-                      className="rounded-full p-1 text-[var(--text-secondary)] hover:bg-red-500/15 hover:text-red-500"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </Tooltip>
+                      {pl.track_count > 0 && onPlayNextPlaylist && (
+                        <button
+                          type="button"
+                          data-desktop-menu-action="play-next"
+                          onClick={() => {
+                            setMenuId(null);
+                            onPlayNextPlaylist(pl);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        >
+                          <ListStart className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                          Play Next
+                        </button>
+                      )}
+                      {pl.track_count > 0 && onAddPlaylistToQueue && (
+                        <button
+                          type="button"
+                          data-desktop-menu-action="add-to-queue"
+                          onClick={() => {
+                            setMenuId(null);
+                            onAddPlaylistToQueue(pl);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        >
+                          <ListPlus className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                          Add to Queue
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuId(null);
+                          onEditPlaylist(pl);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <Pencil className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                        Edit Details
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMenuId(null);
+                          onDeletePlaylist(pl.id);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-red-500 hover:bg-red-500/10"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Delete
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 

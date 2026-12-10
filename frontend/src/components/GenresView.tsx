@@ -1,9 +1,12 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Check,
+  ListPlus,
+  ListStart,
   Loader2,
+  MoreVertical,
   Pencil,
   Play,
   Plus,
@@ -27,6 +30,8 @@ interface GenresViewProps {
   triggeringClassify?: boolean;
   onSelectGenre: (genreName: string) => void;
   onPlayGenre: (genreName: string) => void;
+  onPlayNextGenre?: (genreName: string) => void;
+  onAddGenreToQueue?: (genreName: string) => void;
   onAutoClassify: (force?: boolean) => void;
   onCreateGenre?: (name: string) => Promise<void>;
   onRenameGenre?: (genreId: string, newName: string) => Promise<void>;
@@ -43,6 +48,8 @@ export function GenresView({
   triggeringClassify = false,
   onSelectGenre,
   onPlayGenre,
+  onPlayNextGenre,
+  onAddGenreToQueue,
   onAutoClassify,
   onCreateGenre,
   onRenameGenre,
@@ -55,6 +62,21 @@ export function GenresView({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [renameSubmitting, setRenameSubmitting] = useState(false);
+  const [menuKey, setMenuKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!menuKey) return;
+    const close = () => setMenuKey(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuKey(null);
+    };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuKey]);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -384,45 +406,97 @@ export function GenresView({
                   )}
                 </div>
 
-                {/* Subtle Hover Rename / Remove Actions (floated so genre title never gets squeezed at rest) */}
-                {!isRenaming && genre.id && (onRenameGenre || onDeleteGenre) && (
-                  <div
-                    onClick={(e) => e.stopPropagation()}
-                    className="pointer-events-none absolute right-2.5 top-1/2 flex -translate-y-1/2 items-center gap-0.5 rounded-full bg-[var(--bg-hover)]/95 p-0.5 opacity-0 shadow-[-10px_0_12px_var(--bg-hover)] backdrop-blur-xs transition-opacity group-hover:pointer-events-auto group-hover:opacity-100"
-                  >
-                    {onRenameGenre && (
-                      <Tooltip content={`Rename ${genre.name}`}>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setRenamingId(genre.id ?? null);
-                            setRenameValue(genre.name);
-                          }}
-                          aria-label={`Rename ${genre.name}`}
-                          className="rounded-full p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-card)] hover:text-[var(--text-primary)]"
+                {/* Genre Card Action Menu (Play Next, Add to Queue, Rename, Remove) */}
+                {!isRenaming &&
+                  ((genre.track_count > 0 &&
+                    (onPlayNextGenre || onAddGenreToQueue)) ||
+                    (genre.id && (onRenameGenre || onDeleteGenre))) && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="relative shrink-0"
+                    >
+                      <button
+                        type="button"
+                        data-desktop-genre-menu-btn={genre.name}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const k = genre.id ?? genre.name;
+                          setMenuKey((prev) => (prev === k ? null : k));
+                        }}
+                        aria-label={`More actions for ${genre.name}`}
+                        className={`rounded-full p-1.5 text-[var(--text-secondary)] transition-opacity hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)] ${
+                          menuKey === (genre.id ?? genre.name)
+                            ? "opacity-100"
+                            : "opacity-60 group-hover:opacity-100"
+                        }`}
+                      >
+                        <MoreVertical className="h-3.5 w-3.5" />
+                      </button>
+
+                      {menuKey === (genre.id ?? genre.name) && (
+                        <div
+                          data-desktop-genre-menu={genre.name}
+                          className="absolute right-0 top-8 z-30 w-44 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-1.5 text-left shadow-2xl"
                         >
-                          <Pencil className="h-3.5 w-3.5" />
-                        </button>
-                      </Tooltip>
-                    )}
-                    {onDeleteGenre && genres.length > 1 && (
-                      <Tooltip content={`Remove ${genre.name}`}>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void onDeleteGenre(genre.id!, genre.name);
-                          }}
-                          aria-label={`Remove ${genre.name}`}
-                          className="rounded-full p-1.5 text-[var(--text-secondary)] transition-colors hover:bg-red-500/15 hover:text-red-500"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </Tooltip>
-                    )}
-                  </div>
-                )}
+                          {genre.track_count > 0 && onPlayNextGenre && (
+                            <button
+                              type="button"
+                              data-desktop-menu-action="play-next"
+                              onClick={() => {
+                                setMenuKey(null);
+                                onPlayNextGenre(genre.name);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            >
+                              <ListStart className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                              Play Next
+                            </button>
+                          )}
+                          {genre.track_count > 0 && onAddGenreToQueue && (
+                            <button
+                              type="button"
+                              data-desktop-menu-action="add-to-queue"
+                              onClick={() => {
+                                setMenuKey(null);
+                                onAddGenreToQueue(genre.name);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            >
+                              <ListPlus className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                              Add to Queue
+                            </button>
+                          )}
+                          {genre.id && onRenameGenre && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMenuKey(null);
+                                setRenamingId(genre.id ?? null);
+                                setRenameValue(genre.name);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            >
+                              <Pencil className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                              Rename
+                            </button>
+                          )}
+                          {genre.id && onDeleteGenre && genres.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMenuKey(null);
+                                void onDeleteGenre(genre.id!, genre.name);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-xs font-medium text-red-500 hover:bg-red-500/10"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
               </div>
             );
           })}

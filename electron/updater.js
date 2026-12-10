@@ -144,7 +144,8 @@ class StudioFlowUpdater {
 
   installUpdate() {
     if (!app.isPackaged || !this.autoUpdater) return;
-    this.autoUpdater.quitAndInstall(false, true);
+    // Silent in-place NSIS differential update (`isSilent=true`) + automatic relaunch (`isForceRunAfter=true`)
+    this.autoUpdater.quitAndInstall(true, true);
   }
 }
 
